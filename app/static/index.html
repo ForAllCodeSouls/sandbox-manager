@@ -541,9 +541,21 @@
           <button id="btnCopyCmd" class="ghost">复制</button>
         </div>
       </div>
+      <div class="field">
+        <label>
+          一键脚本
+          <span style="float:right;display:inline-flex;gap:6px">
+            <button id="btnShellBash" class="ghost" style="padding:2px 10px;font-size:12px">Linux / macOS</button>
+            <button id="btnShellPwsh" class="ghost" style="padding:2px 10px;font-size:12px">Windows</button>
+          </span>
+        </label>
+        <textarea id="keyScript" rows="9" readonly spellcheck="false" style="font-family:var(--mono);font-size:12px"></textarea>
+        <div class="hint" id="scriptHint"></div>
+      </div>
     </div>
     <div class="modal-foot">
       <button data-close class="ghost">关闭</button>
+      <button id="btnCopyScript" class="ghost">复制脚本</button>
       <button id="btnCopyKey" class="primary">复制私钥</button>
     </div>
   </div>
@@ -565,6 +577,8 @@
     refresh: null,
     history: [],
     histIdx: -1,
+    ssh: null,
+    sshShell: "bash",
     busy: false
   };
 
@@ -798,7 +812,8 @@
       toast("沙箱 " + info.name + " 已创建", "ok");
       await loadList(true);
       if (info.ssh && info.ssh.private_key) {
-        showSshKey(info.name, info.ssh.private_key, info.ssh.command, "私钥只在这里显示一次，建议先「复制私钥」存好；之后卡片上的「密钥」按钮也能再打开。");
+        showSshKey(info.name, Object.assign({ id: info.id }, info.ssh),
+          "私钥只在这里显示一次，下方已生成可直接粘贴的一键脚本；之后卡片上的「密钥」按钮也能再打开。");
       } else {
         openTerminal(info);
       }
@@ -885,26 +900,84 @@
   }
 
   /* ------------------------------------------------------------ ssh key */
-  function showSshKey(name, privateKey, command, hint) {
+  function sshScript(ssh, shell) {
+    const key = String(ssh.private_key || "").replace(/\r/g, "").replace(/\n+$/, "");
+    const file = (ssh.id || "sandbox") + ".key";
+    const target = (ssh.user || "sandbox") + "@" + (ssh.host || "127.0.0.1");
+    const opts = "-o StrictHostKeyChecking=no";
+
+    if (shell === "pwsh") {
+      const lines = [
+        '$k = Join-Path $PWD "' + file + '"',
+        "if (Test-Path $k) {",
+        '    $go = (Read-Host "$k 已存在，是否替换？(y/N)") -match "^y"',
+        '    if (-not $go) { Write-Host "保留原文件 $k" }',
+        "} else { $go = $true }",
+        "if ($go) {",
+        "    $key = @'",
+        key,
+        "'@",
+        "    [IO.File]::WriteAllText($k, $key + [char]10, (New-Object System.Text.UTF8Encoding($false))",
+        '    Write-Host "已写入 $k（LF，无 BOM）"',
+        "}",
+        "ssh -i $k -p " + ssh.port + " " + opts + " -o UserKnownHostsFile=NUL -o IdentitiesOnly=yes " + target,
+      ];
+      return lines.join("\n");
+    }
+
+    return [
+      'KEY="./' + file + '"',
+      "WRITE=1",
+      'if [ -e "$KEY" ]; then',
+      '  printf \'%s 已存在，是否替换？[y/N] \' "$KEY"',
+      "  read -r ans",
+      '  case "$ans" in y|Y|yes|YES) WRITE=1 ;; *) WRITE=0 ;; esac',
+      "fi",
+      'if [ "$WRITE" = 1 ]; then',
+      '  cat > "$KEY" <<\'SBXEOF\'',
+      key,
+      "SBXEOF",
+      '  chmod 600 "$KEY"',
+      '  echo "已写入 $KEY（权限 600）"',
+      "fi",
+      'ssh -i "$KEY" -p ' + ssh.port + " " + opts + " -o UserKnownHostsFile=/dev/null " + target,
+    ].join("\n");
+  }
+
+  function renderSshScript() {
+    const ssh = state.ssh;
+    if (!ssh) return;
+    $("keyScript").value = sshScript(ssh, state.sshShell);
+    $("btnShellBash").className = state.sshShell === "bash" ? "primary" : "ghost";
+    $("btnShellPwsh").className = state.sshShell === "pwsh" ? "primary" : "ghost";
+    const loopback = /^127\.|^localhost$|^0\.0\.0\.0$/.test(ssh.host || "");
+    $("scriptHint").textContent = loopback
+      ? "脚本里的地址是 " + (ssh.host || "127.0.0.1") + "，只在这台服务器上执行才有用；要从别的机器连，请让服务端把 SANDBOX_SSH_BIND 设成 0.0.0.0 并用公网地址。"
+      : "粘贴到终端回车即可；脚本会先检查 " + ssh.id + ".key 是否存在，存在时问你换不换。";
+  }
+
+  function showSshKey(name, ssh, hint) {
     $("keyTitle").textContent = name || "";
-    $("keyBody").value = privateKey || "";
-    $("keyCmd").value = command || "";
+    $("keyBody").value = (ssh && ssh.private_key) || "";
+    $("keyCmd").value = (ssh && ssh.command) || "";
     $("keyHint").textContent = hint || "";
+    state.ssh = ssh || null;
+    renderSshScript();
     open("ovSshKey");
   }
 
   async function openSshKey(item) {
     try {
       const data = await api("/api/sandboxes/" + item.id + "/ssh-key");
-      showSshKey(item.name, data.private_key, data.command,
+      showSshKey(item.name, Object.assign({ id: item.id }, data),
         "私钥存在 manager 里，随时可以再复制；销毁沙箱后立刻失效。");
     } catch (err) {
       if (err.status === 404) {
         if (!confirm("这个沙箱没有存档私钥（早先版本创建的）。现在生成一把新的？旧密钥会立即失效。")) return;
         try {
           const rotated = await api("/api/sandboxes/" + item.id + "/ssh", { method: "POST" });
-          showSshKey(item.name, rotated.private_key, rotated.command,
-            "已生成新密钥并存入 manager，旧密钥立即失效。请先复制保存。");
+          showSshKey(item.name, Object.assign({ id: item.id }, rotated),
+            "已生成新密钥并存入 manager，旧密钥立即失效；下面的脚本已换成新密钥。");
           await loadList(true);
         } catch (e2) {
           toast(e2.message, "err");
@@ -1055,6 +1128,14 @@
     await copyText(cmd);
     toast("命令已复制", "ok");
   };
+  $("btnCopyScript").onclick = async () => {
+    const script = $("keyScript").value;
+    if (!script.trim()) { toast("没有脚本", "err"); return; }
+    await copyText(script);
+    toast("脚本已复制，粘贴到终端回车即可", "ok");
+  };
+  $("btnShellBash").onclick = () => { state.sshShell = "bash"; renderSshScript(); };
+  $("btnShellPwsh").onclick = () => { state.sshShell = "pwsh"; renderSshScript(); };
   $("keySave").onclick = async () => {
     state.apiKey = $("keyInput").value.trim();
     localStorage.setItem("sbx_key", state.apiKey);
