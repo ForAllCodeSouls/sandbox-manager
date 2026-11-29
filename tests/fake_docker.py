@@ -180,6 +180,11 @@ class FakeContainer:
     # -- helpers ------------------------------------------------------------
 
     def _translate(self, path: str) -> Path:
+        # Already a host path (e.g. `$PWD` reported back by a command that ran
+        # inside this fake engine): keep it verbatim instead of nesting it.
+        engine = str(self._client.root)
+        if path == engine or path.startswith(engine + "/"):
+            return Path(path)
         for root, host in self._binds.items():
             if path == root or path.startswith(root + "/"):
                 rest = path[len(root):].lstrip("/")

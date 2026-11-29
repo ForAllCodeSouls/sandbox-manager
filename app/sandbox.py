@@ -475,18 +475,32 @@ class SandboxManager:
         argv = ["timeout", "-k", "5", str(timeout), "bash", "-lc", wrapped]
 
         started = time.time()
-        try:
-            exec_id = api.exec_create(
+
+        def _create(workdir: str) -> str:
+            return api.exec_create(
                 container.id,
                 argv,
                 stdout=True,
                 stderr=True,
                 tty=False,
                 user="sandbox",
-                workdir=base,
+                workdir=workdir,
             )["Id"]
+
+        try:
+            exec_id = _create(base)
         except APIError as exc:
-            raise SandboxError(f"exec failed: {exc}", 500) from exc
+            # The remembered cwd may have been removed (or made unreadable) by
+            # an earlier command; fall back to the workspace instead of failing.
+            if base == "/workspace":
+                raise SandboxError(f"exec failed: {exc}", 500) from exc
+            log.warning("cwd %s unusable for %s, falling back to /workspace", base, sid)
+            self._cwd[sid] = "/workspace"
+            base = "/workspace"
+            try:
+                exec_id = _create(base)
+            except APIError as exc2:
+                raise SandboxError(f"exec failed: {exc2}", 500) from exc2
 
         limit = config.MAX_OUTPUT_BYTES
         out_buf = bytearray()
