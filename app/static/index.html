@@ -269,6 +269,14 @@
   .term-input button { padding: 6px 14px; font-size: 12.5px; }
 
   /* ---------------------------------------------------------------- misc */
+  .logbox {
+    margin: 0; padding: 14px; border-radius: 12px; background: rgba(0,0,0,0.42);
+    border: 1px solid var(--line); font-family: var(--mono); font-size: 12px; line-height: 1.55;
+    color: #c9d4e0; white-space: pre-wrap; word-break: break-word;
+    max-height: 54vh; min-height: 220px; overflow: auto; user-select: text;
+  }
+  .logbox.err { color: #ffb4b4; }
+
   .drop {
     border: 1px dashed var(--line-strong); border-radius: 12px; padding: 26px 18px; text-align: center;
     color: var(--muted); font-size: 13px; cursor: pointer; transition: border-color .2s, background .2s;
@@ -316,6 +324,7 @@
       </div>
     </div>
     <span id="connState" class="pill"><i class="dot"></i><span>未连接</span></span>
+    <button id="btnLogs" class="ghost">日志</button>
     <button id="btnKey" class="ghost">API Key</button>
     <button id="btnNew" class="primary">+ 新建沙箱</button>
   </header>
@@ -487,6 +496,27 @@
     <div class="modal-foot">
       <button id="btnRevoke" class="danger">撤销链接</button>
       <button id="btnShare" class="primary">生成链接</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= logs modal ================= -->
+<div class="overlay" id="ovLogs">
+  <div class="modal wide">
+    <div class="modal-head">
+      <h2>运行日志</h2><span class="sub" id="logSub">最近 300 行</span>
+      <button class="close" data-close>×</button>
+    </div>
+    <div class="modal-body" style="padding:16px">
+      <pre id="logOut" class="logbox">点「刷新」读取</pre>
+      <div class="hint" style="margin-top:10px;color:var(--dim);font-size:11.5px">
+        出问题就把整段「复制全部」发我。有 traceback 的那几行最关键，通常在最末尾。
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button id="btnLogDownload" class="ghost">下载 .txt</button>
+      <button id="btnLogRefresh" class="ghost">刷新</button>
+      <button id="btnLogCopy" class="primary">复制全部</button>
     </div>
   </div>
 </div>
@@ -908,6 +938,37 @@
     } catch (err) { toast(err.message, "err"); }
   }
 
+  /* ------------------------------------------------------------ logs */
+  async function loadLogs() {
+    const out = $("logOut");
+    out.classList.remove("err");
+    out.textContent = "读取中…";
+    try {
+      const result = await api("/api/logs?lines=300");
+      out.textContent = result.text || "(暂无日志)";
+      $("logSub").textContent = "最近 " + (result.count || 0) + " 行";
+      out.scrollTop = out.scrollHeight;
+    } catch (err) {
+      out.classList.add("err");
+      out.textContent = "读取日志失败：" + err.message;
+    }
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+  }
+
   /* ------------------------------------------------------------ wiring */
   $("btnKey").onclick = () => { $("keyInput").value = state.apiKey; open("ovKey"); };
   $("keySave").onclick = async () => {
@@ -919,6 +980,27 @@
   };
   $("btnNew").onclick = () => open("ovNew");
   $("btnCreate").onclick = createSandbox;
+
+  $("btnLogs").onclick = () => { open("ovLogs"); loadLogs(); };
+  $("btnLogRefresh").onclick = loadLogs;
+  $("btnLogCopy").onclick = async () => {
+    const text = $("logOut").textContent || "";
+    if (!text.trim()) { toast("还没有日志", "err"); return; }
+    await copyText(text);
+    toast("已复制 " + text.split("\n").length + " 行", "ok");
+  };
+  $("btnLogDownload").onclick = () => {
+    const text = $("logOut").textContent || "";
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "sandbox-manager-" + new Date().toISOString().replace(/[:.]/g, "-") + ".log";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+    toast("已下载", "ok");
+  };
 
   $("termRun").onclick = () => {
     const cmd = $("termCmd").value;
@@ -973,6 +1055,7 @@
   if (SHARE_MODE) {
     $("btnNew").hidden = true;
     $("btnKey").hidden = true;
+    $("btnLogs").hidden = true;
     document.title = "Sandbox · 分享";
     loadList();
     state.timer = setInterval(tick, 1000);

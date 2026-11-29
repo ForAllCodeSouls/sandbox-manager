@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config
+from . import config, logbuf
 from .models import (
     CreateSandboxRequest,
     ExecRequest,
@@ -30,6 +30,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 log = logging.getLogger("manager")
+logbuf.install(getattr(logging, config.LOG_LEVEL, logging.INFO))
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML = STATIC_DIR / "index.html"
@@ -120,9 +121,17 @@ def api_info() -> dict:
             "POST /api/sandboxes/{id}/share": "issue a read/exec share link",
             "DELETE /api/sandboxes/{id}/share": "revoke the share link",
             "DELETE /api/sandboxes/{id}": "destroy the sandbox and its volumes",
+            "GET /api/logs": "recent manager log lines (for copy/paste debugging)",
         },
         "workspace": "/workspace",
     }
+
+
+@app.get("/api/logs", dependencies=[Depends(require_api_key)])
+def api_logs(lines: int = Query(default=300, ge=1, le=2000)) -> dict:
+    """Recent log lines, newest last. Handy for grabbing a traceback from the page."""
+    rows = logbuf.tail(lines)
+    return {"lines": rows, "text": "\n".join(rows), "count": len(rows)}
 
 
 # --------------------------------------------------------------------- admin API

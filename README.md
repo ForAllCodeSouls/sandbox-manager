@@ -5,7 +5,7 @@
 任何一个调用方——AI Agent、CI 机器人、你同事、你自己——都能领到一个沙箱：独立的文件系统卷、独立的 SSH 入口、硬性的 CPU/内存/进程配额。用完 `DELETE`，容器、两个卷、网络一起消失，SSH 立刻连不上；所有写入只落在沙箱自己的卷里，宿主机的文件一个字节都不会被动。
 
 - 镜像由 GitHub Actions 构建并推到 GHCR，服务器上 `docker compose pull` 就能装；也可以用 **Dockge** 在网页里粘贴 compose 部署（见 2. 方式 D）
-- 控制台默认在 **55221** 端口：新建 / 终端 / 传文件 / 分享
+- 控制台默认在 **55221** 端口：新建 / 终端 / 传文件 / 分享 / 查看日志（带一键复制）
 - 分享链接只给「执行命令 + 读写文件」权限，删不掉也续不了期，随时可撤销
 - 不绑定任何特定模型厂商，HTTP / CLI / SSH 三种接入方式都能用
 
@@ -240,6 +240,7 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | POST | `/api/sandboxes/{id}/share` | 生成分享链接（重新生成顶掉旧的） |
 | DELETE | `/api/sandboxes/{id}/share` | 撤销分享 |
 | DELETE | `/api/sandboxes/{id}` | 销毁：容器 + 两个卷 + 网络 |
+| GET | `/api/logs?lines=300` | 管理端最近日志（内存环形缓冲，最多 2000 行；Web 上「日志」按钮用的就是它） |
 | GET | `/api/share/{token}` | 公开：沙箱概览（不含 SSH 信息） |
 | POST | `/api/share/{token}/exec` | 公开：执行命令 |
 | GET/PUT | `/api/share/{token}/files?path=` | 公开：读写文件 |
