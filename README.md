@@ -4,7 +4,7 @@
 
 任何一个调用方——AI Agent、CI 机器人、你同事、你自己——都能领到一个沙箱：独立的文件系统卷、独立的 SSH 入口、硬性的 CPU/内存/进程配额。用完 `DELETE`，容器、两个卷、网络一起消失，SSH 立刻连不上；所有写入只落在沙箱自己的卷里，宿主机的文件一个字节都不会被动。
 
-- 镜像由 GitHub Actions 构建并推到 GHCR，服务器上 `docker compose pull` 就能装
+- 镜像由 GitHub Actions 构建并推到 GHCR，服务器上 `docker compose pull` 就能装；也可以用 **Dockge** 在网页里粘贴 compose 部署（见 2. 方式 D）
 - 控制台默认在 **55221** 端口：新建 / 终端 / 传文件 / 分享
 - 分享链接只给「执行命令 + 读写文件」权限，删不掉也续不了期，随时可撤销
 - 不绑定任何特定模型厂商，HTTP / CLI / SSH 三种接入方式都能用
@@ -99,6 +99,78 @@ docker run -d --name sandbox-manager --restart unless-stopped \
   -v manager-data:/data \
   sandbox-manager:latest
 ```
+
+### 方式 D：Dockge（网页里管这个 stack）
+
+Dockge 本身就是「网页版 compose 管理器」，所以这里**不要**让它去 build 源码，直接贴 compose、拉 GHCR 镜像即可。
+
+1. Dockge 右上角 **Compose** → 新建 stack，名字填 `sandbox-manager`（目录默认 `/opt/stacks/sandbox-manager`）。
+2. 把下面这段完整粘进编辑器（已去掉 `build:` 段，避免 Dockge 尝试本地构建）：
+
+```yaml
+name: sandbox-manager
+
+services:
+  manager:
+    image: "ghcr.io/${GHCR_OWNER:-forallcodesouls}/sandbox-manager:${IMAGE_TAG:-latest}"
+    container_name: sandbox-manager
+    restart: unless-stopped
+    environment:
+      SANDBOX_API_KEY: "${SANDBOX_API_KEY:?please set SANDBOX_API_KEY in .env}"
+      SANDBOX_IMAGE: "ghcr.io/${GHCR_OWNER:-forallcodesouls}/sandbox-runtime:${IMAGE_TAG:-latest}"
+      SANDBOX_DB_PATH: "/data/sandbox.db"
+      SANDBOX_LOG_LEVEL: "${SANDBOX_LOG_LEVEL:-INFO}"
+      SANDBOX_DEFAULT_TTL: "${SANDBOX_DEFAULT_TTL:-3600}"
+      SANDBOX_MAX_TTL: "${SANDBOX_MAX_TTL:-86400}"
+      SANDBOX_MAX_TOTAL: "${SANDBOX_MAX_TOTAL:-20}"
+      SANDBOX_GC_INTERVAL: "${SANDBOX_GC_INTERVAL:-30}"
+      SANDBOX_DEFAULT_CPUS: "${SANDBOX_DEFAULT_CPUS:-1.0}"
+      SANDBOX_DEFAULT_MEMORY: "${SANDBOX_DEFAULT_MEMORY:-1g}"
+      SANDBOX_DEFAULT_PIDS: "${SANDBOX_DEFAULT_PIDS:-256}"
+      SANDBOX_READ_ONLY: "${SANDBOX_READ_ONLY:-true}"
+      SANDBOX_NETWORK: "${SANDBOX_NETWORK:-sandbox-net}"
+      SANDBOX_NETWORK_EXTERNAL: "${SANDBOX_NETWORK_EXTERNAL:-true}"
+      SANDBOX_ISOLATED_NETWORK: "${SANDBOX_ISOLATED_NETWORK:-false}"
+      SANDBOX_SSH_ENABLED: "${SANDBOX_SSH_ENABLED:-true}"
+      SANDBOX_SSH_BIND: "${SANDBOX_SSH_BIND:-127.0.0.1}"
+      SANDBOX_SSH_HOST: "${SANDBOX_SSH_HOST:-127.0.0.1}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:rw
+      - manager-data:/data
+    ports:
+      - "${SANDBOX_MANAGER_BIND:-0.0.0.0}:55221:8000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  manager-data:
+```
+
+3. 切到同一个 stack 的 **.env** 标签页，至少写这两行（`openssl rand -hex 32` 生成 key）：
+
+```ini
+SANDBOX_API_KEY=<openssl rand -hex 32>
+GHCR_OWNER=forallcodesouls
+IMAGE_TAG=latest
+```
+
+4. 点 **Deploy**。Dockge 会先 pull 两个镜像再起容器，日志里能看到 `Uvicorn running on http://0.0.0.0:8000`。
+5. 浏览器打开 `http://<服务器IP>:55221`，粘贴上一步的 key。
+
+Dockge 里几点要留意的：
+
+- `.env` 必须写在 Dockge 的 env 区（或 stack 目录下的 `.env` 文件），否则 `${SANDBOX_API_KEY:?}` 会直接让部署失败，这是故意的——没 key 不能跑。
+- 不要在 Dockge 里选「Clone git repo / Dockerfile」之类的入口，那会走本地构建；本项目只发布 GHCR 镜像。
+- Dockge 的 **Update** 按钮会重新 pull 并重建 manager；沙箱容器不受影响（它们由 manager 自己创建，不归这个 compose 管），重建后在控制台里照旧管理。
+- `down` 同样只停 manager，沙箱要用控制台逐个销毁（或等 TTL 到点自动回收）。
 
 ### 验证安装
 
@@ -299,6 +371,7 @@ docker volume ls --filter "label=sandbox.managed=true"
 - TTL：`SANDBOX_DEFAULT_TTL` 默认 3600s、上限 `SANDBOX_MAX_TTL`，GC 每 `SANDBOX_GC_INTERVAL` 秒扫一次
 - 并发上限 `SANDBOX_MAX_TOTAL`（默认 20），超了返回 409
 - 重启对账：容器没了的记录自动删除并清卷；无主容器/卷也会被回收
+- 用 Dockge 的话，等价操作是 stack 页面上的 **Restart** / **Update**（Update 只重拉 manager 镜像，沙箱照旧），日志直接看 Dockge 的日志面板；上面的 `docker` 命令在服务器终端里跑结果一样
 
 ---
 
