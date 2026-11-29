@@ -917,7 +917,7 @@
         "    $key = @'",
         key,
         "'@",
-        "    [IO.File]::WriteAllText($k, $key + [char]10, (New-Object System.Text.UTF8Encoding($false))",
+        "    [IO.File]::WriteAllText($k, $key + [char]10, (New-Object System.Text.UTF8Encoding($false)))",
         '    Write-Host "已写入 $k（LF，无 BOM）"',
         "}",
         "ssh -i $k -p " + ssh.port + " " + opts + " -o UserKnownHostsFile=NUL -o IdentitiesOnly=yes " + target,
