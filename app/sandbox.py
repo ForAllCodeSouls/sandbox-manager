@@ -103,6 +103,7 @@ class SandboxManager:
         self._client: Optional[docker.DockerClient] = None
         self._store: Optional[Store] = None
         self._gc_task: Optional[asyncio.Task] = None
+        self._cwd: dict[str, str] = {}
 
     # ---------------------------------------------------------------- infra
 
@@ -462,11 +463,16 @@ class SandboxManager:
     def exec_command(self, sid: str, command: str, timeout: int, workdir: Optional[str]) -> dict:
         record = self._must_get(sid)
         container = self._container(record)
-        workdir = self._resolve(workdir or "/workspace")
+        base = self._resolve(workdir) if workdir else self._cwd_for(sid)
         timeout = max(1, min(int(timeout), config.EXEC_MAX_TIMEOUT))
 
+        # Keep a per-sandbox working directory: every command runs in a fresh
+        # shell, so without this `cd /` would be forgotten immediately.
+        marker = "__SBX_CWD__"
+        wrapped = f'{command}\nprintf "\\n{marker}%s\\n" "$PWD"'
+
         api = self.client.api
-        argv = ["timeout", "-k", "5", str(timeout), "bash", "-lc", command]
+        argv = ["timeout", "-k", "5", str(timeout), "bash", "-lc", wrapped]
 
         started = time.time()
         try:
@@ -477,7 +483,7 @@ class SandboxManager:
                 stderr=True,
                 tty=False,
                 user="sandbox",
-                workdir=workdir,
+                workdir=base,
             )["Id"]
         except APIError as exc:
             raise SandboxError(f"exec failed: {exc}", 500) from exc
@@ -530,14 +536,31 @@ class SandboxManager:
         duration_ms = int((time.time() - started) * 1000)
         timed_out = exit_code in (124, 137)
 
+        text = out_buf.decode("utf-8", "replace")
+        cwd = base
+        idx = text.rfind(marker)
+        if idx >= 0:
+            tail = text[idx + len(marker):]
+            new_cwd = tail.split("\n", 1)[0].strip()
+            text = text[:idx]
+            if text.endswith("\n"):
+                text = text[:-1]
+            if new_cwd.startswith("/") and len(new_cwd) <= 4096:
+                cwd = new_cwd
+                self._cwd[sid] = cwd
+
         return {
             "exit_code": int(exit_code),
-            "stdout": out_buf.decode("utf-8", "replace"),
+            "stdout": text,
             "stderr": err_buf.decode("utf-8", "replace"),
             "timed_out": timed_out,
             "truncated": truncated,
             "duration_ms": duration_ms,
+            "cwd": cwd,
         }
+
+    def _cwd_for(self, sid: str) -> str:
+        return self._cwd.get(sid, "/workspace")
 
     # ---------------------------------------------------------------- files
 

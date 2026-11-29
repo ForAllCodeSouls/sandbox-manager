@@ -48,6 +48,7 @@ class ExecResult(BaseModel):
     timed_out: bool = False
     truncated: bool = False
     duration_ms: int
+    cwd: Optional[str] = None
 
 
 class SshInfo(BaseModel):

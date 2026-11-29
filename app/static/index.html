@@ -871,6 +871,7 @@
       const meta = "[exit " + result.exit_code + " · " + result.duration_ms + "ms" +
         (result.timed_out ? " · timeout" : "") + (result.truncated ? " · 输出已截断" : "") + "]";
       appendLine("sys", meta);
+      if (result.cwd) $("termPrompt").textContent = "sandbox:" + result.cwd + " $";
     } catch (err) {
       pending.remove();
       appendLine("err", err.message);
@@ -895,6 +896,18 @@
       showSshKey(item.name, data.private_key, data.command,
         "私钥存在 manager 里，随时可以再复制；销毁沙箱后立刻失效。");
     } catch (err) {
+      if (err.status === 404) {
+        if (!confirm("这个沙箱没有存档私钥（早先版本创建的）。现在生成一把新的？旧密钥会立即失效。")) return;
+        try {
+          const rotated = await api("/api/sandboxes/" + item.id + "/ssh", { method: "POST" });
+          showSshKey(item.name, rotated.private_key, rotated.command,
+            "已生成新密钥并存入 manager，旧密钥立即失效。请先复制保存。");
+          await loadList(true);
+        } catch (e2) {
+          toast(e2.message, "err");
+        }
+        return;
+      }
       toast(err.message, "err");
     }
   }
