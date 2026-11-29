@@ -127,6 +127,10 @@ def main() -> None:
     # 5. web console + share link -------------------------------------------
     r = api.get("/")
     check("console html served", r.status_code == 200 and "Sandbox Console" in r.text, str(r.status_code))
+    check("console declares the favicon", "/static/favicon.svg" in r.text)
+
+    r = api.get("/static/favicon.svg")
+    check("favicon is served", r.status_code == 200 and "<svg" in r.text, str(r.status_code))
 
     r = api.post(f"/api/sandboxes/{sid}/share", headers=AUTH)
     check("share link issued", r.status_code == 200 and r.json()["url"].endswith("/s/" + r.json()["token"]), r.text)
