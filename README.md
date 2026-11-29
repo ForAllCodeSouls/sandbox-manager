@@ -230,13 +230,14 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/sandboxes` | 建沙箱，返回 id + SSH 私钥（只返回一次） |
+| POST | `/api/sandboxes` | 建沙箱，返回 id + SSH 私钥（`ttl_seconds: 0` 表示永久，不自动回收） |
 | GET | `/api/sandboxes` | 列表（含剩余 TTL、SSH 端口、share_token） |
 | GET | `/api/sandboxes/{id}` | 单个 |
 | POST | `/api/sandboxes/{id}/exec` | 执行命令 |
 | GET/PUT | `/api/sandboxes/{id}/files?path=` | 下载 / 上传（PUT 的 raw body 即文件内容） |
 | POST | `/api/sandboxes/{id}/renew` | `{"ttl_seconds":3600}` |
 | POST | `/api/sandboxes/{id}/ssh` | 轮换 SSH 密钥（旧密钥立即失效） |
+| GET | `/api/sandboxes/{id}/ssh-key` | 再取一次已保存的 SSH 私钥（仅管理端 key） |
 | POST | `/api/sandboxes/{id}/share` | 生成分享链接（重新生成顶掉旧的） |
 | DELETE | `/api/sandboxes/{id}/share` | 撤销分享 |
 | DELETE | `/api/sandboxes/{id}` | 销毁：容器 + 两个卷 + 网络 |
