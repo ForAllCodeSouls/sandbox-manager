@@ -249,10 +249,10 @@
   .term-top .lights i:nth-child(3) { background: #28c840; }
   .term-top .title { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-left: 6px; }
   .term-out {
-    flex: 1; overflow: auto; padding: 14px; font-family: var(--mono); font-size: 12.8px; line-height: 1.55;
+    flex: 1; min-height: 0; overflow: auto; padding: 14px; font-family: var(--mono); font-size: 12.8px; line-height: 1.55;
     white-space: pre-wrap; word-break: break-word;
   }
-  .line { margin: 0 0 2px; }
+  .line { margin: 0 0 2px; white-space: pre-wrap; word-break: break-word; }
   .line.cmd { color: #7fe7ff; }
   .line.out { color: #cfd9e4; }
   .line.err { color: #ff9d9d; }
@@ -385,6 +385,7 @@
             <option value="3600" selected>1 小时</option>
             <option value="7200">2 小时</option>
             <option value="28800">8 小时</option>
+            <option value="0">永久（不自动回收）</option>
           </select>
         </div>
         <div class="field">
@@ -514,9 +515,33 @@
       </div>
     </div>
     <div class="modal-foot">
-      <button id="btnLogDownload" class="ghost">下载 .txt</button>
       <button id="btnLogRefresh" class="ghost">刷新</button>
       <button id="btnLogCopy" class="primary">复制全部</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= ssh key modal ================= -->
+<div class="overlay" id="ovSshKey">
+  <div class="modal" style="width:min(680px,100%)">
+    <div class="modal-head"><h2>SSH 私钥</h2><span class="sub" id="keyTitle"></span><button class="close" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="field">
+        <label>私钥</label>
+        <textarea id="keyBody" rows="10" readonly spellcheck="false" style="font-family:var(--mono);font-size:12px"></textarea>
+        <div class="hint" id="keyHint"></div>
+      </div>
+      <div class="field">
+        <label>连接命令</label>
+        <div class="copyline">
+          <input id="keyCmd" readonly />
+          <button id="btnCopyCmd" class="ghost">复制</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button data-close class="ghost">关闭</button>
+      <button id="btnCopyKey" class="primary">复制私钥</button>
     </div>
   </div>
 </div>
@@ -641,13 +666,13 @@
     const ttl = el("div", "ttl");
     ttl.appendChild(el("span", "label", "剩余时间"));
     const clock = el("span", "clock", "—");
-    clock.dataset.expires = item.expires_at;
+    clock.dataset.expires = item.expires_at || "";
     ttl.appendChild(clock);
     card.appendChild(ttl);
 
     const bar = el("div", "bar");
     const fill = el("i");
-    fill.dataset.expires = item.expires_at;
+    fill.dataset.expires = item.expires_at || "";
     bar.appendChild(fill);
     card.appendChild(bar);
 
@@ -660,6 +685,9 @@
     actions.appendChild(files);
 
     if (!SHARE_MODE) {
+      const key = el("button", "", "密钥");
+      key.onclick = () => openSshKey(item);
+      actions.appendChild(key);
       const share = el("button", "", "分享");
       share.onclick = () => openShare(item);
       actions.appendChild(share);
@@ -697,6 +725,16 @@
 
   function tick() {
     document.querySelectorAll("[data-expires]").forEach((node) => {
+      if (!node.dataset.expires) {
+        if (node.classList.contains("clock")) {
+          node.textContent = "永久";
+          node.classList.remove("warn", "crit");
+        } else {
+          node.style.width = "100%";
+          node.classList.remove("crit");
+        }
+        return;
+      }
       const target = new Date(node.dataset.expires).getTime();
       const left = Math.max(0, Math.floor((target - Date.now()) / 1000));
       if (node.classList.contains("clock")) {
@@ -756,13 +794,10 @@
       close("ovNew");
       toast("沙箱 " + info.name + " 已创建", "ok");
       await loadList(true);
-      openTerminal(info);
       if (info.ssh && info.ssh.private_key) {
-        const blob = new Blob([info.ssh.private_key], { type: "text/plain" });
-        const a = el("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = info.id + ".key";
-        a.click();
+        showSshKey(info.name, info.ssh.private_key, info.ssh.command, "私钥只在这里显示一次，建议先「复制私钥」存好；之后卡片上的「密钥」按钮也能再打开。");
+      } else {
+        openTerminal(info);
       }
     } catch (err) {
       toast(err.message, "err");
@@ -832,6 +867,7 @@
       pending.remove();
       if (result.stdout) appendLine("out", result.stdout.replace(/\n$/, ""));
       if (result.stderr) appendLine("err", result.stderr.replace(/\n$/, ""));
+      if (!result.stdout && !result.stderr) appendLine("sys", "(无输出)");
       const meta = "[exit " + result.exit_code + " · " + result.duration_ms + "ms" +
         (result.timed_out ? " · timeout" : "") + (result.truncated ? " · 输出已截断" : "") + "]";
       appendLine("sys", meta);
@@ -841,6 +877,25 @@
     } finally {
       state.busy = false;
       $("termCmd").focus();
+    }
+  }
+
+  /* ------------------------------------------------------------ ssh key */
+  function showSshKey(name, privateKey, command, hint) {
+    $("keyTitle").textContent = name || "";
+    $("keyBody").value = privateKey || "";
+    $("keyCmd").value = command || "";
+    $("keyHint").textContent = hint || "";
+    open("ovSshKey");
+  }
+
+  async function openSshKey(item) {
+    try {
+      const data = await api("/api/sandboxes/" + item.id + "/ssh-key");
+      showSshKey(item.name, data.private_key, data.command,
+        "私钥存在 manager 里，随时可以再复制；销毁沙箱后立刻失效。");
+    } catch (err) {
+      toast(err.message, "err");
     }
   }
 
@@ -971,6 +1026,19 @@
 
   /* ------------------------------------------------------------ wiring */
   $("btnKey").onclick = () => { $("keyInput").value = state.apiKey; open("ovKey"); };
+
+  $("btnCopyKey").onclick = async () => {
+    const key = $("keyBody").value;
+    if (!key) { toast("没有私钥", "err"); return; }
+    await copyText(key);
+    toast("私钥已复制", "ok");
+  };
+  $("btnCopyCmd").onclick = async () => {
+    const cmd = $("keyCmd").value;
+    if (!cmd) { toast("没有连接命令", "err"); return; }
+    await copyText(cmd);
+    toast("命令已复制", "ok");
+  };
   $("keySave").onclick = async () => {
     state.apiKey = $("keyInput").value.trim();
     localStorage.setItem("sbx_key", state.apiKey);
@@ -988,18 +1056,6 @@
     if (!text.trim()) { toast("还没有日志", "err"); return; }
     await copyText(text);
     toast("已复制 " + text.split("\n").length + " 行", "ok");
-  };
-  $("btnLogDownload").onclick = () => {
-    const text = $("logOut").textContent || "";
-    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = "sandbox-manager-" + new Date().toISOString().replace(/[:.]/g, "-") + ".log";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(link.href), 2000);
-    toast("已下载", "ok");
   };
 
   $("termRun").onclick = () => {

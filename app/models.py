@@ -17,9 +17,10 @@ class CreateSandboxRequest(BaseModel):
     )
     ttl_seconds: Optional[int] = Field(
         default=None,
-        ge=60,
+        ge=0,
         le=7 * 24 * 3600,
-        description="Lifetime in seconds. Defaults to SANDBOX_DEFAULT_TTL, capped by SANDBOX_MAX_TTL.",
+        description="Lifetime in seconds. 0 = never auto-collect (permanent). "
+        "None = SANDBOX_DEFAULT_TTL, capped by SANDBOX_MAX_TTL.",
     )
     cpus: float = Field(default=config.DEFAULT_CPUS, gt=0, le=8)
     memory: str = Field(default=config.DEFAULT_MEMORY, max_length=16)
@@ -31,7 +32,7 @@ class CreateSandboxRequest(BaseModel):
 
 
 class RenewRequest(BaseModel):
-    ttl_seconds: int = Field(ge=60, le=7 * 24 * 3600)
+    ttl_seconds: int = Field(ge=0, le=7 * 24 * 3600, description="0 = make it permanent")
 
 
 class ExecRequest(BaseModel):
@@ -64,8 +65,9 @@ class SandboxInfo(BaseModel):
     container_id: str
     status: str
     created_at: str
-    expires_at: str
-    ttl_remaining: int
+    expires_at: Optional[str] = None
+    ttl_remaining: Optional[int] = None
+    permanent: bool = False
     cpus: float
     memory: str
     pids_limit: int
@@ -82,7 +84,8 @@ class SandboxPublic(BaseModel):
     name: str
     status: str
     created_at: str
-    expires_at: str
-    ttl_remaining: int
+    expires_at: Optional[str] = None
+    ttl_remaining: Optional[int] = None
+    permanent: bool = False
     cpus: float
     memory: str

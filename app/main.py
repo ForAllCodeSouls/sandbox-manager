@@ -122,6 +122,7 @@ def api_info() -> dict:
             "DELETE /api/sandboxes/{id}/share": "revoke the share link",
             "DELETE /api/sandboxes/{id}": "destroy the sandbox and its volumes",
             "GET /api/logs": "recent manager log lines (for copy/paste debugging)",
+            "GET /api/sandboxes/{id}/ssh-key": "show the stored ssh private key again",
         },
         "workspace": "/workspace",
     }
@@ -205,6 +206,22 @@ async def upload_file(
         manager.write_file, sid, path, body, mode if mode is not None else 0o644
     )
     return {"path": written, "bytes": len(body)}
+
+
+@app.get("/api/sandboxes/{sid}/ssh-key", dependencies=[Depends(require_api_key)])
+def get_ssh_key(sid: str) -> dict:
+    """Show the stored private key again (admin only, never via share links)."""
+    info = manager.get(sid)
+    if not info.ssh:
+        raise HTTPException(status_code=400, detail="this sandbox has no ssh endpoint")
+    key = manager.ssh_key(sid)
+    return {
+        "private_key": key,
+        "command": info.ssh.command,
+        "host": info.ssh.host,
+        "port": info.ssh.port,
+        "user": info.ssh.user,
+    }
 
 
 @app.post(

@@ -179,6 +179,17 @@ def main() -> None:
     check("gc removed its volumes", not list(client_engine._volumes.values()))
     check("nothing left behind", client_engine._containers == {})
 
+    # 9. permanent sandboxes + ssh key re-read --------------------------------
+    r = api.post("/api/sandboxes", headers=AUTH, json={"name": "forever", "ttl_seconds": 0})
+    check("permanent sandbox created", r.status_code == 201, r.text)
+    body = r.json()
+    check("permanent has no expiry", body["expires_at"] is None and body["permanent"] is True, str(body))
+    check("permanent ttl_remaining is null", body["ttl_remaining"] is None)
+    check("gc leaves permanent sandbox alone", sandbox.manager.collect_garbage() == 0)
+    r = api.get(f"/api/sandboxes/{body['id']}/ssh-key", headers=AUTH)
+    check("stored ssh key is readable", r.status_code == 200 and r.json()["private_key"].startswith("-----BEGIN OPENSSH"), r.text)
+    check("destroy permanent sandbox", api.delete(f"/api/sandboxes/{body['id']}", headers=AUTH).status_code == 204)
+
     client_engine.close()
     print(f"\n{len(PASSED)} checks passed")
 

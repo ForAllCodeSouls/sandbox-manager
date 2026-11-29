@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     expires_at      INTEGER NOT NULL,
     ssh_port        INTEGER,
     ssh_public_key  TEXT,
+    ssh_private_key TEXT,
     share_token     TEXT,
     requested_by    TEXT,
     labels_json     TEXT,
@@ -49,6 +50,8 @@ class Store:
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(sandboxes)")}
         if "share_token" not in columns:
             self._conn.execute("ALTER TABLE sandboxes ADD COLUMN share_token TEXT")
+        if "ssh_private_key" not in columns:
+            self._conn.execute("ALTER TABLE sandboxes ADD COLUMN ssh_private_key TEXT")
         self._conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_share_token ON sandboxes(share_token)"
         )
@@ -61,9 +64,9 @@ class Store:
                 """
                 INSERT INTO sandboxes (
                     id, name, container_id, home_volume, work_volume, network_name,
-                    created_at, expires_at, ssh_port, ssh_public_key, share_token,
-                    requested_by, labels_json, cpus, memory, pids_limit
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, expires_at, ssh_port, ssh_public_key, ssh_private_key,
+                    share_token, requested_by, labels_json, cpus, memory, pids_limit
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["id"],
@@ -76,6 +79,7 @@ class Store:
                     int(record["expires_at"]),
                     record.get("ssh_port"),
                     record.get("ssh_public_key"),
+                    record.get("ssh_private_key"),
                     record.get("share_token"),
                     record.get("requested_by"),
                     record.get("labels_json"),
@@ -112,10 +116,11 @@ class Store:
             ).fetchone()
         return dict(row) if row else None
 
-    def update_ssh_key(self, sandbox_id: str, public_key: str) -> None:
+    def update_ssh_key(self, sandbox_id: str, public_key: str, private_key: Optional[str] = None) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE sandboxes SET ssh_public_key = ? WHERE id = ?", (public_key, sandbox_id)
+                "UPDATE sandboxes SET ssh_public_key = ?, ssh_private_key = ? WHERE id = ?",
+                (public_key, private_key, sandbox_id),
             )
             self._conn.commit()
 
@@ -136,7 +141,7 @@ class Store:
     def expired(self, now: float) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM sandboxes WHERE expires_at <= ? ORDER BY expires_at", (int(now),)
+                "SELECT * FROM sandboxes WHERE expires_at > 0 AND expires_at <= ? ORDER BY expires_at", (int(now),)
             ).fetchall()
         return [dict(r) for r in rows]
 

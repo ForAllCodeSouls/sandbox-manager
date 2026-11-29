@@ -216,10 +216,14 @@ class SandboxManager:
         if req.network == "none" and req.ssh:
             raise SandboxError("ssh requires network=default (network=none disables networking)", 400)
 
-        ttl = req.ttl_seconds or config.DEFAULT_TTL
-        ttl = max(60, min(ttl, config.MAX_TTL))
+        if req.ttl_seconds is None:
+            ttl = config.DEFAULT_TTL
+        elif req.ttl_seconds == 0:
+            ttl = 0  # 0 = keep it until deleted by hand
+        else:
+            ttl = max(60, min(int(req.ttl_seconds), config.MAX_TTL))
         now = int(time.time())
-        expires_at = now + ttl
+        expires_at = 0 if ttl == 0 else now + ttl
         sid = uuid.uuid4().hex[:12]
         name = self._build_name(req.name, sid)
         home_volume = f"{name}-home"
@@ -329,6 +333,7 @@ class SandboxManager:
             "expires_at": expires_at,
             "ssh_port": ssh_port,
             "ssh_public_key": public_key,
+            "ssh_private_key": private_key,
             "requested_by": req.requested_by,
             "labels_json": json.dumps(req.labels) if req.labels else None,
             "cpus": req.cpus,
@@ -399,7 +404,8 @@ class SandboxManager:
         except DockerException:
             log.exception("status probe failed for %s", record["id"])
 
-        ttl_remaining = max(0, int(record["expires_at"] - time.time()))
+        permanent = int(record["expires_at"]) == 0
+        ttl_remaining = None if permanent else max(0, int(record["expires_at"] - time.time()))
         ssh = None
         if record.get("ssh_port"):
             ssh = SshInfo(
@@ -418,8 +424,9 @@ class SandboxManager:
             container_id=record["container_id"],
             status=status,
             created_at=utc_iso(float(record["created_at"])),
-            expires_at=utc_iso(float(record["expires_at"])),
+            expires_at=None if permanent else utc_iso(float(record["expires_at"])),
             ttl_remaining=ttl_remaining,
+            permanent=permanent,
             cpus=float(record["cpus"]),
             memory=record["memory"],
             pids_limit=int(record["pids_limit"]),
@@ -438,12 +445,14 @@ class SandboxManager:
             status = "missing"
         except DockerException:
             log.exception("status probe failed for %s", record["id"])
+        permanent = int(record["expires_at"]) == 0
         return SandboxPublic(
             name=record["name"],
             status=status,
             created_at=utc_iso(float(record["created_at"])),
-            expires_at=utc_iso(float(record["expires_at"])),
-            ttl_remaining=max(0, int(record["expires_at"] - time.time())),
+            expires_at=None if permanent else utc_iso(float(record["expires_at"])),
+            ttl_remaining=None if permanent else max(0, int(record["expires_at"] - time.time())),
+            permanent=permanent,
             cpus=float(record["cpus"]),
             memory=record["memory"],
         )
@@ -648,8 +657,18 @@ class SandboxManager:
         except (APIError, NotFound) as exc:
             raise SandboxError(f"cannot install new key: {exc}", 500) from exc
 
-        self.store.update_ssh_key(sid, public_key)
+        self.store.update_ssh_key(sid, public_key, private_key)
         return private_key
+
+    def ssh_key(self, sid: str) -> str:
+        """The private key, so the console can show and copy it any time."""
+        record = self._must_get(sid)
+        key = (record.get("ssh_private_key") or "").strip()
+        if not key:
+            raise SandboxError(
+                "this sandbox has no ssh key on file (it was created with ssh disabled)", 404
+            )
+        return key
 
     def rotate_share(self, sid: str) -> str:
         self._must_get(sid)
@@ -669,8 +688,11 @@ class SandboxManager:
 
     def renew(self, sid: str, ttl_seconds: int) -> SandboxInfo:
         record = self._must_get(sid)
-        ttl = max(60, min(int(ttl_seconds), config.MAX_TTL))
-        expires_at = int(time.time()) + ttl
+        if int(ttl_seconds) == 0:
+            expires_at = 0  # make it permanent (never auto-collected)
+        else:
+            ttl = max(60, min(int(ttl_seconds), config.MAX_TTL))
+            expires_at = int(time.time()) + ttl
         self.store.update_expires(sid, expires_at)
         record["expires_at"] = expires_at
         return self._to_info(record)
