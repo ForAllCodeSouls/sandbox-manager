@@ -37,11 +37,11 @@ jobs:
           - name: manager
             image: sandbox-manager
             context: .
-            dockerfile: Dockerfile.manager
+            file: ./Dockerfile.manager
           - name: runtime
             image: sandbox-runtime
             context: ./sandbox
-            dockerfile: Dockerfile
+            file: ./sandbox/Dockerfile
     steps:
       - uses: actions/checkout@v4
 
@@ -73,7 +73,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
-          file: ${{ matrix.dockerfile }}
+          file: ${{ matrix.file }}
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
