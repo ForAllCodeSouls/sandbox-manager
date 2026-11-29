@@ -85,7 +85,7 @@ def main() -> None:
               "SYS_CHROOT", "AUDIT_WRITE"},
           str(kwargs.get("cap_add")))
     check("memory limit applied", kwargs.get("mem_limit") == "2g")
-    check("cpu quota applied", kwargs.get("cpus") == 1.5)
+    check("cpu quota applied", kwargs.get("nano_cpus") == 1_500_000_000)
     check("pids limit applied", kwargs.get("pids_limit") == 256)
     check("host binds absent", all(
         not Path(b["bind"]).is_absolute() or b["bind"].startswith(("/workspace", "/home/sandbox"))

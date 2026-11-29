@@ -189,6 +189,8 @@ class SandboxManager:
             return
         except ImageNotFound:
             pass
+        except DockerException as exc:
+            raise SandboxError(f"cannot talk to the docker engine: {exc}", 500) from exc
         if not pull:
             raise SandboxError(
                 f"sandbox image {config.IMAGE!r} not found; build it with: "
@@ -297,7 +299,7 @@ class SandboxManager:
                 ports=port_bindings,
                 mem_limit=req.memory,
                 memswap_limit=req.memory,
-                cpus=req.cpus,
+                nano_cpus=int(req.cpus * 1_000_000_000),
                 pids_limit=req.pids_limit,
                 read_only=config.READ_ONLY,
                 tmpfs=dict(TMPFS) if config.READ_ONLY else None,

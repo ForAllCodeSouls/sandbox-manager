@@ -59,13 +59,25 @@ app = FastAPI(
 def require_api_key(request: Request) -> None:
     header = request.headers.get("authorization", "")
     token = header[7:] if header[:7].lower() == "bearer " else request.headers.get("x-api-key", "")
-    if not config.API_KEY or not token or not secrets.compare_digest(token, config.API_KEY):
+    token = token.strip()
+    expected = (config.API_KEY or "").strip()
+    if not expected or not token or not secrets.compare_digest(token, expected):
         raise HTTPException(status_code=401, detail="invalid or missing API key")
 
 
 @app.exception_handler(SandboxError)
 async def sandbox_error_handler(_request: Request, exc: SandboxError) -> JSONResponse:
     return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Never hand back a bare 'Internal Server Error' - say what actually broke."""
+    log.exception("unhandled error on %s %s", request.method, request.url.path)
+    detail = f"{type(exc).__name__}: {exc}"
+    if len(detail) > 500:
+        detail = detail[:497] + "..."
+    return JSONResponse(status_code=500, content={"detail": detail})
 
 
 # --------------------------------------------------------------------- UI
