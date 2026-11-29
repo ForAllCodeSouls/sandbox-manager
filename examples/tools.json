@@ -1,0 +1,81 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "sandbox_create",
+        "description": "Create a throw-away Linux sandbox (own filesystem volume, own ssh endpoint, hard CPU/memory limits, auto-destroyed at TTL). Call this before doing any work on the code.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string", "description": "short label, e.g. project name"},
+            "ttl_seconds": {"type": "integer", "description": "lifetime in seconds, default 3600"},
+            "cpus": {"type": "number", "description": "cpu quota, default 1.0"},
+            "memory": {"type": "string", "description": "memory limit, e.g. '1g' or '4g'"},
+            "requested_by": {"type": "string", "description": "who asked for it"}
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "sandbox_exec",
+        "description": "Run a bash command inside the sandbox. Working directory defaults to /workspace. A non-zero exit code is returned, not raised.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sandbox_id": {"type": "string"},
+            "command": {"type": "string", "description": "command line, will be passed to bash -lc"},
+            "timeout": {"type": "integer", "description": "seconds, default 120, max 1800"},
+            "workdir": {"type": "string", "description": "absolute path inside /workspace or /home/sandbox"}
+          },
+          "required": ["sandbox_id", "command"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "sandbox_write_file",
+        "description": "Write a text file into the sandbox workspace. Path is relative to /workspace or absolute.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sandbox_id": {"type": "string"},
+            "path": {"type": "string"},
+            "content": {"type": "string"}
+          },
+          "required": ["sandbox_id", "path", "content"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "sandbox_read_file",
+        "description": "Read a file from the sandbox workspace.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sandbox_id": {"type": "string"},
+            "path": {"type": "string"}
+          },
+          "required": ["sandbox_id", "path"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "sandbox_destroy",
+        "description": "Delete the sandbox. The container, both volumes and the network are removed; the ssh key stops working immediately.",
+        "parameters": {
+          "type": "object",
+          "properties": {"sandbox_id": {"type": "string"}},
+          "required": ["sandbox_id"]
+        }
+      }
+    }
+  ]
+}

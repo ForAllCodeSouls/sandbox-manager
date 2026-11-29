@@ -1,0 +1,247 @@
+"""HTTP API + built-in web console. Every /api/* endpoint except share links needs an API key."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import config
+from .models import (
+    CreateSandboxRequest,
+    ExecRequest,
+    ExecResult,
+    RenewRequest,
+    SandboxInfo,
+    SandboxPublic,
+    SshInfo,
+)
+from .sandbox import SandboxError, manager
+
+logging.basicConfig(
+    level=getattr(logging, config.LOG_LEVEL, logging.INFO),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+log = logging.getLogger("manager")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+INDEX_HTML = STATIC_DIR / "index.html"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if not config.API_KEY:
+        raise RuntimeError("SANDBOX_API_KEY is empty; refusing to start an unauthenticated manager")
+    await asyncio.to_thread(manager.startup)
+    await manager.start_gc()
+    log.info("sandbox manager ready")
+    try:
+        yield
+    finally:
+        await manager.stop_gc()
+
+
+app = FastAPI(
+    title="Sandbox Manager",
+    description="Issue throw-away, isolated development containers to any caller.",
+    version="1.1.0",
+    lifespan=lifespan,
+)
+
+
+def require_api_key(request: Request) -> None:
+    header = request.headers.get("authorization", "")
+    token = header[7:] if header[:7].lower() == "bearer " else request.headers.get("x-api-key", "")
+    if not config.API_KEY or not token or not secrets.compare_digest(token, config.API_KEY):
+        raise HTTPException(status_code=401, detail="invalid or missing API key")
+
+
+@app.exception_handler(SandboxError)
+async def sandbox_error_handler(_request: Request, exc: SandboxError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
+
+
+# --------------------------------------------------------------------- UI
+
+
+@app.get("/", include_in_schema=False)
+def console() -> FileResponse:
+    return FileResponse(INDEX_HTML, media_type="text/html")
+
+
+@app.get("/s/{token}", include_in_schema=False)
+def shared_console(token: str) -> FileResponse:
+    return FileResponse(INDEX_HTML, media_type="text/html")
+
+
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+# --------------------------------------------------------------------- meta
+
+
+@app.get("/healthz")
+def healthz() -> dict:
+    return {"status": "ok"}
+
+
+@app.get("/api/info", dependencies=[Depends(require_api_key)])
+def api_info() -> dict:
+    return {
+        "name": "sandbox-manager",
+        "endpoints": {
+            "POST /api/sandboxes": "create a throw-away sandbox (returns ssh private key once)",
+            "GET /api/sandboxes": "list live sandboxes",
+            "GET /api/sandboxes/{id}": "inspect one sandbox",
+            "POST /api/sandboxes/{id}/exec": "run a shell command inside the sandbox",
+            "PUT /api/sandboxes/{id}/files?path=": "upload a file (raw body)",
+            "GET /api/sandboxes/{id}/files?path=": "download a file",
+            "POST /api/sandboxes/{id}/renew": "extend the lifetime",
+            "POST /api/sandboxes/{id}/share": "issue a read/exec share link",
+            "DELETE /api/sandboxes/{id}/share": "revoke the share link",
+            "DELETE /api/sandboxes/{id}": "destroy the sandbox and its volumes",
+        },
+        "workspace": "/workspace",
+    }
+
+
+# --------------------------------------------------------------------- admin API
+
+
+@app.get("/api/sandboxes", response_model=list[SandboxInfo], dependencies=[Depends(require_api_key)])
+def list_sandboxes() -> list[SandboxInfo]:
+    return manager.list()
+
+
+@app.post("/api/sandboxes", status_code=201, dependencies=[Depends(require_api_key)])
+def create_sandbox(req: CreateSandboxRequest) -> dict:
+    info, private_key = manager.create(req)
+    payload = info.model_dump()
+    if payload.get("ssh") and private_key:
+        payload["ssh"]["private_key"] = private_key
+    return payload
+
+
+@app.get(
+    "/api/sandboxes/{sid}", response_model=SandboxInfo, dependencies=[Depends(require_api_key)]
+)
+def get_sandbox(sid: str) -> SandboxInfo:
+    return manager.get(sid)
+
+
+@app.delete("/api/sandboxes/{sid}", status_code=204, dependencies=[Depends(require_api_key)])
+def delete_sandbox(sid: str) -> Response:
+    manager.delete(sid)
+    return Response(status_code=204)
+
+
+@app.post(
+    "/api/sandboxes/{sid}/renew",
+    response_model=SandboxInfo,
+    dependencies=[Depends(require_api_key)],
+)
+def renew_sandbox(sid: str, req: RenewRequest) -> SandboxInfo:
+    return manager.renew(sid, req.ttl_seconds)
+
+
+@app.post(
+    "/api/sandboxes/{sid}/exec",
+    response_model=ExecResult,
+    dependencies=[Depends(require_api_key)],
+)
+def exec_in_sandbox(sid: str, req: ExecRequest) -> ExecResult:
+    return ExecResult(**manager.exec_command(sid, req.command, req.timeout, req.workdir))
+
+
+@app.get("/api/sandboxes/{sid}/files", dependencies=[Depends(require_api_key)])
+def download_file(
+    sid: str,
+    path: str = Query(..., description="Absolute (/workspace/...) or workspace-relative path"),
+) -> Response:
+    data = manager.read_file(sid, path)
+    return Response(content=data, media_type="application/octet-stream")
+
+
+@app.put("/api/sandboxes/{sid}/files", dependencies=[Depends(require_api_key)])
+async def upload_file(
+    sid: str,
+    request: Request,
+    path: str = Query(..., description="Absolute (/workspace/...) or workspace-relative path"),
+    mode: Optional[int] = Query(default=None, ge=0o000, le=0o777),
+) -> dict:
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="empty body")
+    written = await asyncio.to_thread(
+        manager.write_file, sid, path, body, mode if mode is not None else 0o644
+    )
+    return {"path": written, "bytes": len(body)}
+
+
+@app.post(
+    "/api/sandboxes/{sid}/ssh",
+    response_model=SshInfo,
+    dependencies=[Depends(require_api_key)],
+)
+def rotate_ssh_key(sid: str) -> SshInfo:
+    info = manager.get(sid)
+    if not info.ssh:
+        raise HTTPException(status_code=400, detail="this sandbox has no ssh endpoint")
+    private_key = manager.rotate_ssh_key(sid)
+    return info.ssh.model_copy(update={"private_key": private_key})
+
+
+@app.post("/api/sandboxes/{sid}/share", dependencies=[Depends(require_api_key)])
+def create_share(sid: str, request: Request) -> dict:
+    token = manager.rotate_share(sid)
+    base = str(request.base_url).rstrip("/")
+    return {
+        "token": token,
+        "path": f"/s/{token}",
+        "url": f"{base}/s/{token}",
+        "scope": "exec + file read/write only; cannot delete or renew the sandbox",
+    }
+
+
+@app.delete("/api/sandboxes/{sid}/share", status_code=204, dependencies=[Depends(require_api_key)])
+def revoke_share(sid: str) -> Response:
+    manager.revoke_share(sid)
+    return Response(status_code=204)
+
+
+# --------------------------------------------------------------------- share API
+
+
+@app.get("/api/share/{token}", response_model=SandboxPublic)
+def share_info(token: str) -> SandboxPublic:
+    return manager.public_info(manager.find_by_share(token))
+
+
+@app.post("/api/share/{token}/exec", response_model=ExecResult)
+def share_exec(token: str, req: ExecRequest) -> ExecResult:
+    record = manager.find_by_share(token)
+    return ExecResult(**manager.exec_command(record["id"], req.command, req.timeout, req.workdir))
+
+
+@app.get("/api/share/{token}/files")
+def share_download(token: str, path: str = Query(...)) -> Response:
+    record = manager.find_by_share(token)
+    return Response(content=manager.read_file(record["id"], path), media_type="application/octet-stream")
+
+
+@app.put("/api/share/{token}/files")
+async def share_upload(token: str, request: Request, path: str = Query(...)) -> dict:
+    record = manager.find_by_share(token)
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="empty body")
+    written = await asyncio.to_thread(manager.write_file, record["id"], path, body, 0o644)
+    return {"path": written, "bytes": len(body)}

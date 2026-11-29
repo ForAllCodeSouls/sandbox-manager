@@ -1,0 +1,88 @@
+"""Request / response schemas."""
+
+from __future__ import annotations
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
+
+from . import config
+
+
+class CreateSandboxRequest(BaseModel):
+    name: Optional[str] = Field(
+        default=None,
+        max_length=40,
+        description="Human readable label, used only to build the container name.",
+    )
+    ttl_seconds: Optional[int] = Field(
+        default=None,
+        ge=60,
+        le=7 * 24 * 3600,
+        description="Lifetime in seconds. Defaults to SANDBOX_DEFAULT_TTL, capped by SANDBOX_MAX_TTL.",
+    )
+    cpus: float = Field(default=config.DEFAULT_CPUS, gt=0, le=8)
+    memory: str = Field(default=config.DEFAULT_MEMORY, max_length=16)
+    pids_limit: int = Field(default=config.DEFAULT_PIDS, ge=16, le=4096)
+    network: Literal["default", "none"] = "default"
+    ssh: bool = Field(default=True, description="Expose an sshd endpoint for this sandbox.")
+    requested_by: Optional[str] = Field(default=None, max_length=64)
+    labels: dict[str, str] = Field(default_factory=dict)
+
+
+class RenewRequest(BaseModel):
+    ttl_seconds: int = Field(ge=60, le=7 * 24 * 3600)
+
+
+class ExecRequest(BaseModel):
+    command: str = Field(min_length=1, max_length=100_000)
+    timeout: int = Field(default=config.EXEC_DEFAULT_TIMEOUT, ge=1, le=config.EXEC_MAX_TIMEOUT)
+    workdir: Optional[str] = Field(default=None, max_length=512)
+
+
+class ExecResult(BaseModel):
+    exit_code: int
+    stdout: str
+    stderr: str
+    timed_out: bool = False
+    truncated: bool = False
+    duration_ms: int
+
+
+class SshInfo(BaseModel):
+    host: str
+    port: int
+    user: str = "sandbox"
+    public_key: Optional[str] = None
+    private_key: Optional[str] = None
+    command: Optional[str] = None
+
+
+class SandboxInfo(BaseModel):
+    id: str
+    name: str
+    container_id: str
+    status: str
+    created_at: str
+    expires_at: str
+    ttl_remaining: int
+    cpus: float
+    memory: str
+    pids_limit: int
+    workspace_volume: str
+    home_volume: str
+    requested_by: Optional[str] = None
+    share_token: Optional[str] = None
+    ssh: Optional[SshInfo] = None
+
+
+class SandboxPublic(BaseModel):
+    """What the owner of a share link is allowed to see."""
+
+    name: str
+    status: str
+    created_at: str
+    expires_at: str
+    ttl_remaining: int
+    cpus: float
+    memory: str

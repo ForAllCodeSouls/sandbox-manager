@@ -1,0 +1,36 @@
+Port 2222
+ListenAddress 0.0.0.0
+
+HostKey /etc/ssh/keys/ssh_host_ed25519_key
+
+PermitRootLogin no
+AllowUsers sandbox
+
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+AuthorizedKeysFile /home/sandbox/.ssh/authorized_keys
+StrictModes no
+
+UsePAM no
+PermitUserEnvironment no
+MaxAuthTries 3
+MaxSessions 10
+ClientAliveInterval 60
+ClientAliveCountMax 3
+LoginGraceTime 30
+
+X11Forwarding no
+AllowTcpForwarding no
+PermitTunnel no
+GatewayPorts no
+AllowAgentForwarding no
+PrintMotd no
+PrintLastLog no
+Compression yes
+
+Subsystem sftp internal-sftp
+
+LogLevel VERBOSE
+PidFile /run/sshd.pid

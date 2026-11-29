@@ -1,0 +1,51 @@
+name: sandbox-manager
+
+services:
+  manager:
+    # pulled from GitHub Container Registry (CI builds these), or built locally via `make up`
+    image: "ghcr.io/${GHCR_OWNER:-forallcodesouls}/sandbox-manager:${IMAGE_TAG:-latest}"
+    build:
+      context: .
+      dockerfile: Dockerfile.manager
+      args:
+        BUILD_VERSION: "${IMAGE_TAG:-dev}"
+    container_name: sandbox-manager
+    restart: unless-stopped
+    environment:
+      SANDBOX_API_KEY: "${SANDBOX_API_KEY:?please set SANDBOX_API_KEY in .env}"
+      SANDBOX_IMAGE: "ghcr.io/${GHCR_OWNER:-forallcodesouls}/sandbox-runtime:${IMAGE_TAG:-latest}"
+      SANDBOX_DB_PATH: "/data/sandbox.db"
+      SANDBOX_LOG_LEVEL: "${SANDBOX_LOG_LEVEL:-INFO}"
+      SANDBOX_DEFAULT_TTL: "${SANDBOX_DEFAULT_TTL:-3600}"
+      SANDBOX_MAX_TTL: "${SANDBOX_MAX_TTL:-86400}"
+      SANDBOX_MAX_TOTAL: "${SANDBOX_MAX_TOTAL:-20}"
+      SANDBOX_GC_INTERVAL: "${SANDBOX_GC_INTERVAL:-30}"
+      SANDBOX_DEFAULT_CPUS: "${SANDBOX_DEFAULT_CPUS:-1.0}"
+      SANDBOX_DEFAULT_MEMORY: "${SANDBOX_DEFAULT_MEMORY:-1g}"
+      SANDBOX_DEFAULT_PIDS: "${SANDBOX_DEFAULT_PIDS:-256}"
+      SANDBOX_READ_ONLY: "${SANDBOX_READ_ONLY:-true}"
+      SANDBOX_NETWORK: "${SANDBOX_NETWORK:-sandbox-net}"
+      SANDBOX_NETWORK_EXTERNAL: "${SANDBOX_NETWORK_EXTERNAL:-true}"
+      SANDBOX_ISOLATED_NETWORK: "${SANDBOX_ISOLATED_NETWORK:-false}"
+      SANDBOX_SSH_ENABLED: "${SANDBOX_SSH_ENABLED:-true}"
+      SANDBOX_SSH_BIND: "${SANDBOX_SSH_BIND:-127.0.0.1}"
+      SANDBOX_SSH_HOST: "${SANDBOX_SSH_HOST:-127.0.0.1}"
+    volumes:
+      # the manager is the only component allowed to touch the docker engine
+      - /var/run/docker.sock:/var/run/docker.sock:rw
+      - manager-data:/data
+    ports:
+      - "${SANDBOX_MANAGER_BIND:-0.0.0.0}:55221:8000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  manager-data:

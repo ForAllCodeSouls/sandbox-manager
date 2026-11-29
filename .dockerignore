@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+!.env.example
+__pycache__
+*.pyc
+.venv
+venv
+*.log
+sandbox/
+scripts/
+examples/
+Makefile
+README.md

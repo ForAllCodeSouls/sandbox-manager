@@ -1,0 +1,361 @@
+# Sandbox Manager
+
+按需发放**一次性、隔离、可自毁的 Linux 开发容器**，自带 Web 控制台和分享链接。
+
+任何一个调用方——AI Agent、CI 机器人、你同事、你自己——都能领到一个沙箱：独立的文件系统卷、独立的 SSH 入口、硬性的 CPU/内存/进程配额。用完 `DELETE`，容器、两个卷、网络一起消失，SSH 立刻连不上；所有写入只落在沙箱自己的卷里，宿主机的文件一个字节都不会被动。
+
+- 镜像由 GitHub Actions 构建并推到 GHCR，服务器上 `docker compose pull` 就能装
+- 控制台默认在 **55221** 端口：新建 / 终端 / 传文件 / 分享
+- 分享链接只给「执行命令 + 读写文件」权限，删不掉也续不了期，随时可撤销
+- 不绑定任何特定模型厂商，HTTP / CLI / SSH 三种接入方式都能用
+
+---
+
+## 1. 架构
+
+```
+        ┌──────────────────────────────────────────────────────────┐
+        │ 宿主机 (Docker Engine)                                    │
+        │                                                           │
+ 55221  │   ┌────────────────────────┐   docker.sock（唯一持有者） │
+ ──────►│   │ manager 容器           │───────────────┐            │
+ 浏览器 │   │ FastAPI + SQLite + UI  │               │            │
+        │   └────────────────────────┘               ▼            │
+        │                                 ┌────────────────────┐  │
+        │                                 │ sandbox 容器 × N    │  │
+        │                                 │  非特权 / 只读 rootfs│  │
+        │                                 │  workspace + home 卷│  │
+        │                                 │  sshd :2222 → 随机端口│ │
+        │                                 └────────────────────┘  │
+        └──────────────────────────────────────────────────────────┘
+```
+
+- **manager**：唯一挂 `docker.sock` 的组件，负责创建 / 执行 / 销毁，同时托管控制台页面。
+- **sandbox**：真正干活的容器，镜像自带 git / python3 / pip / node / npm / gcc / vim / jq / ripgrep / sqlite3。
+- **元数据**：SQLite（`manager-data` 卷）。重启后能接上原来的沙箱，并自动清理残留容器和卷。
+
+一个沙箱的生命周期：
+
+```
+POST /api/sandboxes  →  建两个卷 → 建容器 → 启动 → 记库 → 返回 id + SSH 私钥（只返回一次）
+                         ↓
+             exec / 文件读写 / SSH（可以并行的很多个）
+                         ↓
+   TTL 到点后台 GC 自动销毁    或    DELETE 立即销毁（容器 + 两个卷 + 网络）
+```
+
+---
+
+## 2. 快速开始（docker compose 安装）
+
+### 方式 A：直接拉 GHCR 镜像（推荐）
+
+```bash
+git clone https://github.com/ForAllCodeSouls/sandbox-manager.git
+cd sandbox-manager
+
+cp .env.example .env
+# 必改：SANDBOX_API_KEY（openssl rand -hex 32）
+vim .env
+
+docker compose pull
+docker compose up -d
+docker compose logs -f manager
+```
+
+浏览器打开 `http://<服务器IP>:55221`，首次进去会弹 API Key 输入框，粘贴 `.env` 里的那个值。
+
+`.env` 最少要动这两行：
+
+```ini
+SANDBOX_API_KEY=<openssl rand -hex 32>
+GHCR_OWNER=ForAllCodeSouls          # 仓库 owner，决定镜像地址
+# 可选：镜像 tag，默认 latest；想固定版本就写某个 sha
+IMAGE_TAG=latest
+```
+
+如果 GHCR 的包还是 private，服务器 `pull` 会 401，两种解法：把仓库 **Packages → Package settings → Change visibility → Public**，或者在服务器上 `docker login ghcr.io` 用带 `read:packages` 的 token 登录。
+
+### 方式 B：本地构建（改代码时用）
+
+```bash
+sed -i 's#^SANDBOX_IMAGE=.*#SANDBOX_IMAGE=sandbox-runtime:latest#' .env
+make sandbox-image          # 构建沙箱镜像 sandbox-runtime:latest
+docker compose up -d --build
+```
+
+### 方式 C：没有 compose
+
+```bash
+docker network create sandbox-net
+docker build -t sandbox-runtime:latest ./sandbox
+docker build -t sandbox-manager:latest -f Dockerfile.manager .
+
+docker run -d --name sandbox-manager --restart unless-stopped \
+  -p 55221:8000 \
+  -e SANDBOX_API_KEY=$(openssl rand -hex 32) \
+  -e SANDBOX_IMAGE=sandbox-runtime:latest \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v manager-data:/data \
+  sandbox-manager:latest
+```
+
+### 验证安装
+
+```bash
+curl -s http://127.0.0.1:55221/healthz          # {"status":"ok"}
+make smoke                                     # 建沙箱 → 跑命令 → 销毁
+```
+
+`make smoke` 会真实走一遍 `id`、`ls -al /workspace`、`python3 -V`，最后把沙箱删掉。第一次跑会顺带验证 sshd、卷属主、只读 rootfs 这些只在真机才暴露的问题。
+
+---
+
+## 3. 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `SANDBOX_API_KEY` | 空（必填） | 管理接口的 Bearer token，空值拒绝启动 |
+| `GHCR_OWNER` | `forallcodesouls` | compose 里镜像地址的 owner |
+| `IMAGE_TAG` | `latest` | 镜像 tag |
+| `SANDBOX_MANAGER_BIND` | `0.0.0.0` | 控制台监听地址；只想本机用改 `127.0.0.1` |
+| `SANDBOX_IMAGE` | `ghcr.io/.../sandbox-runtime:latest` | 沙箱镜像 |
+| `SANDBOX_DEFAULT_TTL` | `3600` | 默认存活秒数 |
+| `SANDBOX_MAX_TTL` | `86400` | 单次上限 |
+| `SANDBOX_MAX_TOTAL` | `20` | 同时存在的沙箱数 |
+| `SANDBOX_GC_INTERVAL` | `30` | 过期扫描间隔 |
+| `SANDBOX_DEFAULT_CPUS` | `1.0` | 默认 CPU 配额 |
+| `SANDBOX_DEFAULT_MEMORY` | `1g` | 默认内存上限（含 swap 上限） |
+| `SANDBOX_DEFAULT_PIDS` | `256` | 默认进程数上限 |
+| `SANDBOX_READ_ONLY` | `true` | 只读 rootfs（`/tmp` `/run` `/var/log` 用 tmpfs） |
+| `SANDBOX_NETWORK_EXTERNAL` | `true` | `false` = 断外网（装不了包） |
+| `SANDBOX_ISOLATED_NETWORK` | `false` | `true` = 每个沙箱独立 network |
+| `SANDBOX_SSH_ENABLED` | `true` | 是否给 SSH 入口 |
+| `SANDBOX_SSH_BIND` | `127.0.0.1` | SSH 端口绑在哪（远程直连改 `0.0.0.0`） |
+| `SANDBOX_SSH_HOST` | `127.0.0.1` | 返回给调用方的 host 字段 |
+| `SANDBOX_LOG_LEVEL` | `INFO` | 日志级别 |
+
+---
+
+## 4. Web 控制台
+
+地址 `http://<host>:55221`。
+
+- **首次**：输入 API Key（存 localStorage，只在这台浏览器里）
+- **卡片**：状态点、CPU/内存、SSH 端口、剩余时间倒计时（<10 分钟变黄、<2 分钟变红）
+- **新建**：名称 / 存活时间 / 内存 / CPU / 进程数 / SSH 开关 / 外网开关；建完自动下载 `<id>.key` 并打开终端
+- **终端**：Enter 执行、↑↓ 翻历史，stdout/stderr 分色，尾部显示 `exit code · 耗时`
+- **文件**：拖拽多文件上传、按路径下载、一键 `ls -la /workspace`
+- **分享 / 续 1h / 销毁**
+
+分享链路：卡片上点「分享」→ 生成 `http://<host>:55221/s/<token>` → 对方打开是同一套界面的**分享模式**，只能执行命令和读写文件，没有新建、没有删除、没有续期、看不到 SSH 私钥。重新生成会让旧链接立即失效，也可以单独撤销。
+
+---
+
+## 5. API
+
+所有 `/api/*`（除 `/api/share/*`）需要 `Authorization: Bearer $SANDBOX_API_KEY`，也接受 `X-API-Key` 头。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/sandboxes` | 建沙箱，返回 id + SSH 私钥（只返回一次） |
+| GET | `/api/sandboxes` | 列表（含剩余 TTL、SSH 端口、share_token） |
+| GET | `/api/sandboxes/{id}` | 单个 |
+| POST | `/api/sandboxes/{id}/exec` | 执行命令 |
+| GET/PUT | `/api/sandboxes/{id}/files?path=` | 下载 / 上传（PUT 的 raw body 即文件内容） |
+| POST | `/api/sandboxes/{id}/renew` | `{"ttl_seconds":3600}` |
+| POST | `/api/sandboxes/{id}/ssh` | 轮换 SSH 密钥（旧密钥立即失效） |
+| POST | `/api/sandboxes/{id}/share` | 生成分享链接（重新生成顶掉旧的） |
+| DELETE | `/api/sandboxes/{id}/share` | 撤销分享 |
+| DELETE | `/api/sandboxes/{id}` | 销毁：容器 + 两个卷 + 网络 |
+| GET | `/api/share/{token}` | 公开：沙箱概览（不含 SSH 信息） |
+| POST | `/api/share/{token}/exec` | 公开：执行命令 |
+| GET/PUT | `/api/share/{token}/files?path=` | 公开：读写文件 |
+| GET | `/healthz` | 免鉴权健康检查 |
+
+```bash
+export API=http://127.0.0.1:55221 KEY=<你的 key>
+
+# 建一个 30 分钟、2 核 2G 的沙箱
+curl -s -X POST $API/api/sandboxes \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"name":"demo","ttl_seconds":1800,"cpus":2,"memory":"2g"}' | jq .
+
+# 在里面跑命令
+curl -s -X POST $API/api/sandboxes/<id>/exec \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"command":"cd /workspace && git clone https://github.com/x/y && ls","timeout":300}' | jq .
+
+# 上传 / 下载
+curl -s -X PUT "$API/api/sandboxes/<id>/files?path=src/main.py" \
+  -H "Authorization: Bearer $KEY" --data-binary @./main.py
+curl -s "$API/api/sandboxes/<id>/files?path=src/main.py" \
+  -H "Authorization: Bearer $KEY" -o ./out.py
+
+# 销毁
+curl -s -X DELETE $API/api/sandboxes/<id> -H "Authorization: Bearer $KEY"
+```
+
+`exec` 的实现细节：`bash -lc` 执行、工作目录默认 `/workspace`、外层 `timeout -k 5 N` 兜底（超时返回 `exit_code=124`）；stdout/stderr 各截断到 400KB 并标记 `truncated`；路径只能落在 `/workspace` 或 `/home/sandbox` 内，`..` 穿越会被 400 拒绝。
+
+常驻服务请自己后台化，否则 exec 会等到超时：
+
+```bash
+nohup ./server > /tmp/server.log 2>&1 &
+```
+
+---
+
+## 6. 接入方
+
+### 6.1 HTTP + function schema
+
+`examples/tools.json` 是一份可以直接塞进 function calling 的 schema（`sandbox_create` / `sandbox_exec` / `sandbox_write_file` / `sandbox_read_file` / `sandbox_destroy`）。任何能发 HTTP 的 Agent 都能用。
+
+### 6.2 命令行客户端（纯标准库，无依赖）
+
+```bash
+export SANDBOX_MANAGER_URL=http://<host>:55221
+export SANDBOX_API_KEY=<你的 key>
+
+python3 scripts/sandboxctl.py create --name demo --ttl 3600
+python3 scripts/sandboxctl.py list
+python3 scripts/sandboxctl.py exec <id> -- bash -lc "python3 -m venv .venv && .venv/bin/pip install requests"
+python3 scripts/sandboxctl.py put <id> ./app.py app.py
+python3 scripts/sandboxctl.py get <id> app.py ./back.py
+python3 scripts/sandboxctl.py ssh <id>
+python3 scripts/sandboxctl.py rm <id>
+```
+
+### 6.3 SSH / scp / sftp
+
+创建时返回的私钥被 `sandboxctl` 存到 `~/.ssh/sandbox-<id>`（权限 600）：
+
+```bash
+ssh -i ~/.ssh/sandbox-<id> -p <port> sandbox@<host>
+scp -i ~/.ssh/sandbox-<id> -P <port> ./app.py sandbox@<host>:/workspace/
+```
+
+密钥丢了就 `POST /api/sandboxes/{id}/ssh` 换一把新的，或者干脆重建沙箱。
+
+---
+
+## 7. 安全模型
+
+### 已内置
+
+| 项目 | 做法 |
+|---|---|
+| 文件不落主机 | 主机目录**不做任何 bind mount**，只挂两个命名卷（`workspace` + `home`），删沙箱时 `volume rm` |
+| 权限 | `cap_drop=ALL`，只回补 sshd 必需的 8 个（CHOWN/SETUID/SETGID/DAC_OVERRIDE/FOWNER/KILL/SYS_CHROOT/AUDIT_WRITE） |
+| 提权 | `no-new-privileges`，无 sudo，容器内普通用户 `sandbox`(uid 1000) |
+| 文件系统 | 只读 rootfs；`/tmp` `/run` `/var/log` 是 tmpfs；`/workspace` `/home/sandbox` 是卷 |
+| 资源 | `--memory` + swap 上限、`--cpus`、`--pids_limit` |
+| 逃逸 | 沙箱**碰不到 docker.sock**，无法建特权容器、无法挂载主机路径 |
+| 销毁 | 容器 force remove + 两个卷删除 + 隔离网络删除，SSH 端口同时失效 |
+
+### 需要你决定
+
+1. **控制台暴露面**：默认 `0.0.0.0:55221`，方便局域网访问；只想本机用改 `SANDBOX_MANAGER_BIND=127.0.0.1` 走 SSH 隧道。**不要直接裸奔公网**——拿到 API Key 等于拿到宿主 root，因为 manager 握着 docker.sock。要公网用就套一层 TLS 反代（Nginx / Caddy）并加 IP 白名单。
+2. **禁止沙箱摸宿主内网**：
+
+   ```bash
+   sudo ./scripts/harden-egress.sh apply    # 自动查网段，往 DOCKER-USER 插 DROP
+   sudo ./scripts/harden-egress.sh show
+   sudo ./scripts/harden-egress.sh remove
+   ```
+
+3. **完全断网**：`SANDBOX_NETWORK_EXTERNAL=false`。
+4. **沙箱之间隔离**：`SANDBOX_ISOLATED_NETWORK=true`，每个沙箱一个 network，销毁时一起删。
+5. **分享链接**：token 等价于这个沙箱的 shell 权限，别往公开群发；用完就撤销。
+
+---
+
+## 8. CI：Actions 构建镜像
+
+`.github/workflows/build.yml`：push 到 `main` 时先跑 `tests/test_e2e.py`，再 buildx 出两个镜像（`linux/amd64` + `linux/arm64`），推到
+
+- `ghcr.io/<owner>/sandbox-manager:latest`
+- `ghcr.io/<owner>/sandbox-runtime:latest`
+
+同时打 `:<短 sha>`、`:<分支名>` 两个 tag。也可以在 Actions 页面手动 `workflow_dispatch`。
+
+首次要注意：**GHCR 包默认 private**，要么改成 Public，要么服务器 `docker login ghcr.io`。
+
+---
+
+## 9. 运维
+
+```bash
+docker compose logs -f manager    # 日志
+docker compose down               # 停 manager（沙箱还在，记录还在）
+make clean                        # manager + 所有沙箱容器/卷/网络
+make test                         # 不需要 docker 的端到端测试
+
+docker ps --filter "label=sandbox.managed=true"
+docker volume ls --filter "label=sandbox.managed=true"
+```
+
+- TTL：`SANDBOX_DEFAULT_TTL` 默认 3600s、上限 `SANDBOX_MAX_TTL`，GC 每 `SANDBOX_GC_INTERVAL` 秒扫一次
+- 并发上限 `SANDBOX_MAX_TOTAL`（默认 20），超了返回 409
+- 重启对账：容器没了的记录自动删除并清卷；无主容器/卷也会被回收
+
+---
+
+## 10. 目录结构
+
+```
+sandbox-manager/
+├── .github/workflows/build.yml  # CI：测试 + 双架构镜像推 GHCR
+├── docker-compose.yml           # 拉 GHCR 镜像，控制台 55221
+├── Dockerfile.manager
+├── requirements.txt / requirements-dev.txt
+├── .env.example
+├── app/
+│   ├── config.py                # 全部开关走环境变量
+│   ├── models.py                # 请求/响应 schema
+│   ├── store.py                 # SQLite（含 share_token 迁移）
+│   ├── sandbox.py               # 创建 / exec / 文件 / 分享 / 销毁 / GC
+│   ├── main.py                  # HTTP + 分享接口 + 页面托管
+│   └── static/index.html        # Web 控制台（单文件，零依赖）
+├── sandbox/
+│   ├── Dockerfile               # 沙箱镜像（debian 12 + 工具链）
+│   ├── sshd_config              # 仅公钥、禁 root、禁转发
+│   └── entrypoint.sh            # 注入公钥、修卷属主、起 sshd
+├── scripts/
+│   ├── sandboxctl.py            # CLI 客户端
+│   └── harden-egress.sh         # 宿主机 DOCKER-USER 加固
+├── tests/
+│   ├── fake_docker.py           # 进程内假 Docker 引擎
+│   └── test_e2e.py              # 49 项端到端断言
+└── examples/tools.json          # function calling schema
+```
+
+---
+
+## 11. 自测（不需要 Docker）
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+make test
+```
+
+覆盖 **49 项断言**：鉴权、创建时的加固参数（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/退出码/超时、文件上传下载、路径穿越拦截、分享链接的发放/执行/读写/撤销、分享不能删沙箱、续期、列表、删除后容器与两个卷同时消失、TTL 回收、控制台页面可访问。
+
+覆盖不到的：真实隔离强度、`sshd` 在只读 rootfs + 降权 cap 下能否起来、tmpfs 参数内核是否接受——这些必须真机跑 `make smoke`。
+
+---
+
+## 12. 已知限制
+
+- exec 输出超过 `SANDBOX_MAX_OUTPUT_BYTES`（默认 400KB）会截断并标记 `truncated`，要全量走文件接口
+- exec 靠容器内 `timeout` 兜底；命令 fork 的后台进程一直占着 stdout 时会挂到进程退出，常驻服务务必 `nohup ... >/dev/null 2>&1 &`
+- 单机部署，不做多节点调度；多机就每台一套，上层按沙箱 id 路由
+- 卷不跨主机，删了就是真没了；要留产物先用 `/files` 或 `sandboxctl get` 拿回来
+- 分享链接和主控制台共用一个端口，跨公网务必套 TLS
+
+---
+
+## 13. License
+
+MIT

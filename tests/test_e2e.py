@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""End-to-end test of the manager against an in-process fake docker engine.
+
+Runs anywhere — no docker daemon, no privileges:
+
+    python3 tests/test_e2e.py
+
+It exercises: create → exec → upload/download → renew → list → delete → GC,
+plus the HTTP layer (auth, validation, raw body upload).
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+TMP = Path(tempfile.mkdtemp(prefix="sandbox-test-"))
+os.environ.setdefault("SANDBOX_API_KEY", "test-key")
+os.environ["SANDBOX_DB_PATH"] = str(TMP / "sandbox.db")
+os.environ["SANDBOX_SSH_HOST"] = "127.0.0.1"
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import config, sandbox  # noqa: E402
+from app.main import app  # noqa: E402
+from app.store import Store  # noqa: E402
+from tests.fake_docker import FakeDockerClient  # noqa: E402
+
+AUTH = {"Authorization": f"Bearer {config.API_KEY}"}
+PASSED: list[str] = []
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    if not condition:
+        print(f"FAIL  {name}  {detail}")
+        raise SystemExit(1)
+    PASSED.append(name)
+    print(f"ok    {name}" + (f"  ({detail})" if detail else ""))
+
+
+def main() -> None:
+    client_engine = FakeDockerClient(TMP / "engine", image=config.IMAGE)
+    sandbox.manager._client = client_engine
+    sandbox.manager._store = Store(str(TMP / "sandbox.db"))
+    sandbox.manager.startup()
+
+    api = TestClient(app)
+
+    # 1. auth -----------------------------------------------------------------
+    check("no api key is rejected", api.get("/api/sandboxes").status_code == 401)
+    check("healthz is public", api.get("/healthz").status_code == 200)
+
+    # 2. create ---------------------------------------------------------------
+    resp = api.post(
+        "/api/sandboxes",
+        headers=AUTH,
+        json={"name": "Demo Project", "ttl_seconds": 600, "cpus": 1.5, "memory": "2g"},
+    )
+    check("create returns 201", resp.status_code == 201, str(resp.status_code))
+    info = resp.json()
+    sid = info["id"]
+    check("container name is sanitized", info["name"].startswith("sbx-demo-project-"), info["name"])
+    check("workspace volume exists", info["workspace_volume"] in client_engine._volumes)
+    check("home volume exists", info["home_volume"] in client_engine._volumes)
+    check("ssh endpoint handed out", info["ssh"]["port"] > 0 and "private_key" in info["ssh"])
+    check("private key looks like openssh", info["ssh"]["private_key"].startswith("-----BEGIN OPENSSH"))
+    check("sandbox is running", info["status"] == "running", info["status"])
+
+    created = client_engine._containers[info["container_id"]]
+    kwargs = created._config
+    check("no privileged mode", "privileged" not in kwargs or not kwargs.get("privileged"))
+    check("read-only rootfs", kwargs.get("read_only") is True)
+    check("all capabilities dropped", kwargs.get("cap_drop") == ["ALL"], str(kwargs.get("cap_drop")))
+    check("no-new-privileges set", "no-new-privileges:true" in (kwargs.get("security_opt") or []))
+    check("only sshd capabilities re-added",
+          set(kwargs.get("cap_add") or []) == {
+              "CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER", "KILL",
+              "SYS_CHROOT", "AUDIT_WRITE"},
+          str(kwargs.get("cap_add")))
+    check("memory limit applied", kwargs.get("mem_limit") == "2g")
+    check("cpu quota applied", kwargs.get("cpus") == 1.5)
+    check("pids limit applied", kwargs.get("pids_limit") == 256)
+    check("host binds absent", all(
+        not Path(b["bind"]).is_absolute() or b["bind"].startswith(("/workspace", "/home/sandbox"))
+        for b in (kwargs.get("volumes") or {}).values()
+    ))
+
+    # 3. exec -------------------------------------------------------------
+    r = api.post(f"/api/sandboxes/{sid}/exec", headers=AUTH, json={"command": "echo hi", "timeout": 30})
+    check("exec ran", r.status_code == 200 and r.json()["exit_code"] == 0, r.text)
+    check("stdout captured", "hi" in r.json()["stdout"])
+
+    r = api.post(f"/api/sandboxes/{sid}/exec", headers=AUTH, json={"command": "exit 3", "timeout": 30})
+    check("exit code passes through", r.json()["exit_code"] == 3)
+
+    r = api.post(f"/api/sandboxes/{sid}/exec", headers=AUTH, json={"command": "sleep 5", "timeout": 2})
+    check("timeout is enforced", r.json()["exit_code"] == 124 and r.json()["timed_out"] is True)
+
+    r = api.post(f"/api/sandboxes/{sid}/exec", headers=AUTH,
+                 json={"command": "echo oops >&2 && exit 0", "timeout": 30})
+    check("stderr captured", "oops" in r.json()["stderr"])
+
+    # 4. files -------------------------------------------------------------
+    payload = b"hello sandbox\n"
+    r = api.put(f"/api/sandboxes/{sid}/files", params={"path": "notes/hello.txt"},
+                headers={**AUTH, "Content-Type": "application/octet-stream"}, content=payload)
+    check("upload ok", r.status_code == 200 and r.json()["bytes"] == len(payload), r.text)
+
+    r = api.get(f"/api/sandboxes/{sid}/files", params={"path": "notes/hello.txt"}, headers=AUTH)
+    check("download matches", r.status_code == 200 and r.content == payload)
+
+    r = api.post(f"/api/sandboxes/{sid}/exec", headers=AUTH,
+                 json={"command": "cat notes/hello.txt", "timeout": 30})
+    check("file is visible inside the sandbox", "hello sandbox" in r.json()["stdout"])
+
+    r = api.put(f"/api/sandboxes/{sid}/files", params={"path": "/etc/passwd"},
+                headers=AUTH, content=b"x")
+    check("path escape is refused", r.status_code == 400, r.text)
+
+    # 5. web console + share link -------------------------------------------
+    r = api.get("/")
+    check("console html served", r.status_code == 200 and "Sandbox Console" in r.text, str(r.status_code))
+
+    r = api.post(f"/api/sandboxes/{sid}/share", headers=AUTH)
+    check("share link issued", r.status_code == 200 and r.json()["url"].endswith("/s/" + r.json()["token"]), r.text)
+    token = r.json()["token"]
+
+    r = api.get(f"/api/share/{token}")
+    check("share info is public", r.status_code == 200 and r.json()["name"] == info["name"])
+    check("share info hides ssh key", "ssh" not in r.json())
+
+    r = api.post(f"/api/share/{token}/exec", json={"command": "echo shared", "timeout": 30})
+    check("share can exec", r.json()["exit_code"] == 0 and "shared" in r.json()["stdout"])
+
+    r = api.put(f"/api/share/{token}/files", params={"path": "shared.txt"}, content=b"by share")
+    check("share can upload", r.status_code == 200, r.text)
+    r = api.get(f"/api/share/{token}/files", params={"path": "shared.txt"})
+    check("share can download", r.content == b"by share")
+
+    check("share cannot delete the sandbox",
+          api.delete(f"/api/share/{token}").status_code in (404, 405))
+
+    r = api.get(f"/s/{token}")
+    check("share page served", r.status_code == 200 and "Sandbox Console" in r.text)
+
+    r = api.delete(f"/api/sandboxes/{sid}/share", headers=AUTH)
+    check("share revoked", r.status_code == 204)
+    check("old share link is dead", api.get(f"/api/share/{token}").status_code == 404)
+
+    # 6. renew / list --------------------------------------------------------
+    r = api.post(f"/api/sandboxes/{sid}/renew", headers=AUTH, json={"ttl_seconds": 1800})
+    check("renew extends ttl", r.status_code == 200 and r.json()["ttl_remaining"] > 1500, r.text)
+
+    r = api.get("/api/sandboxes", headers=AUTH)
+    check("list has one item", len(r.json()) == 1)
+
+    # 7. delete --------------------------------------------------------------
+    r = api.delete(f"/api/sandboxes/{sid}", headers=AUTH)
+    check("delete returns 204", r.status_code == 204)
+    check("container gone", info["container_id"] not in client_engine._containers)
+    check("workspace volume gone", info["workspace_volume"] not in client_engine._volumes)
+    check("home volume gone", info["home_volume"] not in client_engine._volumes)
+    check("sandbox not listed anymore", api.get("/api/sandboxes", headers=AUTH).json() == [])
+    check("get returns 404", api.get(f"/api/sandboxes/{sid}", headers=AUTH).status_code == 404)
+
+    # 8. ttl garbage collection ----------------------------------------------
+    r = api.post("/api/sandboxes", headers=AUTH, json={"name": "gc", "ttl_seconds": 60})
+    sid2 = r.json()["id"]
+    sandbox.manager.store.update_expires(sid2, int(time.time()) - 5)
+    removed = sandbox.manager.collect_garbage()
+    check("gc reaped the expired sandbox", removed == 1, str(removed))
+    check("gc removed its volumes", not list(client_engine._volumes.values()))
+    check("nothing left behind", client_engine._containers == {})
+
+    client_engine.close()
+    print(f"\n{len(PASSED)} checks passed")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        shutil.rmtree(TMP, ignore_errors=True)

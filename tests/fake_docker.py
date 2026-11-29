@@ -1,0 +1,356 @@
+"""A tiny in-process stand-in for the Docker Engine API.
+
+It exists so the manager can be exercised end-to-end (create / exec / file IO /
+delete / GC) on machines where a real docker daemon cannot run — CI, nested
+containers, restricted VMs.
+
+It does NOT provide isolation: commands run as the current user inside a temp
+directory. Never use it outside tests.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import posixpath
+import random
+import shutil
+import subprocess
+import tarfile
+from pathlib import Path
+from types import SimpleNamespace
+
+from docker.errors import ImageNotFound, NotFound
+
+
+class FakeImage:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.id = "sha256:" + "0" * 64
+        self.attrs = {"RepoTags": [name], "Id": self.id}
+
+
+class FakeVolume:
+    def __init__(self, client: "FakeDockerClient", name: str, labels: dict) -> None:
+        self._client = client
+        self.name = name
+        self.attrs = {"Name": name, "Labels": dict(labels)}
+        self.path = client.root / "volumes" / name
+        self.path.mkdir(parents=True, exist_ok=True)
+
+    def remove(self, force: bool = False) -> None:
+        self._client._drop_volume(self.name)
+
+
+class FakeNetwork:
+    def __init__(self, client: "FakeDockerClient", name: str, labels: dict) -> None:
+        self._client = client
+        self.name = name
+        self.attrs = {"Name": name, "Labels": dict(labels)}
+
+    def remove(self) -> None:
+        self._client._drop_network(self.name)
+
+
+class FakeExecStream:
+    def __init__(self, frames: list[tuple[bytes, bytes]]) -> None:
+        self._frames = frames
+        self._closed = False
+
+    def __iter__(self):
+        for out, err in self._frames:
+            yield (out or None, err or None)
+
+    def close(self) -> None:
+        self._closed = True
+
+
+class FakeAPI:
+    """The subset of docker.APIClient that app/sandbox.py actually calls."""
+
+    def __init__(self, client: "FakeDockerClient") -> None:
+        self._client = client
+        self._execs: dict[str, dict] = {}
+
+    def exec_create(self, container, cmd, stdout=True, stderr=True, tty=False,
+                    user="", workdir=None, **_kwargs) -> dict:
+        exec_id = f"exec-{len(self._execs):04d}"
+        self._execs[exec_id] = {
+            "container": container,
+            "cmd": list(cmd),
+            "user": user or "root",
+            "workdir": workdir,
+            "exit_code": None,
+            "frames": [],
+        }
+        return {"Id": exec_id}
+
+    def exec_start(self, exec_id, detach=False, tty=False, stream=False,
+                   socket=False, demux=False) -> FakeExecStream:
+        record = self._execs[exec_id]
+        container = self._client._containers[record["container"]]
+        frames, code = container._run_argv(
+            record["cmd"], record["user"], record["workdir"]
+        )
+        record["exit_code"] = code
+        return FakeExecStream(frames)
+
+    def exec_inspect(self, exec_id) -> dict:
+        record = self._execs[exec_id]
+        return {"ExitCode": record["exit_code"], "Running": record["exit_code"] is None}
+
+
+class FakeContainerLogs:
+    def __init__(self) -> None:
+        self.status = "running"
+
+    def reload(self) -> None:
+        return None
+
+
+class FakeContainer:
+    def __init__(self, client: "FakeDockerClient", config: dict, image: str) -> None:
+        self._client = client
+        self.id = "c" + "".join(random.choice("0123456789abcdef") for _ in range(63))
+        self.name = config.get("name") or f"fake_{self.id[:8]}"
+        self.labels = dict(config.get("labels") or {})
+        self.status = "created"
+        self.attrs = {"Id": self.id, "Name": self.name, "State": {"Status": "created"},
+                      "Config": {"Labels": self.labels}}
+        self._config = config
+        self._env = dict(config.get("environment") or {})
+        self._read_only = bool(config.get("read_only"))
+        self.dir = client.root / "containers" / self.id
+        (self.dir / "workspace").mkdir(parents=True)
+        (self.dir / "home").mkdir(parents=True)
+        self._binds = {}
+        for vol_name, bind in (config.get("volumes") or {}).items():
+            self._binds[bind["bind"]] = client._volumes[vol_name].path
+
+    # -- docker-py surface --------------------------------------------------
+
+    def start(self) -> None:
+        self.status = "running"
+        self.attrs["State"]["Status"] = "running"
+
+    def reload(self) -> None:
+        self.attrs["State"]["Status"] = self.status
+
+    def remove(self, force: bool = False) -> None:
+        self._client._drop_container(self.id)
+
+    def exec_run(self, cmd, user="", workdir=None, demux=False, **_kwargs):
+        frames, code = self._run_argv(list(cmd), user or "root", workdir)
+        out = b"".join(f[0] for f in frames)
+        err = b"".join(f[1] for f in frames)
+        if demux:
+            return SimpleNamespace(exit_code=code, output=(out, err))
+        return SimpleNamespace(exit_code=code, output=out + err)
+
+    def get_archive(self, path: str):
+        host = self._translate(path)
+        if not host.exists():
+            raise NotFound(f"no such file: {path}")
+        if host.is_dir():
+            raise NotFound("fake engine only archives single files")
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tar:
+            info = tarfile.TarInfo(name=posixpath.basename(path.rstrip("/")))
+            payload = host.read_bytes()
+            info.size = len(payload)
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(payload))
+        buffer.seek(0)
+        return iter([buffer.getvalue()]), {"name": path, "size": host.stat().st_size}
+
+    def put_archive(self, path: str, data: bytes) -> bool:
+        host = self._translate(path)
+        if not host.exists():
+            raise NotFound(f"no such directory: {path}")
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            for member in tar.getmembers():
+                if not member.isfile():
+                    continue
+                handle = tar.extractfile(member)
+                target = host / posixpath.basename(member.name)
+                target.write_bytes(handle.read() if handle else b"")
+                os.chmod(target, member.mode or 0o644)
+        return True
+
+    # -- helpers ------------------------------------------------------------
+
+    def _translate(self, path: str) -> Path:
+        for root, host in self._binds.items():
+            if path == root or path.startswith(root + "/"):
+                rest = path[len(root):].lstrip("/")
+                return host / rest if rest else host
+        return self.dir / posixpath.normpath(path).lstrip("/")
+
+    def _run_argv(self, argv: list[str], user: str, workdir: str | None):
+        argv = list(argv)
+
+        # `chown` is a no-op here; everything already belongs to the caller.
+        if argv and argv[0] in {"chown", "chown -R"}:
+            return [], 0
+
+        limit = None
+        if argv and argv[0] == "timeout":
+            limit = float(argv[3])
+            argv = argv[4:]
+
+        argv = [
+            str(self._translate(a)) if a.startswith(("/workspace", "/home/sandbox")) else a
+            for a in argv
+        ]
+        cwd = self._translate(workdir) if workdir else self._binds["/workspace"]
+        cwd.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env.update({k: v for k, v in self._env.items() if k in {"HOME", "USER", "LANG", "TERM"}})
+        env["HOME"] = str(self._binds.get("/home/sandbox", self.dir / "home"))
+
+        try:
+            proc = subprocess.run(
+                argv,
+                cwd=str(cwd),
+                env=env,
+                capture_output=True,
+                timeout=limit,
+            )
+            return [(proc.stdout, proc.stderr)], proc.returncode
+        except subprocess.TimeoutExpired as exc:
+            return [(exc.stdout or b"", exc.stderr or b"")], 124
+        except FileNotFoundError as exc:
+            return [(b"", str(exc).encode())], 127
+
+
+class FakeDockerClient:
+    """Mimics docker.DockerClient / docker.APIClient closely enough for the manager."""
+
+    def __init__(self, root: str | Path, image: str = "sandbox-runtime:latest") -> None:
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.image = image
+        self._containers: dict[str, FakeContainer] = {}
+        self._volumes: dict[str, FakeVolume] = {}
+        self._networks: dict[str, FakeNetwork] = {}
+        self.api = FakeAPI(self)
+        self.images = SimpleNamespace(get=self._get_image, list=lambda **_: [FakeImage(image)])
+        self.containers = SimpleNamespace(
+            create=self._create_container,
+            get=self._get_container,
+            list=self._list_containers,
+        )
+        self.volumes = SimpleNamespace(
+            create=self._create_volume,
+            get=self._get_volume,
+            list=self._list_volumes,
+        )
+        self.networks = SimpleNamespace(
+            create=self._create_network,
+            get=self._get_network,
+            list=self._list_networks,
+        )
+
+    # -- images / ping ------------------------------------------------------
+
+    def ping(self) -> bool:
+        return True
+
+    def _get_image(self, name: str) -> FakeImage:
+        if name != self.image:
+            raise ImageNotFound(f"no such image: {name}")
+        return FakeImage(name)
+
+    # -- containers ---------------------------------------------------------
+
+    def _create_container(self, image, name=None, **kwargs) -> FakeContainer:
+        self._get_image(image)
+        if any(c.name == name for c in self._containers.values()):
+            raise ValueError(f"name conflict: {name}")
+        for vol_name in (kwargs.get("volumes") or {}):
+            self._get_volume(vol_name)
+        config = dict(kwargs)
+        config["name"] = name
+        container = FakeContainer(self, config, image)
+        self._containers[container.id] = container
+        return container
+
+    def _get_container(self, ident: str) -> FakeContainer:
+        for key, container in self._containers.items():
+            if ident in (key, container.name, container.id):
+                return container
+        raise NotFound(f"no such container: {ident}")
+
+    def _list_containers(self, all: bool = False, filters: dict | None = None):
+        wanted = (filters or {}).get("label")
+        items = list(self._containers.values())
+        if wanted:
+            key, _, value = wanted.partition("=")
+            items = [c for c in items if c.labels.get(key) == value]
+        return [c for c in items if all or c.status == "running"]
+
+    def _drop_container(self, ident: str) -> None:
+        container = self._get_container(ident)
+        if container.status == "running":
+            container.status = "removed"
+        shutil.rmtree(container.dir, ignore_errors=True)
+        self._containers.pop(container.id, None)
+
+    # -- volumes ------------------------------------------------------------
+
+    def _create_volume(self, name: str, labels: dict | None = None) -> FakeVolume:
+        if name in self._volumes:
+            return self._volumes[name]
+        volume = FakeVolume(self, name, labels or {})
+        self._volumes[name] = volume
+        return volume
+
+    def _get_volume(self, name: str) -> FakeVolume:
+        if name not in self._volumes:
+            raise NotFound(f"no such volume: {name}")
+        return self._volumes[name]
+
+    def _list_volumes(self, filters: dict | None = None):
+        wanted = (filters or {}).get("label")
+        items = list(self._volumes.values())
+        if wanted:
+            key, _, value = wanted.partition("=")
+            items = [v for v in items if v.attrs["Labels"].get(key) == value]
+        return items
+
+    def _drop_volume(self, name: str) -> None:
+        volume = self._get_volume(name)
+        shutil.rmtree(volume.path, ignore_errors=True)
+        self._volumes.pop(name, None)
+
+    # -- networks -----------------------------------------------------------
+
+    def _create_network(self, name: str, driver="bridge", internal=False,
+                        labels: dict | None = None) -> FakeNetwork:
+        if name in self._networks:
+            return self._networks[name]
+        network = FakeNetwork(self, name, labels or {})
+        network.attrs["Driver"] = driver
+        network.attrs["Internal"] = internal
+        self._networks[name] = network
+        return network
+
+    def _get_network(self, name: str) -> FakeNetwork:
+        if name not in self._networks:
+            raise NotFound(f"no such network: {name}")
+        return self._networks[name]
+
+    def _list_networks(self, names: list[str] | None = None, filters: dict | None = None):
+        items = list(self._networks.values())
+        if names:
+            items = [n for n in items if any(w in n.name for w in names)]
+        return items
+
+    def _drop_network(self, name: str) -> None:
+        self._get_network(name)
+        self._networks.pop(name, None)
+
+    # -- misc ---------------------------------------------------------------
+
+    def close(self) -> None:
+        return None
