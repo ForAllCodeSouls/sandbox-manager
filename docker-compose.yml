@@ -28,8 +28,8 @@ services:
       SANDBOX_NETWORK_EXTERNAL: "${SANDBOX_NETWORK_EXTERNAL:-true}"
       SANDBOX_ISOLATED_NETWORK: "${SANDBOX_ISOLATED_NETWORK:-false}"
       SANDBOX_SSH_ENABLED: "${SANDBOX_SSH_ENABLED:-true}"
-      SANDBOX_SSH_BIND: "${SANDBOX_SSH_BIND:-127.0.0.1}"
-      SANDBOX_SSH_HOST: "${SANDBOX_SSH_HOST:-127.0.0.1}"
+      SANDBOX_SSH_BIND: "${SANDBOX_SSH_BIND:-0.0.0.0}"
+      SANDBOX_SSH_HOST: "${SANDBOX_SSH_HOST:-}"
     volumes:
       # the manager is the only component allowed to touch the docker engine
       - /var/run/docker.sock:/var/run/docker.sock:rw

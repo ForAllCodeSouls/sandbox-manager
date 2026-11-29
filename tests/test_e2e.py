@@ -27,6 +27,7 @@ os.environ["SANDBOX_DB_PATH"] = str(TMP / "sandbox.db")
 os.environ["SANDBOX_SSH_HOST"] = "127.0.0.1"
 
 from fastapi.testclient import TestClient  # noqa: E402
+from cryptography.hazmat.primitives import serialization  # noqa: E402
 
 from app import config, sandbox  # noqa: E402
 from app.main import app  # noqa: E402
@@ -35,6 +36,16 @@ from tests.fake_docker import FakeDockerClient  # noqa: E402
 
 AUTH = {"Authorization": f"Bearer {config.API_KEY}"}
 PASSED: list[str] = []
+
+
+def _public_from_private(pem: str) -> str:
+    """Base64 body of the ssh public key derived from the given private key."""
+    key = serialization.load_ssh_private_key(pem.encode(), password=None)
+    blob = key.public_key().public_bytes(
+        encoding=serialization.Encoding.OpenSSH,
+        format=serialization.PublicFormat.OpenSSH,
+    ).decode()
+    return blob.split(" ")[1]
 
 
 def check(name: str, condition: bool, detail: str = "") -> None:
@@ -192,6 +203,18 @@ def main() -> None:
     check("gc leaves permanent sandbox alone", sandbox.manager.collect_garbage() == 0)
     r = api.get(f"/api/sandboxes/{body['id']}/ssh-key", headers=AUTH)
     check("stored ssh key is readable", r.status_code == 200 and r.json()["private_key"].startswith("-----BEGIN OPENSSH"), r.text)
+    check("ssh command uses the configured host",
+          "-p " in r.json()["command"] and r.json()["command"].endswith("sandbox@127.0.0.1"), r.text)
+
+    # rotating must hand back a key that matches the advertised public key
+    old_public = api.get(f"/api/sandboxes/{body['id']}", headers=AUTH).json()["ssh"]["public_key"]
+    r = api.post(f"/api/sandboxes/{body['id']}/ssh", headers=AUTH, json={})
+    check("rotate returns a private key", r.status_code == 200 and r.json()["private_key"].startswith("-----BEGIN OPENSSH"), r.text)
+    rotated = r.json()
+    derived = _public_from_private(rotated["private_key"])
+    check("rotated private key matches the returned public key", derived == rotated["public_key"].split(" ")[1], rotated["public_key"])
+    check("rotation really changed the key", rotated["public_key"].split(" ")[1] != old_public.split(" ")[1])
+
     check("destroy permanent sandbox", api.delete(f"/api/sandboxes/{body['id']}", headers=AUTH).status_code == 204)
 
     client_engine.close()

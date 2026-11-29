@@ -82,6 +82,11 @@ def _new_ssh_keypair() -> tuple[str, str]:
     return private, public + " sandbox-manager"
 
 
+def ssh_command(sid: str, host: str, port: int, user: str = "sandbox") -> str:
+    """The one-liner the console shows; the key is saved as `<sid>.key`."""
+    return f"ssh -i ./{sid}.key -p {port} {user}@{host}"
+
+
 def _find_free_port(ip: str) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -409,15 +414,13 @@ class SandboxManager:
         ttl_remaining = None if permanent else max(0, int(record["expires_at"] - time.time()))
         ssh = None
         if record.get("ssh_port"):
+            host = config.SSH_HOST or "127.0.0.1"
             ssh = SshInfo(
-                host=config.SSH_HOST,
+                host=host,
                 port=int(record["ssh_port"]),
                 public_key=record.get("ssh_public_key"),
                 private_key=None,
-                command=(
-                    f"ssh -i ./{record['id']}.key -p {record['ssh_port']} "
-                    f"sandbox@{config.SSH_HOST}"
-                ),
+                command=ssh_command(record["id"], host, int(record["ssh_port"])),
             )
         return SandboxInfo(
             id=record["id"],

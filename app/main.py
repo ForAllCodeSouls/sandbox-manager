@@ -23,7 +23,7 @@ from .models import (
     SandboxPublic,
     SshInfo,
 )
-from .sandbox import SandboxError, manager
+from .sandbox import SandboxError, manager, ssh_command
 
 logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL, logging.INFO),
@@ -138,15 +138,40 @@ def api_logs(lines: int = Query(default=300, ge=1, le=2000)) -> dict:
 # --------------------------------------------------------------------- admin API
 
 
+def _ssh_host(request: Request) -> str:
+    """Where the browser reached us, so the copied ssh command actually works."""
+    if config.SSH_HOST:
+        return config.SSH_HOST
+    forwarded = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+    host = forwarded or request.url.hostname or ""
+    # A loopback address is only meaningful if you really are on that machine.
+    return host or "127.0.0.1"
+
+
+def _rehost(info: SandboxInfo, request: Request) -> SandboxInfo:
+    if not info.ssh:
+        return info
+    host = _ssh_host(request)
+    if host == info.ssh.host:
+        return info
+    ssh = info.ssh.model_copy(
+        update={
+            "host": host,
+            "command": ssh_command(info.id, host, info.ssh.port, info.ssh.user),
+        }
+    )
+    return info.model_copy(update={"ssh": ssh})
+
+
 @app.get("/api/sandboxes", response_model=list[SandboxInfo], dependencies=[Depends(require_api_key)])
-def list_sandboxes() -> list[SandboxInfo]:
-    return manager.list()
+def list_sandboxes(request: Request) -> list[SandboxInfo]:
+    return [_rehost(info, request) for info in manager.list()]
 
 
 @app.post("/api/sandboxes", status_code=201, dependencies=[Depends(require_api_key)])
-def create_sandbox(req: CreateSandboxRequest) -> dict:
+def create_sandbox(req: CreateSandboxRequest, request: Request) -> dict:
     info, private_key = manager.create(req)
-    payload = info.model_dump()
+    payload = _rehost(info, request).model_dump()
     if payload.get("ssh") and private_key:
         payload["ssh"]["private_key"] = private_key
     return payload
@@ -155,8 +180,8 @@ def create_sandbox(req: CreateSandboxRequest) -> dict:
 @app.get(
     "/api/sandboxes/{sid}", response_model=SandboxInfo, dependencies=[Depends(require_api_key)]
 )
-def get_sandbox(sid: str) -> SandboxInfo:
-    return manager.get(sid)
+def get_sandbox(sid: str, request: Request) -> SandboxInfo:
+    return _rehost(manager.get(sid), request)
 
 
 @app.delete("/api/sandboxes/{sid}", status_code=204, dependencies=[Depends(require_api_key)])
@@ -170,8 +195,8 @@ def delete_sandbox(sid: str) -> Response:
     response_model=SandboxInfo,
     dependencies=[Depends(require_api_key)],
 )
-def renew_sandbox(sid: str, req: RenewRequest) -> SandboxInfo:
-    return manager.renew(sid, req.ttl_seconds)
+def renew_sandbox(sid: str, req: RenewRequest, request: Request) -> SandboxInfo:
+    return _rehost(manager.renew(sid, req.ttl_seconds), request)
 
 
 @app.post(
@@ -209,9 +234,9 @@ async def upload_file(
 
 
 @app.get("/api/sandboxes/{sid}/ssh-key", dependencies=[Depends(require_api_key)])
-def get_ssh_key(sid: str) -> dict:
+def get_ssh_key(sid: str, request: Request) -> dict:
     """Show the stored private key again (admin only, never via share links)."""
-    info = manager.get(sid)
+    info = _rehost(manager.get(sid), request)
     if not info.ssh:
         raise HTTPException(status_code=400, detail="this sandbox has no ssh endpoint")
     key = manager.ssh_key(sid)
@@ -229,12 +254,15 @@ def get_ssh_key(sid: str) -> dict:
     response_model=SshInfo,
     dependencies=[Depends(require_api_key)],
 )
-def rotate_ssh_key(sid: str) -> SshInfo:
+def rotate_ssh_key(sid: str, request: Request) -> SshInfo:
     info = manager.get(sid)
     if not info.ssh:
         raise HTTPException(status_code=400, detail="this sandbox has no ssh endpoint")
     private_key = manager.rotate_ssh_key(sid)
-    return info.ssh.model_copy(update={"private_key": private_key})
+    # Re-read the record: the stored public key has just been replaced, and the
+    # console shows it next to the private one.
+    fresh = _rehost(manager.get(sid), request)
+    return fresh.ssh.model_copy(update={"private_key": private_key})
 
 
 @app.post("/api/sandboxes/{sid}/share", dependencies=[Depends(require_api_key)])

@@ -57,8 +57,12 @@ READ_ONLY = _bool("SANDBOX_READ_ONLY", True)
 
 SSH_ENABLED = _bool("SANDBOX_SSH_ENABLED", True)
 SSH_PORT = _int("SANDBOX_SSH_PORT", 2222)
-SSH_BIND = _str("SANDBOX_SSH_BIND", "127.0.0.1")
-SSH_HOST = _str("SANDBOX_SSH_HOST", "127.0.0.1")
+# 0.0.0.0 so the port is reachable from outside the host, not only from localhost.
+SSH_BIND = _str("SANDBOX_SSH_BIND", "0.0.0.0")
+# Leave empty to derive the host from the request, so the copied `ssh` command
+# points at the address the browser actually reached us on (public IP, domain,
+# or a tunnel). Set it explicitly to pin one host name.
+SSH_HOST = _str("SANDBOX_SSH_HOST", "")
 
 # --- limits ---------------------------------------------------------------
 
