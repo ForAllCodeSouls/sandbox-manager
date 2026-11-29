@@ -68,6 +68,28 @@ def main() -> None:
     check("no api key is rejected", api.get("/api/sandboxes").status_code == 401)
     check("healthz is public", api.get("/healthz").status_code == 200)
 
+    # repeated wrong keys get throttled instead of answered forever
+    import app.main as main_mod
+
+    main_mod._AUTH_FAILS.clear()
+    codes = [
+        api.get("/api/sandboxes", headers={"X-API-Key": "nope-%d" % i}).status_code
+        for i in range(main_mod._AUTH_MAX_FAILS + 2)
+    ]
+    check("auth failures are throttled with 429", 429 in codes, str(codes))
+    check("the first failures are still 401", codes[0] == 401, str(codes))
+    main_mod._AUTH_FAILS.clear()
+
+    # docker error text is scrubbed before it reaches a client
+    dirty = (
+        "404 Client Error for http+docker://localhost/v1.57/containers/"
+        + "a" * 64
+        + "/archive?path=%2Fworkspace%2Fesc"
+    )
+    clean = sandbox.scrub(dirty)
+    check("error text hides the engine url", "http+docker" not in clean, clean)
+    check("error text hides container ids", "a" * 64 not in clean, clean)
+
     # 2. create ---------------------------------------------------------------
     resp = api.post(
         "/api/sandboxes",

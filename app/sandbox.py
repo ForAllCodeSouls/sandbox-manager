@@ -87,6 +87,22 @@ def ssh_command(sid: str, host: str, port: int, user: str = "sandbox") -> str:
     return f"ssh -i ./{sid}.key -p {port} {user}@{host}"
 
 
+_DOCKER_URL = re.compile(r"http\+docker://[^\"'\s)]+")
+_HEX_ID = re.compile(r"\b[0-9a-f]{64}\b")
+
+
+def scrub(exc: object) -> str:
+    """Keep docker's wording but hide the engine URL and container ids.
+
+    Error text is returned to whoever holds the API key, but it still ends up in
+    browser toasts and in screenshots people paste around, so keep it tidy.
+    """
+    text = str(exc)
+    text = _DOCKER_URL.sub("docker://engine", text)
+    text = _HEX_ID.sub("<container>", text)
+    return " ".join(text.split())
+
+
 def _find_free_port(ip: str) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -131,7 +147,7 @@ class SandboxManager:
         try:
             self.client.ping()
         except DockerException as exc:
-            raise SandboxError(f"docker unreachable: {exc}", 500) from exc
+            raise SandboxError(f"docker unreachable: {scrub(exc)}", 500) from exc
         self._reconcile()
         self._sweep_orphan_containers()
         self._sweep_orphan_volumes()
@@ -196,7 +212,7 @@ class SandboxManager:
         except ImageNotFound:
             pass
         except DockerException as exc:
-            raise SandboxError(f"cannot talk to the docker engine: {exc}", 500) from exc
+            raise SandboxError(f"cannot talk to the docker engine: {scrub(exc)}", 500) from exc
         if not pull:
             raise SandboxError(
                 f"sandbox image {config.IMAGE!r} not found; build it with: "
@@ -208,7 +224,7 @@ class SandboxManager:
         try:
             self.client.images.pull(config.IMAGE)
         except DockerException as exc:
-            raise SandboxError(f"cannot pull {config.IMAGE}: {exc}", 500) from exc
+            raise SandboxError(f"cannot pull {config.IMAGE}: {scrub(exc)}", 500) from exc
 
     # ---------------------------------------------------------------- create
 
@@ -325,7 +341,7 @@ class SandboxManager:
         except (APIError, DockerException) as exc:
             log.exception("create failed")
             self._cleanup_partial(container, [home_volume, work_volume], network_name if created_network else None)
-            raise SandboxError(f"failed to create sandbox: {exc}", 500) from exc
+            raise SandboxError(f"failed to create sandbox: {scrub(exc)}", 500) from exc
 
         record = {
             "id": sid,
@@ -496,14 +512,14 @@ class SandboxManager:
             # The remembered cwd may have been removed (or made unreadable) by
             # an earlier command; fall back to the workspace instead of failing.
             if base == "/workspace":
-                raise SandboxError(f"exec failed: {exc}", 500) from exc
+                raise SandboxError(f"exec failed: {scrub(exc)}", 500) from exc
             log.warning("cwd %s unusable for %s, falling back to /workspace", base, sid)
             self._cwd[sid] = "/workspace"
             base = "/workspace"
             try:
                 exec_id = _create(base)
             except APIError as exc2:
-                raise SandboxError(f"exec failed: {exc2}", 500) from exc2
+                raise SandboxError(f"exec failed: {scrub(exc2)}", 500) from exc2
 
         limit = config.MAX_OUTPUT_BYTES
         out_buf = bytearray()
@@ -532,7 +548,7 @@ class SandboxManager:
                     break
         except (APIError, DockerException) as exc:
             log.exception("exec stream failed")
-            raise SandboxError(f"exec stream failed: {exc}", 500) from exc
+            raise SandboxError(f"exec stream failed: {scrub(exc)}", 500) from exc
         finally:
             close = getattr(stream, "close", None)
             if callable(close):
@@ -590,7 +606,7 @@ class SandboxManager:
         except NotFound as exc:
             raise SandboxError(f"no such file: {full}", 404) from exc
         except APIError as exc:
-            raise SandboxError(f"cannot read {full}: {exc}", 400) from exc
+            raise SandboxError(f"cannot read {full}: {scrub(exc)}", 400) from exc
 
         payload = b"".join(stream)
         if len(payload) > config.MAX_TRANSFER_BYTES:
@@ -620,7 +636,7 @@ class SandboxManager:
                 ["mkdir", "-p", parent], user="sandbox", workdir="/workspace"
             )
         except APIError as exc:
-            raise SandboxError(f"cannot create parent dir: {exc}", 500) from exc
+            raise SandboxError(f"cannot create parent dir: {scrub(exc)}", 500) from exc
 
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w") as tar:
@@ -636,7 +652,7 @@ class SandboxManager:
         try:
             container.put_archive(parent, buffer.getvalue())
         except (APIError, NotFound) as exc:
-            raise SandboxError(f"cannot write {full}: {exc}", 400) from exc
+            raise SandboxError(f"cannot write {full}: {scrub(exc)}", 400) from exc
 
         try:
             container.exec_run(
@@ -695,7 +711,7 @@ class SandboxManager:
                 ["chown", "-R", "1000:1000", "/home/sandbox/.ssh"], user="root"
             )
         except (APIError, NotFound) as exc:
-            raise SandboxError(f"cannot install new key: {exc}", 500) from exc
+            raise SandboxError(f"cannot install new key: {scrub(exc)}", 500) from exc
 
         self.store.update_ssh_key(sid, public_key, private_key)
         return private_key
@@ -831,3 +847,4 @@ class SandboxManager:
 
 
 manager = SandboxManager()
+

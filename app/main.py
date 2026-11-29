@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -57,13 +58,37 @@ app = FastAPI(
 )
 
 
+_AUTH_FAILS: dict[str, list[float]] = {}
+_AUTH_WINDOW = 60.0
+_AUTH_MAX_FAILS = 10
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    return request.client.host if request.client else "?"
+
+
 def require_api_key(request: Request) -> None:
     header = request.headers.get("authorization", "")
     token = header[7:] if header[:7].lower() == "bearer " else request.headers.get("x-api-key", "")
     token = token.strip()
     expected = (config.API_KEY or "").strip()
-    if not expected or not token or not secrets.compare_digest(token, expected):
-        raise HTTPException(status_code=401, detail="invalid or missing API key")
+    if expected and token and secrets.compare_digest(token, expected):
+        return
+
+    # Throttle guessing: the console sits on a public port, and `docker exec`
+    # style keys are not brute-force proof on their own.
+    ip = _client_ip(request)
+    now = time.time()
+    hits = [t for t in _AUTH_FAILS.get(ip, []) if now - t < _AUTH_WINDOW]
+    hits.append(now)
+    _AUTH_FAILS[ip] = hits
+    if len(hits) > _AUTH_MAX_FAILS:
+        log.warning("auth throttled for %s (%d failures/min)", ip, len(hits))
+        raise HTTPException(status_code=429, detail="too many failed auth attempts, wait a minute")
+    raise HTTPException(status_code=401, detail="invalid or missing API key")
 
 
 @app.exception_handler(SandboxError)

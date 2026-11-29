@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Optional but recommended: stop sandbox containers from reaching the host's
-# private network / the default docker bridge while still allowing the public
-# internet (so pip/npm/git keep working).
+# Optional but recommended: keep sandbox containers away from the host itself
+# and from private / metadata endpoints, while leaving the public internet
+# reachable (pip/npm/git keep working).
 #
 # Run on the HOST (not inside a container), as root:
 #   sudo ./scripts/harden-egress.sh apply
@@ -9,6 +9,17 @@
 #   sudo ./scripts/harden-egress.sh remove
 #
 # Rules live in the DOCKER-USER chain, which Docker never flushes.
+#
+# What gets blocked, as seen from a sandbox:
+#   - the host's own addresses (public IP included), i.e. every port the host
+#     publishes: manager :55221, the host sshd, other containers' ports
+#   - the whole docker network the sandbox lives on (no sandbox-to-sandbox)
+#   - docker0 (172.17.0.0/16) and every private network the host routes to
+#   - cloud metadata endpoints (169.254.0.0/16, 100.100.100.200), which would
+#     otherwise hand out instance credentials
+#
+# These rules do not survive a reboot unless you install iptables-persistent
+# (`netfilter-persistent save`) or re-run `apply` from a systemd unit.
 
 set -euo pipefail
 
@@ -27,11 +38,24 @@ sandbox_subnet() {
         -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null | awk '{print $1}'
 }
 
+host_public_ip() {
+    ip -4 route get 8.8.8.8 2>/dev/null \
+        | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}'
+}
+
 host_subnets() {
-    # every network the host routes to, minus the public internet
+    # every network the host routes to: docker bridges, LAN, VPNs
     ip -4 route show scope link \
         | awk '{print $1}' \
-        | grep -Ev '^(0\.0\.0\.0|[0-9.]+\.[0-9]+\.0\.0/16$)' || true
+        | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' || true
+}
+
+add_rule() {
+    local dst="$1"
+    if iptables -C DOCKER-USER -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP 2>/dev/null; then
+        return 0
+    fi
+    iptables -I DOCKER-USER -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP
 }
 
 apply_rules() {
@@ -44,15 +68,33 @@ apply_rules() {
     fi
     echo "sandbox subnet: $src"
 
-    # 1. block the docker default bridge (172.17.0.0/16) and its gateway
-    iptables -I DOCKER-USER -s "$src" -d 172.17.0.0/16 -m comment --comment "$RULE_TAG" -j DROP
-    # 2. block every locally routed (private) network
+    local targets=()
+    # the sandbox network itself: no lateral movement, no gateway services
+    targets+=("$src")
+    targets+=("172.17.0.0/16")
+    # cloud metadata services: instance credentials live there
+    targets+=("169.254.0.0/16")
+    targets+=("100.100.100.200/32")
+    local dst
     for dst in $(host_subnets); do
-        case "$dst" in
-            172.17.0.0/16) continue ;;
-        esac
-        iptables -I DOCKER-USER -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP
+        targets+=("$dst")
     done
+    local host_ip
+    host_ip="$(host_public_ip)"
+    if [ -n "$host_ip" ]; then
+        targets+=("$host_ip/32")
+        echo "host address: $host_ip (its published ports are blocked too)"
+    fi
+
+    local seen=" "
+    for dst in "${targets[@]}"; do
+        [ -n "$dst" ] || continue
+        case "$seen" in *" $dst "*) continue ;; esac
+        seen="$seen$dst "
+        add_rule "$dst"
+        echo "  drop $src -> $dst"
+    done
+
     echo "done. verify with: $0 show"
 }
 
