@@ -33,7 +33,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ncdu \
     && rm -rf /var/lib/apt/lists/*
 
+# useradd leaves the account locked ("!" in /etc/shadow) and sshd refuses
+# publickey logins for locked accounts ("User sandbox not allowed because
+# account is locked"), whether or not UsePAM is on. "*" means "no password
+# ever": it unlocks the account without enabling password auth.
 RUN useradd -m -u 1000 -s /bin/bash -c "ephemeral sandbox user" sandbox \
+    && usermod -p '*' sandbox \
     && mkdir -p /home/sandbox/.ssh /home/sandbox/.cache /workspace /etc/ssh/keys /run/sshd /var/log \
     && touch /home/sandbox/.cache/.keep \
     && ssh-keygen -q -t ed25519 -N '' -C "sandbox-host" -f /etc/ssh/keys/ssh_host_ed25519_key \

@@ -161,9 +161,16 @@ def main() -> None:
     r = api.get("/")
     check("console html served", r.status_code == 200 and "Sandbox Console" in r.text, str(r.status_code))
     check("console declares the favicon", "/static/favicon.svg" in r.text)
+    check("ssh helper keeps the multi-line form", "SBXEOF" in r.text and "是否替换" in r.text)
+    check("ssh helper offers a one-line form", 'base64 -d > "$KEY"' in r.text)
 
     r = api.get("/static/favicon.svg")
     check("favicon is served", r.status_code == 200 and "<svg" in r.text, str(r.status_code))
+    root = Path(__file__).resolve().parent.parent
+    dockerfile = (root / "sandbox" / "Dockerfile").read_text()
+    entrypoint = (root / "sandbox" / "entrypoint.sh").read_text()
+    check("runtime unlocks the sandbox account", "usermod -p '*'" in dockerfile, "Dockerfile")
+    check("entrypoint unlocks it too", "usermod -p '*'" in entrypoint, "entrypoint.sh")
 
     r = api.post(f"/api/sandboxes/{sid}/share", headers=AUTH)
     check("share link issued", r.status_code == 200 and r.json()["url"].endswith("/s/" + r.json()["token"]), r.text)

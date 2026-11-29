@@ -12,6 +12,10 @@ if [ ! -f /home/sandbox/.bashrc ]; then
     cp -a /etc/skel/. /home/sandbox/ 2>/dev/null || true
 fi
 
+# Belt and braces: an account still carrying the "!" lock marker in /etc/shadow
+# is refused by sshd even when the key matches. Older images could end up here.
+usermod -p '*' sandbox 2>/dev/null || true
+
 if [ -n "${SANDBOX_AUTHORIZED_KEYS:-}" ]; then
     printf '%s\n' "$SANDBOX_AUTHORIZED_KEYS" > /home/sandbox/.ssh/authorized_keys
     chmod 700 /home/sandbox/.ssh

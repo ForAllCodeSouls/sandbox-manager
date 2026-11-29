@@ -546,6 +546,7 @@
           一键脚本
           <span style="float:right;display:inline-flex;gap:6px">
             <button id="btnShellBash" class="ghost" style="padding:2px 10px;font-size:12px">Linux / macOS</button>
+            <button id="btnShellSingle" class="ghost" style="padding:2px 10px;font-size:12px">单行版</button>
             <button id="btnShellPwsh" class="ghost" style="padding:2px 10px;font-size:12px">Windows</button>
           </span>
         </label>
@@ -925,6 +926,19 @@
       return lines.join("\n");
     }
 
+    // one-liner: the key rides along as base64 so nothing needs line breaks
+    if (shell === "bash1") {
+      return (
+        'KEY="./' + file + '"; ' +
+        'if [ -e "$KEY" ]; then printf \'%s 已存在，是否替换？[y/N] \' "$KEY"; read -r ans; ' +
+        'case "$ans" in y|Y|yes|YES) W=1 ;; *) W=0 ;; esac; else W=1; fi; ' +
+        'if [ "$W" = 1 ]; then printf %s \'' + btoa(key) + '\' | base64 -d > "$KEY"; ' +
+        'chmod 600 "$KEY"; echo "已写入 $KEY（权限 600）"; fi; ' +
+        'ssh -i "$KEY" -p ' + ssh.port + " " + opts + " -o UserKnownHostsFile=/dev/null " +
+        "-o IdentitiesOnly=yes " + target
+      );
+    }
+
     return [
       'KEY="./' + file + '"',
       "WRITE=1",
@@ -949,6 +963,7 @@
     if (!ssh) return;
     $("keyScript").value = sshScript(ssh, state.sshShell);
     $("btnShellBash").className = state.sshShell === "bash" ? "primary" : "ghost";
+    $("btnShellSingle").className = state.sshShell === "bash1" ? "primary" : "ghost";
     $("btnShellPwsh").className = state.sshShell === "pwsh" ? "primary" : "ghost";
     const loopback = /^127\.|^localhost$|^0\.0\.0\.0$/.test(ssh.host || "");
     $("scriptHint").textContent = loopback
@@ -1135,6 +1150,7 @@
     toast("脚本已复制，粘贴到终端回车即可", "ok");
   };
   $("btnShellBash").onclick = () => { state.sshShell = "bash"; renderSshScript(); };
+  $("btnShellSingle").onclick = () => { state.sshShell = "bash1"; renderSshScript(); };
   $("btnShellPwsh").onclick = () => { state.sshShell = "pwsh"; renderSshScript(); };
   $("keySave").onclick = async () => {
     state.apiKey = $("keyInput").value.trim();
