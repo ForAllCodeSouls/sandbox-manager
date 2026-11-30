@@ -220,6 +220,7 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | `SANDBOX_SELF_CONTAINER` | 空 | 自身容器名/ID；留空用 hostname（compose 下默认就对） |
 | `SANDBOX_TERMINAL_ENABLED` | `true` | 浏览器内 Web 终端（`/ws/term/{id}`，websocket PTY，不用本地 SSH 密钥） |
 | `SANDBOX_SNAPSHOT_DIR` | `/data/snapshots` | 快照归档目录（manager 自己的 `/data` 卷） |
+| `SANDBOX_SNAPSHOT_VOLUME` | `sandbox-manager-snapshots` | 挂在上面那个路径的命名卷；tar helper 必须挂同一个卷，否则归档会写到宿主的一个空目录里 |
 | `SANDBOX_SNAPSHOT_MAX_BYTES` | `2147483648` | 单个快照上限，超了删档并报错 |
 | `SANDBOX_S3_BUCKET` | 空 | 填了就额外把快照传到 S3；失败只告警，本地副本保留 |
 | `SANDBOX_S3_PREFIX` | `snapshots` | S3 object key 前缀（`<prefix>/<sid>/<file>`） |

@@ -35,6 +35,7 @@ services:
       SANDBOX_SSH_HOST: "${SANDBOX_SSH_HOST:-}"
       SANDBOX_TERMINAL_ENABLED: "${SANDBOX_TERMINAL_ENABLED:-true}"
       SANDBOX_SNAPSHOT_DIR: "${SANDBOX_SNAPSHOT_DIR:-/data/snapshots}"
+      SANDBOX_SNAPSHOT_VOLUME: "${SANDBOX_SNAPSHOT_VOLUME:-sandbox-manager-snapshots}"
       SANDBOX_SNAPSHOT_MAX_BYTES: "${SANDBOX_SNAPSHOT_MAX_BYTES:-2147483648}"
       SANDBOX_S3_BUCKET: "${SANDBOX_S3_BUCKET:-}"
       SANDBOX_S3_PREFIX: "${SANDBOX_S3_PREFIX:-snapshots}"
@@ -53,6 +54,7 @@ services:
       # the manager is the only component allowed to touch the docker engine
       - /var/run/docker.sock:/var/run/docker.sock:rw
       - manager-data:/data
+      - sandbox-manager-snapshots:/data/snapshots
     ports:
       - "${SANDBOX_MANAGER_BIND:-0.0.0.0}:55221:8000"
       - "${SANDBOX_PLAIN_BIND:-0.0.0.0}:8001:8001"
@@ -69,3 +71,4 @@ services:
 
 volumes:
   manager-data:
+  sandbox-manager-snapshots:

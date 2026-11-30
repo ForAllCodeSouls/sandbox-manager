@@ -35,6 +35,18 @@ def _local_path(sandbox_id: str, name: str) -> str:
     return posixpath.join(config.SNAPSHOT_DIR, sandbox_id, name)
 
 
+def _snap_source() -> str:
+    """Where the archives physically live, seen from the docker daemon.
+
+    A named volume is the only thing both the manager and the short-lived tar
+    helper can mount, so prefer it; a plain path only works when it happens to
+    exist on the host (local runs, the fake engine in tests).
+    """
+    if config.SNAPSHOT_VOLUME:
+        return config.SNAPSHOT_VOLUME
+    return config.SNAPSHOT_DIR
+
+
 def _ensure_helper_image(client) -> None:
     """The runtime image doubles as our tar helper; pull it once if missing."""
     ref = config.IMAGE
@@ -131,7 +143,7 @@ def create(client, record: dict, label: Optional[str] = None) -> dict:
     volumes = {
         record["work_volume"]: {"bind": "/vol/work", "mode": "ro"},
         record["home_volume"]: {"bind": "/vol/home", "mode": "ro"},
-        config.SNAPSHOT_DIR: {"bind": "/snap", "mode": "rw"},
+        _snap_source(): {"bind": "/snap", "mode": "rw"},
     }
     code, logs = _run_helper(client, script, volumes)
     if code != 0:
@@ -195,7 +207,7 @@ def restore(client, record: dict, snapshot: dict) -> None:
     volumes = {
         record["work_volume"]: {"bind": "/vol/work", "mode": "rw"},
         record["home_volume"]: {"bind": "/vol/home", "mode": "rw"},
-        config.SNAPSHOT_DIR: {"bind": "/snap", "mode": "ro"},
+        _snap_source(): {"bind": "/snap", "mode": "ro"},
     }
     code, logs = _run_helper(client, script, volumes)
     if code != 0:

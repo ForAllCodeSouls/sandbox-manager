@@ -135,6 +135,9 @@ TERMINAL_SHELL = _str("SANDBOX_TERMINAL_SHELL", "/bin/bash")
 
 # --- snapshots ---------------------------------------------------------------
 SNAPSHOT_DIR = _str("SANDBOX_SNAPSHOT_DIR", "/data/snapshots")
+# Named volume mounted at SNAPSHOT_DIR (compose does this); the tar helper needs
+# a volume, a bare container path is not reachable from the docker daemon.
+SNAPSHOT_VOLUME = _str("SANDBOX_SNAPSHOT_VOLUME", "")
 SNAPSHOT_TTL = _int("SANDBOX_SNAPSHOT_TTL", 0)  # 0 = keep until deleted by hand
 SNAPSHOT_MAX_BYTES = _int("SANDBOX_SNAPSHOT_MAX_BYTES", 2 * 1024 * 1024 * 1024)
 # Optional object storage. Without these the archives stay on the data volume.
