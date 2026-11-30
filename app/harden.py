@@ -26,25 +26,47 @@ RULE_TAG = "sandbox-egress"
 
 SCRIPT = r"""set -eu
 SRC="$1"
+# $0=argv0 $1=src, extra args are ignored by bash -lc.
+
+# Docker may drive either the nft or the legacy ruleset; pick whichever binary
+# can actually see Docker's own chains, otherwise the inserts land in a table
+# nothing traverses.
+IPT=iptables
+if ! iptables -w 3 -S DOCKER-USER >/dev/null 2>&1; then
+    for b in iptables-nft iptables-legacy; do
+        if command -v "$b" >/dev/null 2>&1 && "$b" -w 3 -S DOCKER-USER >/dev/null 2>&1; then
+            IPT=$b
+            break
+        fi
+    done
+fi
+
+ensure() {  # ensure <chain> <rule body...>
+    chain="$1"; shift
+    "$IPT" -w 3 -C "$chain" "$@" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
+        || "$IPT" -w 3 -I "$chain" "$@" -m comment --comment sandbox-egress -j DROP
+}
+
 # 1) Anything addressed to the host itself is delivered locally and traverses
 #    INPUT, so one blanket drop per source subnet closes every published port
 #    (manager :55221, host sshd, docker-proxy sockets, ...).
-iptables -C INPUT -s "$SRC" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
-    || iptables -I INPUT -s "$SRC" -m comment --comment sandbox-egress -j DROP
-# 2) Forwarded traffic (which is what a published-port DNAT turns into, and what
-#    lateral movement looks like) must not land on private space: RFC1918 covers
-#    docker0, every docker network (the manager's included), the LAN and VPNs;
-#    169.254/16 + 100.100.100.200 are the cloud metadata endpoints.
+ensure INPUT -s "$SRC"
+# 2) Forwarded traffic (what a published-port DNAT turns into, and what lateral
+#    movement looks like) must not land on private space: RFC1918 covers docker0,
+#    every docker network (the manager's included), the LAN and VPNs; 169.254/16
+#    and 100.100.100.200 are the cloud metadata endpoints.
 for dst in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.100.100.200/32; do
-    iptables -C DOCKER-USER -s "$SRC" -d "$dst" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
-        || iptables -I DOCKER-USER -s "$SRC" -d "$dst" -m comment --comment sandbox-egress -j DROP
+    ensure DOCKER-USER -s "$SRC" -d "$dst"
 done
 HIP=$(ip -4 route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
 if [ -n "$HIP" ]; then
-    iptables -C DOCKER-USER -s "$SRC" -d "$HIP/32" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
-        || iptables -I DOCKER-USER -s "$SRC" -d "$HIP/32" -m comment --comment sandbox-egress -j DROP
+    ensure DOCKER-USER -s "$SRC" -d "$HIP/32"
 fi
-echo "sandbox-egress rules: $(iptables -S INPUT DOCKER-USER | grep -c sandbox-egress || true)"
+
+echo "iptables: $IPT $("$IPT" -V 2>&1 | head -1)"
+echo "input=$("$IPT" -w 3 -S INPUT 2>/dev/null | grep -c -- sandbox-egress || true) docker-user=$("$IPT" -w 3 -S DOCKER-USER 2>/dev/null | grep -c -- sandbox-egress || true) src=$SRC host=$HIP"
+# If nothing landed, dump what we actually see so the failure is diagnosable.
+"$IPT" -w 3 -S INPUT 2>/dev/null | grep -q -- sandbox-egress || "$IPT" -w 3 -S INPUT 2>&1 | head -3
 """
 
 
@@ -76,8 +98,12 @@ def apply(client, image: str, network_name: str) -> str:
         detach=False,
         remove=True,
         read_only=True,
+        # A read-only rootfs leaves iptables nowhere to put /run/xtables.lock,
+        # which makes every insert fail with a permission error. Give it a
+        # writable /run (and /tmp for the awk-less helpers).
+        tmpfs={"/run": "rw,exec,nosuid,size=4m", "/tmp": "rw,exec,nosuid,size=4m"},
         labels={"sandbox-manager": "egress-guard"},
     )
     output = container.decode() if isinstance(container, bytes) else str(container)
-    log.info("egress guard applied for %s: %s", src, output.strip().splitlines()[-1:])
+    log.info("egress guard for %s:\n%s", src, output.strip())
     return output
