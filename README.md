@@ -171,6 +171,7 @@ Dockge 里几点要留意的：
 - `.env` 必须写在 Dockge 的 env 区（或 stack 目录下的 `.env` 文件），否则 `${SANDBOX_API_KEY:?}` 会直接让部署失败，这是故意的——没 key 不能跑。
 - 不要在 Dockge 里选「Clone git repo / Dockerfile」之类的入口，那会走本地构建；本项目只发布 GHCR 镜像。
 - Dockge 的 **Update** 按钮会重新 pull 并重建 manager；沙箱容器不受影响（它们由 manager 自己创建，不归这个 compose 管），重建后在控制台里照旧管理。
+- 沙箱镜像用的是 `:latest`，manager 每次建沙箱前都会再 pull 一次，所以不会一直用宿主机上那份旧缓存；pull 失败（比如限流）就退回本地已有镜像，不影响创建。改了镜像记得把旧沙箱销毁重建，容器不会自己换镜像。
 - `down` 同样只停 manager，沙箱要用控制台逐个销毁（或等 TTL 到点自动回收）。
 
 ### 验证安装

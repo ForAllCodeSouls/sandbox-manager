@@ -171,6 +171,13 @@ def main() -> None:
     entrypoint = (root / "sandbox" / "entrypoint.sh").read_text()
     check("runtime unlocks the sandbox account", "usermod -p '*'" in dockerfile, "Dockerfile")
     check("entrypoint unlocks it too", "usermod -p '*'" in entrypoint, "entrypoint.sh")
+    check(
+        "moving tags are refreshed, pinned ones are not",
+        sandbox.SandboxManager._is_mutable("ghcr.io/x/y:latest")
+        and sandbox.SandboxManager._is_mutable("ghcr.io/x/y")
+        and not sandbox.SandboxManager._is_mutable("ghcr.io/x/y:1.2.3")
+        and not sandbox.SandboxManager._is_mutable("ghcr.io/x/y@sha256:" + "0" * 64),
+    )
 
     r = api.post(f"/api/sandboxes/{sid}/share", headers=AUTH)
     check("share link issued", r.status_code == 200 and r.json()["url"].endswith("/s/" + r.json()["token"]), r.text)

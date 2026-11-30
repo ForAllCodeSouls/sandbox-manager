@@ -205,26 +205,47 @@ class SandboxManager:
                 except DockerException:
                     log.warning("could not remove orphan volume %s", volume.name)
 
+    @staticmethod
+    def _is_mutable(ref: str) -> bool:
+        """True when ``ref`` points at a tag that can move (`:latest`, or no tag at all)."""
+        if "@sha256:" in ref:
+            return False
+        last = ref.rsplit("/", 1)[-1]
+        if ":" not in last:
+            return True
+        return last.split(":", 1)[1] == "latest"
+
     def _ensure_image(self, pull: bool = False) -> None:
+        ref = config.IMAGE
         try:
-            self.client.images.get(config.IMAGE)
-            return
+            self.client.images.get(ref)
+            present = True
         except ImageNotFound:
-            pass
+            present = False
         except DockerException as exc:
             raise SandboxError(f"cannot talk to the docker engine: {scrub(exc)}", 500) from exc
+
+        # A local copy of a moving tag can be arbitrarily stale — that is how an
+        # old runtime image kept sandbox accounts locked long after the fix shipped.
+        # Re-pull while we are allowed to, and fall back to the local copy if the
+        # registry is unreachable (rate limits must not block creating sandboxes).
+        if present and not (pull and self._is_mutable(ref)):
+            return
         if not pull:
             raise SandboxError(
-                f"sandbox image {config.IMAGE!r} not found; build it with: "
-                f"docker build -t {config.IMAGE} ./sandbox "
+                f"sandbox image {ref!r} not found; build it with: "
+                f"docker build -t {ref} ./sandbox "
                 f"(the manager pulls it automatically when it is published to a registry)",
                 500,
             )
-        log.info("pulling sandbox image %s", config.IMAGE)
+        log.info("pulling sandbox image %s", ref)
         try:
-            self.client.images.pull(config.IMAGE)
+            self.client.images.pull(ref)
         except DockerException as exc:
-            raise SandboxError(f"cannot pull {config.IMAGE}: {scrub(exc)}", 500) from exc
+            if present:
+                log.warning("could not refresh %s, using the local copy: %s", ref, scrub(exc))
+                return
+            raise SandboxError(f"cannot pull {ref}: {scrub(exc)}", 500) from exc
 
     # ---------------------------------------------------------------- create
 
