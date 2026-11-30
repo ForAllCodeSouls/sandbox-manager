@@ -136,6 +136,22 @@ class FakeContainer:
         for vol_name, bind in (config.get("volumes") or {}).items():
             host = client._volumes[vol_name].path if vol_name in client._volumes else Path(vol_name)
             self._binds[bind["bind"]] = Path(host)
+        # Docker lets a command walk from a shared parent (tar -C /vol work home),
+        # so mirror that parent inside the fake engine with symlinks to the
+        # individual bind targets.
+        for parent in {posixpath.dirname(root) for root in list(self._binds)}:
+            if not parent or parent == "/" or parent in self._binds:
+                continue
+            vroot = (self.dir / parent.lstrip("/")).resolve()
+            vroot.mkdir(parents=True, exist_ok=True)
+            for child, host in list(self._binds.items()):
+                if posixpath.dirname(child) != parent:
+                    continue
+                host.mkdir(parents=True, exist_ok=True)
+                link = vroot / posixpath.basename(child)
+                if not link.exists() and not link.is_symlink():
+                    link.symlink_to(host, target_is_directory=True)
+            self._binds[parent] = vroot
         self._entrypoint = config.get("entrypoint")
         self._exit_code = 0
         self.logs_text = b""
