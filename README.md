@@ -104,54 +104,13 @@ docker run -d --name sandbox-manager --restart unless-stopped \
 Dockge 本身就是「网页版 compose 管理器」，所以这里**不要**让它去 build 源码，直接贴 compose、拉 GHCR 镜像即可。
 
 1. Dockge 右上角 **Compose** → 新建 stack，名字填 `sandbox-manager`（目录默认 `/opt/stacks/sandbox-manager`）。
-2. 把下面这段完整粘进编辑器（已去掉 `build:` 段，避免 Dockge 尝试本地构建）：
+2. 把仓库里的 **`compose.dockge.yaml`** 整个文件内容粘进编辑器的 `compose.yaml`（它就是 `docker-compose.yml` 去掉 `build:` 段的版本，避免 Dockge 去本地构建）。
 
-```yaml
-name: sandbox-manager
+   旧版 README 里手抄的那份已经过时：它把 `SANDBOX_SSH_BIND` / `SANDBOX_SSH_HOST` 的默认值写成 `127.0.0.1`，新建的沙箱 SSH 就只绑回环、页面也一直显示 `127.0.0.1` 连不上，这是最常见的坑。
 
-services:
-  manager:
-    image: "ghcr.io/forallcodesouls/sandbox-manager:latest"
-    container_name: sandbox-manager
-    restart: unless-stopped
-    environment:
-      SANDBOX_API_KEY: "${SANDBOX_API_KEY:?please set SANDBOX_API_KEY in .env}"
-      SANDBOX_IMAGE: "${SANDBOX_IMAGE:-ghcr.io/forallcodesouls/sandbox-runtime:latest}"
-      SANDBOX_DB_PATH: "/data/sandbox.db"
-      SANDBOX_LOG_LEVEL: "${SANDBOX_LOG_LEVEL:-INFO}"
-      SANDBOX_DEFAULT_TTL: "${SANDBOX_DEFAULT_TTL:-3600}"
-      SANDBOX_MAX_TTL: "${SANDBOX_MAX_TTL:-86400}"
-      SANDBOX_MAX_TOTAL: "${SANDBOX_MAX_TOTAL:-20}"
-      SANDBOX_GC_INTERVAL: "${SANDBOX_GC_INTERVAL:-30}"
-      SANDBOX_DEFAULT_CPUS: "${SANDBOX_DEFAULT_CPUS:-1.0}"
-      SANDBOX_DEFAULT_MEMORY: "${SANDBOX_DEFAULT_MEMORY:-1g}"
-      SANDBOX_DEFAULT_PIDS: "${SANDBOX_DEFAULT_PIDS:-256}"
-      SANDBOX_READ_ONLY: "${SANDBOX_READ_ONLY:-true}"
-      SANDBOX_NETWORK: "${SANDBOX_NETWORK:-sandbox-net}"
-      SANDBOX_NETWORK_EXTERNAL: "${SANDBOX_NETWORK_EXTERNAL:-true}"
-      SANDBOX_ISOLATED_NETWORK: "${SANDBOX_ISOLATED_NETWORK:-false}"
-      SANDBOX_SSH_ENABLED: "${SANDBOX_SSH_ENABLED:-true}"
-      SANDBOX_SSH_BIND: "${SANDBOX_SSH_BIND:-127.0.0.1}"
-      SANDBOX_SSH_HOST: "${SANDBOX_SSH_HOST:-127.0.0.1}"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:rw
-      - manager-data:/data
-    ports:
-      - "${SANDBOX_MANAGER_BIND:-0.0.0.0}:55221:8000"
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m
-    security_opt:
-      - no-new-privileges:true
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-
-volumes:
-  manager-data:
-```
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/ForAllCodeSouls/sandbox-manager/main/compose.dockge.yaml
+   ```
 
 3. 切到同一个 stack 的 **.env** 标签页，只需要写一行（`openssl rand -hex 32` 生成 key）：
 
