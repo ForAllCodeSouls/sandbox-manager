@@ -65,21 +65,20 @@ docker compose logs -f manager
 
 浏览器打开 `http://<服务器IP>:55221`，首次进去会弹 API Key 输入框，粘贴 `.env` 里的那个值。
 
-`.env` 最少要动这两行：
+`.env` 只需要动这一行：
 
 ```ini
 SANDBOX_API_KEY=<openssl rand -hex 32>
-GHCR_OWNER=ForAllCodeSouls          # 仓库 owner，决定镜像地址
-# 可选：镜像 tag，默认 latest；想固定版本就写某个 sha
-IMAGE_TAG=latest
 ```
+
+镜像地址由 `docker-compose.yml` 自动拼好（`ghcr.io/forallcodesouls/sandbox-manager:latest` 和 `…/sandbox-runtime:latest`），**不用**在 `.env` 里写 `GHCR_OWNER` / `IMAGE_TAG`。只有 fork 到别的账号、或想锁定某个版本时才需要覆盖：`GHCR_OWNER=你的账号`、`IMAGE_TAG=<sha>`，fork 的话沙箱镜像也一并写 `SANDBOX_IMAGE=ghcr.io/你的账号/sandbox-runtime:latest`。
 
 如果 GHCR 的包还是 private，服务器 `pull` 会 401，两种解法：把仓库 **Packages → Package settings → Change visibility → Public**，或者在服务器上 `docker login ghcr.io` 用带 `read:packages` 的 token 登录。
 
 ### 方式 B：本地构建（改代码时用）
 
 ```bash
-sed -i 's#^SANDBOX_IMAGE=.*#SANDBOX_IMAGE=sandbox-runtime:latest#' .env
+echo 'SANDBOX_IMAGE=sandbox-runtime:latest' >> .env   # 让 manager 用本地镜像
 make sandbox-image          # 构建沙箱镜像 sandbox-runtime:latest
 docker compose up -d --build
 ```
@@ -117,7 +116,7 @@ services:
     restart: unless-stopped
     environment:
       SANDBOX_API_KEY: "${SANDBOX_API_KEY:?please set SANDBOX_API_KEY in .env}"
-      SANDBOX_IMAGE: "ghcr.io/${GHCR_OWNER:-forallcodesouls}/sandbox-runtime:${IMAGE_TAG:-latest}"
+      SANDBOX_IMAGE: "${SANDBOX_IMAGE:-ghcr.io/forallcodesouls/sandbox-runtime:latest}"
       SANDBOX_DB_PATH: "/data/sandbox.db"
       SANDBOX_LOG_LEVEL: "${SANDBOX_LOG_LEVEL:-INFO}"
       SANDBOX_DEFAULT_TTL: "${SANDBOX_DEFAULT_TTL:-3600}"
@@ -154,13 +153,13 @@ volumes:
   manager-data:
 ```
 
-3. 切到同一个 stack 的 **.env** 标签页，至少写这两行（`openssl rand -hex 32` 生成 key）：
+3. 切到同一个 stack 的 **.env** 标签页，只需要写一行（`openssl rand -hex 32` 生成 key）：
 
 ```ini
 SANDBOX_API_KEY=<openssl rand -hex 32>
-GHCR_OWNER=forallcodesouls
-IMAGE_TAG=latest
 ```
+
+镜像 owner / tag 已经在 compose 里带默认值，不用填。
 
 4. 点 **Deploy**。Dockge 会先 pull 两个镜像再起容器，日志里能看到 `Uvicorn running on http://0.0.0.0:8000`。
 5. 浏览器打开 `http://<服务器IP>:55221`，粘贴上一步的 key。
@@ -188,10 +187,10 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `SANDBOX_API_KEY` | 空（必填） | 管理接口的 Bearer token，空值拒绝启动 |
-| `GHCR_OWNER` | `forallcodesouls` | compose 里镜像地址的 owner |
-| `IMAGE_TAG` | `latest` | 镜像 tag |
+| `GHCR_OWNER` | `forallcodesouls` | 可选，覆盖 manager 镜像 owner（fork 才用） |
+| `IMAGE_TAG` | `latest` | 可选，覆盖 manager 镜像 tag（想锁 sha 才用） |
 | `SANDBOX_MANAGER_BIND` | `0.0.0.0` | 控制台监听地址；只想本机用改 `127.0.0.1` |
-| `SANDBOX_IMAGE` | `ghcr.io/.../sandbox-runtime:latest` | 沙箱镜像 |
+| `SANDBOX_IMAGE` | `ghcr.io/forallcodesouls/sandbox-runtime:latest` | 可选，覆盖沙箱镜像（本地构建写 `sandbox-runtime:latest`） |
 | `SANDBOX_DEFAULT_TTL` | `3600` | 默认存活秒数 |
 | `SANDBOX_MAX_TTL` | `86400` | 单次上限 |
 | `SANDBOX_MAX_TOTAL` | `20` | 同时存在的沙箱数 |

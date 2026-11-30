@@ -13,7 +13,9 @@ services:
     restart: unless-stopped
     environment:
       SANDBOX_API_KEY: "${SANDBOX_API_KEY:?please set SANDBOX_API_KEY in .env}"
-      SANDBOX_IMAGE: "ghcr.io/${GHCR_OWNER:-forallcodesouls}/sandbox-runtime:${IMAGE_TAG:-latest}"
+      # defaults to the GHCR image; set SANDBOX_IMAGE=sandbox-runtime:latest for a local build.
+      # (Kept flat on purpose: compose cannot nest ${A:-${B}} defaults.)
+      SANDBOX_IMAGE: "${SANDBOX_IMAGE:-ghcr.io/forallcodesouls/sandbox-runtime:latest}"
       SANDBOX_DB_PATH: "/data/sandbox.db"
       SANDBOX_LOG_LEVEL: "${SANDBOX_LOG_LEVEL:-INFO}"
       SANDBOX_DEFAULT_TTL: "${SANDBOX_DEFAULT_TTL:-3600}"
