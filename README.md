@@ -271,7 +271,7 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 - **终端**：Enter 执行、↑↓ 翻历史，stdout/stderr 分色，尾部显示 `exit code · 耗时`
 - **文件**：拖拽多文件上传、按路径下载、一键 `ls -la /workspace`
 - **分享 / 续 1h / 销毁**
-- **Web 终端**：卡片点「Web 终端」直接在浏览器里开 PTY（xterm.js over `/ws/term`），自动适应窗口大小，不用导出 SSH 私钥
+- **Web 终端**：卡片点「Web 终端」直接在浏览器里开 PTY（xterm.js over `/ws/term`），自动适应窗口大小，不用导出 SSH 私钥。xterm / FitAddon 已随镜像内置在 `/static/vendor/xterm/`，不依赖境外 CDN；连终端前先用 API key 换一张 60 秒一次性票据，key 不再出现在 URL、访问日志和浏览器历史里
 - **监控**：顶栏「监控」每 2 秒刷 `/api/host` + 每个沙箱的 `/api/sandboxes/{id}/stats`，CPU/内存进度条
 - **密钥**：顶栏「密钥」签发/吊销，选 `read` / `write` / `admin`
 - **快照**：卡片「快照」打点、列表、回滚（`confirm` 二次确认）、删除
@@ -314,7 +314,8 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 | GET | `/api/snapshots/{id}/download` | 下载归档 |
 | DELETE | `/api/snapshots/{id}` | 删快照（只删记录与本地文件） |
 | GET/POST | `/api/tls` | 看 TLS 状态 / `{"regenerate":true,"hosts":[...]}` 重签（重启生效） |
-| WS | `/ws/term/{id}?key=...` | 浏览器终端：二进制帧是按键，文本帧 `{"type":"resize","cols":..,"rows":..}` 改窗口 |
+| POST | `/api/sandboxes/{id}/terminal` | 领一张 60 秒一次性终端票据（`{"ticket","ws_path"}`，write scope） |
+| WS | `/ws/term/{id}?ticket=...` | 浏览器终端：二进制帧是按键，文本帧 `{"type":"resize","cols":..,"rows":..}` 改窗口；`?key=` 仍兼容脚本 |
 | GET | `/metrics` | Prometheus 指标（`sandbox_manager_requests_total` 等） |
 
 ```bash

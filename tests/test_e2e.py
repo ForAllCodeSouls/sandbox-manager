@@ -382,20 +382,21 @@ def main() -> None:
     check("destroy metrics sandbox", api.delete(f"/api/sandboxes/{msid}", headers=AUTH).status_code == 204)
 
     # 13b. terminal tickets, local xterm assets, cache headers ---------------
-    r = api.post(f"/api/sandboxes/{sid}/terminal", headers=AUTH)
+    tsid = api.post("/api/sandboxes", headers=AUTH, json={"name": "term", "ttl_seconds": 300}).json()["id"]
+    r = api.post(f"/api/sandboxes/{tsid}/terminal", headers=AUTH)
     check("terminal ticket minted", r.status_code == 200 and bool(r.json().get("ticket")), r.text)
     ticket = r.json()["ticket"]
     check("ws path carries the ticket", ticket in r.json()["ws_path"], r.text)
-    check("ticket resolves for its sandbox", sandbox.terminal.consume_ticket(ticket, sid))
-    check("ticket is single use", sandbox.terminal.consume_ticket(ticket, sid) is None)
-    t2 = sandbox.terminal.mint_ticket(sid, "ci")
+    check("ticket resolves for its sandbox", sandbox.terminal.consume_ticket(ticket, tsid))
+    check("ticket is single use", sandbox.terminal.consume_ticket(ticket, tsid) is None)
+    t2 = sandbox.terminal.mint_ticket(tsid, "ci")
     check("ticket is bound to one sandbox", sandbox.terminal.consume_ticket(t2, "other-id") is None)
     check("unknown sandbox mints nothing",
           api.post("/api/sandboxes/nope/terminal", headers=AUTH).status_code == 404)
     r = api.post("/api/keys", headers=AUTH, json={"label": "termro", "scope": "read"})
     ro = {"Authorization": f"Bearer {r.json()['key']}"}
     check("read key cannot mint a terminal ticket",
-          api.post(f"/api/sandboxes/{sid}/terminal", headers=ro).status_code == 403)
+          api.post(f"/api/sandboxes/{tsid}/terminal", headers=ro).status_code == 403)
     check("ticket issuer cleans up after itself",
           api.delete(f"/api/keys/{r.json()['id']}", headers=AUTH).status_code == 204)
 
@@ -412,6 +413,8 @@ def main() -> None:
     check("plain static asset gets a cache lifetime",
           r.status_code == 200 and "max-age" in r.headers.get("cache-control", ""))
     check("console page is not cached", api.get("/").headers.get("cache-control") == "no-cache")
+
+    api.delete(f"/api/sandboxes/{tsid}", headers=AUTH)
 
     # 14. tls plumbing -------------------------------------------------------
     config.TLS_CERT = str(TMP / "tls" / "fullchain.pem")
