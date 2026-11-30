@@ -151,6 +151,10 @@ class FakeContainer:
             if self._exit_code != 0:
                 self.status = "exited"
 
+    def stop(self, timeout: int | None = None) -> None:
+        self.status = "exited"
+        self.attrs["State"]["Status"] = "exited"
+
     def wait(self, timeout: int | None = None) -> dict:
         return {"StatusCode": self._exit_code}
 
@@ -333,6 +337,17 @@ class FakeDockerClient:
     def ping(self) -> bool:
         return True
 
+    def info(self) -> dict:
+        return {
+            "ServerVersion": "fake-24.0",
+            "NCPU": 8,
+            "MemTotal": 16 * 1024 ** 3,
+            "Containers": len(self._containers),
+            "Images": 1,
+            "Driver": "overlay2",
+            "OperatingSystem": "Fake Linux",
+        }
+
     def _pull_image(self, name: str, **_kwargs) -> FakeImage:
         if name != self.image:
             raise ImageNotFound(f"no such image: {name}")
@@ -359,6 +374,9 @@ class FakeDockerClient:
         if any(c.name == name for c in self._containers.values()):
             raise ValueError(f"name conflict: {name}")
         for vol_name in (kwargs.get("volumes") or {}):
+            if vol_name.startswith("/"):
+                Path(vol_name).mkdir(parents=True, exist_ok=True)
+                continue
             self._get_volume(vol_name)
         config = dict(kwargs)
         config["name"] = name

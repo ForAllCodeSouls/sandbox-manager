@@ -69,16 +69,16 @@ def main() -> None:
     check("healthz is public", api.get("/healthz").status_code == 200)
 
     # repeated wrong keys get throttled instead of answered forever
-    import app.main as main_mod
+    from app import auth as auth_mod
 
-    main_mod._AUTH_FAILS.clear()
+    auth_mod._FAILS.clear()
     codes = [
         api.get("/api/sandboxes", headers={"X-API-Key": "nope-%d" % i}).status_code
-        for i in range(main_mod._AUTH_MAX_FAILS + 2)
+        for i in range(auth_mod._MAX_FAILS + 2)
     ]
     check("auth failures are throttled with 429", 429 in codes, str(codes))
     check("the first failures are still 401", codes[0] == 401, str(codes))
-    main_mod._AUTH_FAILS.clear()
+    auth_mod._FAILS.clear()
 
     # docker error text is scrubbed before it reaches a client
     dirty = (
