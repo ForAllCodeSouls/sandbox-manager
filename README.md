@@ -104,21 +104,56 @@ docker run -d --name sandbox-manager --restart unless-stopped \
 Dockge 本身就是「网页版 compose 管理器」，所以这里**不要**让它去 build 源码，直接贴 compose、拉 GHCR 镜像即可。
 
 1. Dockge 右上角 **Compose** → 新建 stack，名字填 `sandbox-manager`（目录默认 `/opt/stacks/sandbox-manager`）。
-2. 把 [compose.dockge.yaml](https://github.com/ForAllCodeSouls/sandbox-manager/blob/main/compose.dockge.yaml) 的内容整个粘进编辑器的 `compose.yaml`。
+2. 把下面这段整个复制进编辑器的 `compose.yaml`（内容与仓库里的 `compose.dockge.yaml` 一致，直接在这页复制即可，不用再点进去）：
 
-   两种拿法，任选一种：
+```yaml
+name: sandbox-manager
 
-   - **网页**：打开上面的链接，点文件右上角的 **Copy raw file**（或 **Raw** 后全选复制）。
-   - **命令行**：在 stack 目录里下载，然后改名。
+services:
+  manager:
+    image: "ghcr.io/forallcodesouls/sandbox-manager:latest"
+    container_name: sandbox-manager
+    restart: unless-stopped
+    environment:
+      SANDBOX_API_KEY: "${SANDBOX_API_KEY:?please set SANDBOX_API_KEY in .env}"
+      SANDBOX_IMAGE: "${SANDBOX_IMAGE:-ghcr.io/forallcodesouls/sandbox-runtime:latest}"
+      SANDBOX_DB_PATH: "/data/sandbox.db"
+      SANDBOX_LOG_LEVEL: "${SANDBOX_LOG_LEVEL:-INFO}"
+      SANDBOX_DEFAULT_TTL: "${SANDBOX_DEFAULT_TTL:-3600}"
+      SANDBOX_MAX_TTL: "${SANDBOX_MAX_TTL:-86400}"
+      SANDBOX_MAX_TOTAL: "${SANDBOX_MAX_TOTAL:-20}"
+      SANDBOX_GC_INTERVAL: "${SANDBOX_GC_INTERVAL:-30}"
+      SANDBOX_DEFAULT_CPUS: "${SANDBOX_DEFAULT_CPUS:-1.0}"
+      SANDBOX_DEFAULT_MEMORY: "${SANDBOX_DEFAULT_MEMORY:-1g}"
+      SANDBOX_DEFAULT_PIDS: "${SANDBOX_DEFAULT_PIDS:-256}"
+      SANDBOX_READ_ONLY: "${SANDBOX_READ_ONLY:-true}"
+      SANDBOX_NETWORK: "${SANDBOX_NETWORK:-sandbox-net}"
+      SANDBOX_NETWORK_EXTERNAL: "${SANDBOX_NETWORK_EXTERNAL:-true}"
+      SANDBOX_ISOLATED_NETWORK: "${SANDBOX_ISOLATED_NETWORK:-false}"
+      SANDBOX_SSH_ENABLED: "${SANDBOX_SSH_ENABLED:-true}"
+      SANDBOX_SSH_BIND: "${SANDBOX_SSH_BIND:-0.0.0.0}"
+      SANDBOX_SSH_HOST: "${SANDBOX_SSH_HOST:-}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:rw
+      - manager-data:/data
+    ports:
+      - "${SANDBOX_MANAGER_BIND:-0.0.0.0}:55221:8000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
-     ```bash
-     cd /opt/stacks/sandbox-manager
-     BASE=https://raw.githubusercontent.com/ForAllCodeSouls/sandbox-manager/main
-     curl -fsSLO "$BASE/compose.dockge.yaml"
-     mv compose.dockge.yaml compose.yaml
-     ```
+volumes:
+  manager-data:
+```
 
-   这个文件已经把镜像地址写死、把 `SANDBOX_SSH_BIND` 默认设为 `0.0.0.0`、`SANDBOX_SSH_HOST` 默认留空（留空才会按你访问控制台的地址推导，网页上给的 SSH 命令才是对的公网地址）。别照老教程手抄，手抄版常把这两个默认值写成 `127.0.0.1`，结果沙箱 SSH 只绑回环、页面一直给 `sandbox@127.0.0.1`，从外部永远连不上。
+   三处关键行别改：`image:` 已写死镜像地址（不用填 owner/tag）；`SANDBOX_SSH_BIND` 默认 `0.0.0.0`（改成 `127.0.0.1` 沙箱 SSH 就只绑回环）；`SANDBOX_SSH_HOST` 默认留空（留空才会按你访问控制台的地址推导，网页上给的 SSH 命令才是能用的公网地址）。
 
 3. 切到同一个 stack 的 **.env** 标签页，只需要写一行，把占位符换成真 key（`openssl rand -hex 32` 生成）：
 
