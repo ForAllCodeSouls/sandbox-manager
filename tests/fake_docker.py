@@ -239,7 +239,11 @@ class FakeDockerClient:
         self._volumes: dict[str, FakeVolume] = {}
         self._networks: dict[str, FakeNetwork] = {}
         self.api = FakeAPI(self)
-        self.images = SimpleNamespace(get=self._get_image, list=lambda **_: [FakeImage(image)])
+        self.images = SimpleNamespace(
+            get=self._get_image,
+            pull=self._pull_image,
+            list=lambda **_: [FakeImage(image)],
+        )
         self.containers = SimpleNamespace(
             create=self._create_container,
             get=self._get_container,
@@ -260,6 +264,11 @@ class FakeDockerClient:
 
     def ping(self) -> bool:
         return True
+
+    def _pull_image(self, name: str, **_kwargs) -> FakeImage:
+        if name != self.image:
+            raise ImageNotFound(f"no such image: {name}")
+        return FakeImage(name)
 
     def _get_image(self, name: str) -> FakeImage:
         if name != self.image:
