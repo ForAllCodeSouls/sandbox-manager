@@ -182,7 +182,7 @@ def main() -> None:
         "egress guard drops host + docker0 + metadata",
         all(
             needle in harden.SCRIPT
-            for needle in ("172.17.0.0/16", "169.254.0.0/16", "100.100.100.200/32", "DOCKER-USER")
+            for needle in ("172.17.0.0/16", "169.254.0.0/16", "100.100.100.200/32", "DOCKER-USER", "INPUT")
         ),
     )
     check(

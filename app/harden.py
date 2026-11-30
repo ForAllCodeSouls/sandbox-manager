@@ -26,9 +26,14 @@ RULE_TAG = "sandbox-egress"
 
 SCRIPT = r"""set -eu
 SRC="$1"
+# DOCKER-USER sees only *forwarded* traffic. Packets aimed at an address the
+# host owns (its public IP, the docker bridge IP -> manager :55221, host sshd)
+# are delivered locally and traverse INPUT, so both chains need the rule.
 apply() {
-    iptables -C DOCKER-USER -s "$SRC" -d "$1" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
-        || iptables -I DOCKER-USER -s "$SRC" -d "$1" -m comment --comment sandbox-egress -j DROP
+    for chain in DOCKER-USER INPUT; do
+        iptables -C "$chain" -s "$SRC" -d "$1" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
+            || iptables -I "$chain" -s "$SRC" -d "$1" -m comment --comment sandbox-egress -j DROP
+    done
 }
 apply "$SRC"
 apply 172.17.0.0/16
@@ -39,7 +44,7 @@ for s in $(ip -4 route show scope link | awk '{print $1}' | grep -E '^[0-9]+\.[0
 done
 HIP=$(ip -4 route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
 [ -n "$HIP" ] && apply "$HIP/32"
-echo "sandbox-egress rules: $(iptables -S DOCKER-USER | grep -c sandbox-egress || true)"
+echo "sandbox-egress rules: $(iptables -S DOCKER-USER INPUT | grep -c sandbox-egress || true)"
 """
 
 

@@ -50,12 +50,19 @@ host_subnets() {
         | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' || true
 }
 
+# DOCKER-USER only sees forwarded traffic; anything aimed at an address the host
+# itself owns (public IP, the docker bridge IP -> manager :55221, host sshd)
+# is delivered locally and traverses INPUT, so the rule goes in both chains.
+CHAINS=(DOCKER-USER INPUT)
+
 add_rule() {
-    local dst="$1"
-    if iptables -C DOCKER-USER -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP 2>/dev/null; then
-        return 0
-    fi
-    iptables -I DOCKER-USER -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP
+    local dst="$1" chain
+    for chain in "${CHAINS[@]}"; do
+        if iptables -C "$chain" -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP 2>/dev/null; then
+            continue
+        fi
+        iptables -I "$chain" -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP
+    done
 }
 
 apply_rules() {
@@ -100,16 +107,22 @@ apply_rules() {
 
 show_rules() {
     need_root
-    iptables -S DOCKER-USER | grep -F -- "$RULE_TAG" || echo "no rules installed"
+    local chain
+    for chain in "${CHAINS[@]}"; do
+        echo "[$chain]"
+        iptables -S "$chain" | grep -F -- "$RULE_TAG" || echo "  no rules installed"
+    done
 }
 
 remove_rules() {
     need_root
-    while iptables -S DOCKER-USER | grep -F -- "$RULE_TAG" >/dev/null 2>&1; do
-        local line
-        line="$(iptables -S DOCKER-USER | grep -F -- "$RULE_TAG" | head -n1)"
-        # turn "-A DOCKER-USER ..." into "-D DOCKER-USER ..."
-        eval "iptables ${line/-A /-D }" || break
+    local chain line
+    for chain in "${CHAINS[@]}"; do
+        while iptables -S "$chain" | grep -F -- "$RULE_TAG" >/dev/null 2>&1; do
+            line="$(iptables -S "$chain" | grep -F -- "$RULE_TAG" | head -n1)"
+            # turn "-A CHAIN ..." into "-D CHAIN ..."
+            eval "iptables ${line/-A /-D }" || break
+        done
     done
     echo "rules removed"
 }
