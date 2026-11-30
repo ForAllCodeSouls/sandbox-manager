@@ -26,25 +26,25 @@ RULE_TAG = "sandbox-egress"
 
 SCRIPT = r"""set -eu
 SRC="$1"
-# DOCKER-USER sees only *forwarded* traffic. Packets aimed at an address the
-# host owns (its public IP, the docker bridge IP -> manager :55221, host sshd)
-# are delivered locally and traverse INPUT, so both chains need the rule.
-apply() {
-    for chain in DOCKER-USER INPUT; do
-        iptables -C "$chain" -s "$SRC" -d "$1" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
-            || iptables -I "$chain" -s "$SRC" -d "$1" -m comment --comment sandbox-egress -j DROP
-    done
-}
-apply "$SRC"
-apply 172.17.0.0/16
-apply 169.254.0.0/16
-apply 100.100.100.200/32
-for s in $(ip -4 route show scope link | awk '{print $1}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$'); do
-    [ "$s" = "$SRC" ] || apply "$s"
+# 1) Anything addressed to the host itself is delivered locally and traverses
+#    INPUT, so one blanket drop per source subnet closes every published port
+#    (manager :55221, host sshd, docker-proxy sockets, ...).
+iptables -C INPUT -s "$SRC" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
+    || iptables -I INPUT -s "$SRC" -m comment --comment sandbox-egress -j DROP
+# 2) Forwarded traffic (which is what a published-port DNAT turns into, and what
+#    lateral movement looks like) must not land on private space: RFC1918 covers
+#    docker0, every docker network (the manager's included), the LAN and VPNs;
+#    169.254/16 + 100.100.100.200 are the cloud metadata endpoints.
+for dst in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.100.100.200/32; do
+    iptables -C DOCKER-USER -s "$SRC" -d "$dst" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
+        || iptables -I DOCKER-USER -s "$SRC" -d "$dst" -m comment --comment sandbox-egress -j DROP
 done
 HIP=$(ip -4 route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
-[ -n "$HIP" ] && apply "$HIP/32"
-echo "sandbox-egress rules: $(iptables -S DOCKER-USER INPUT | grep -c sandbox-egress || true)"
+if [ -n "$HIP" ]; then
+    iptables -C DOCKER-USER -s "$SRC" -d "$HIP/32" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
+        || iptables -I DOCKER-USER -s "$SRC" -d "$HIP/32" -m comment --comment sandbox-egress -j DROP
+fi
+echo "sandbox-egress rules: $(iptables -S INPUT DOCKER-USER | grep -c sandbox-egress || true)"
 """
 
 

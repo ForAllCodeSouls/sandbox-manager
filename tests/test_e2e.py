@@ -179,10 +179,10 @@ def main() -> None:
         and not sandbox.SandboxManager._is_mutable("ghcr.io/x/y@sha256:" + "0" * 64),
     )
     check(
-        "egress guard drops host + docker0 + metadata",
+        "egress guard drops host + private ranges + metadata",
         all(
             needle in harden.SCRIPT
-            for needle in ("172.17.0.0/16", "169.254.0.0/16", "100.100.100.200/32", "DOCKER-USER", "INPUT")
+            for needle in ("172.16.0.0/12", "169.254.0.0/16", "100.100.100.200/32", "DOCKER-USER", "INPUT")
         ),
     )
     check(

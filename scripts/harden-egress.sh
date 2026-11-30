@@ -1,30 +1,33 @@
 #!/usr/bin/env bash
-# Optional but recommended: keep sandbox containers away from the host itself
-# and from private / metadata endpoints, while leaving the public internet
-# reachable (pip/npm/git keep working).
+# Optional but recommended: keep sandbox containers away from the host itself,
+# from any private network and from cloud metadata endpoints, while leaving the
+# public internet reachable (pip/npm/git keep working).
 #
 # Run on the HOST (not inside a container), as root:
 #   sudo ./scripts/harden-egress.sh apply
 #   sudo ./scripts/harden-egress.sh show
 #   sudo ./scripts/harden-egress.sh remove
 #
-# Rules live in the DOCKER-USER chain, which Docker never flushes.
+# Two chains matter, for different reasons:
+#   INPUT        - everything the sandbox sends to an address the host owns
+#                  (public IP, docker bridge IP -> manager :55221, host sshd,
+#                  docker-proxy sockets). Those packets are delivered locally,
+#                  so a blanket drop by source subnet stops them all.
+#   DOCKER-USER  - forwarded traffic: published-port DNAT results, other
+#                  containers, the LAN. Dropping RFC1918 + link-local covers
+#                  every docker network, docker0, VPNs and the metadata
+#                  services (169.254/16, 100.100.100.200).
 #
-# What gets blocked, as seen from a sandbox:
-#   - the host's own addresses (public IP included), i.e. every port the host
-#     publishes: manager :55221, the host sshd, other containers' ports
-#   - the whole docker network the sandbox lives on (no sandbox-to-sandbox)
-#   - docker0 (172.17.0.0/16) and every private network the host routes to
-#   - cloud metadata endpoints (169.254.0.0/16, 100.100.100.200), which would
-#     otherwise hand out instance credentials
-#
-# These rules do not survive a reboot unless you install iptables-persistent
-# (`netfilter-persistent save`) or re-run `apply` from a systemd unit.
+# Rules do not survive a reboot unless you install iptables-persistent
+# (`netfilter-persistent save`) or re-run `apply` from a systemd unit. With
+# SANDBOX_HARDEN_EGRESS=true the manager re-applies them on every create.
 
 set -euo pipefail
 
 NETWORK_NAME="${SANDBOX_NETWORK:-sandbox-net}"
 RULE_TAG="sandbox-egress"
+CHAINS=(INPUT DOCKER-USER)
+FORWARD_TARGETS=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.100.100.200/32)
 
 need_root() {
     if [ "$(id -u)" -ne 0 ]; then
@@ -43,31 +46,16 @@ host_public_ip() {
         | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}'
 }
 
-host_subnets() {
-    # every network the host routes to: docker bridges, LAN, VPNs
-    ip -4 route show scope link \
-        | awk '{print $1}' \
-        | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' || true
-}
-
-# DOCKER-USER only sees forwarded traffic; anything aimed at an address the host
-# itself owns (public IP, the docker bridge IP -> manager :55221, host sshd)
-# is delivered locally and traverses INPUT, so the rule goes in both chains.
-CHAINS=(DOCKER-USER INPUT)
-
 add_rule() {
-    local dst="$1" chain
-    for chain in "${CHAINS[@]}"; do
-        if iptables -C "$chain" -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP 2>/dev/null; then
-            continue
-        fi
-        iptables -I "$chain" -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP
-    done
+    local chain="$1" dst="$2"
+    if iptables -C "$chain" -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP 2>/dev/null; then
+        return 0
+    fi
+    iptables -I "$chain" -s "$src" -d "$dst" -m comment --comment "$RULE_TAG" -j DROP
 }
 
 apply_rules() {
     need_root
-    local src
     src="$(sandbox_subnet)"
     if [ -z "$src" ]; then
         echo "network $NETWORK_NAME not found; start the manager once first" >&2
@@ -75,32 +63,25 @@ apply_rules() {
     fi
     echo "sandbox subnet: $src"
 
-    local targets=()
-    # the sandbox network itself: no lateral movement, no gateway services
-    targets+=("$src")
-    targets+=("172.17.0.0/16")
-    # cloud metadata services: instance credentials live there
-    targets+=("169.254.0.0/16")
-    targets+=("100.100.100.200/32")
+    if iptables -C INPUT -s "$src" -m comment --comment "$RULE_TAG" -j DROP 2>/dev/null; then
+        echo "  drop $src -> host (already installed)"
+    else
+        iptables -I INPUT -s "$src" -m comment --comment "$RULE_TAG" -j DROP
+        echo "  drop $src -> host (INPUT)"
+    fi
+
     local dst
-    for dst in $(host_subnets); do
-        targets+=("$dst")
+    for dst in "${FORWARD_TARGETS[@]}"; do
+        add_rule DOCKER-USER "$dst"
+        echo "  drop $src -> $dst"
     done
+
     local host_ip
     host_ip="$(host_public_ip)"
     if [ -n "$host_ip" ]; then
-        targets+=("$host_ip/32")
-        echo "host address: $host_ip (its published ports are blocked too)"
+        add_rule DOCKER-USER "$host_ip/32"
+        echo "  drop $src -> $host_ip/32"
     fi
-
-    local seen=" "
-    for dst in "${targets[@]}"; do
-        [ -n "$dst" ] || continue
-        case "$seen" in *" $dst "*) continue ;; esac
-        seen="$seen$dst "
-        add_rule "$dst"
-        echo "  drop $src -> $dst"
-    done
 
     echo "done. verify with: $0 show"
 }
@@ -120,7 +101,6 @@ remove_rules() {
     for chain in "${CHAINS[@]}"; do
         while iptables -S "$chain" | grep -F -- "$RULE_TAG" >/dev/null 2>&1; do
             line="$(iptables -S "$chain" | grep -F -- "$RULE_TAG" | head -n1)"
-            # turn "-A CHAIN ..." into "-D CHAIN ..."
             eval "iptables ${line/-A /-D }" || break
         done
     done

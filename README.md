@@ -334,7 +334,12 @@ scp -i ~/.ssh/sandbox-<id> -P <port> ./app.py sandbox@<host>:/workspace/
 ### 需要你决定
 
 1. **控制台暴露面**：默认 `0.0.0.0:55221`，方便局域网访问；只想本机用改 `SANDBOX_MANAGER_BIND=127.0.0.1` 走 SSH 隧道。**不要直接裸奔公网**——拿到 API Key 等于拿到宿主 root，因为 manager 握着 docker.sock。要公网用就套一层 TLS 反代（Nginx / Caddy）并加 IP 白名单。
-2. **禁止沙箱摸宿主内网 / 云元数据**：默认已自动做掉。`SANDBOX_HARDEN_EGRESS=true`（compose 里就是这个值）时，manager 会在建沙箱前起一个几秒钟的特权 helper 容器（`--network host --privileged`），往宿主的 `DOCKER-USER` **和 `INPUT`** 链插带 `sandbox-egress` 注释的 DROP 规则，插完即删。两条链都要写：`DOCKER-USER` 只管转发流量（外网、其它网段），而打到宿主自己地址的包（公网 IP、docker 网关 IP 上的 `55221` 控制台、宿主 sshd）是本机投递，只经过 `INPUT`。规则覆盖：宿主自己的 IP、沙箱自己所在的网段、`docker0`、所有 scope-link 内网段，以及 `169.254.0.0/16` / `100.100.100.200` 这类云厂商元数据地址（那里能直接掏出实例凭据）。公共互联网照旧可达，装包不受影响。
+2. **禁止沙箱摸宿主内网 / 云元数据**：默认已自动做掉。`SANDBOX_HARDEN_EGRESS=true`（compose 里就是这个值）时，manager 会在建沙箱前起一个几秒钟的特权 helper 容器（`--network host --privileged`），往宿主的 netfilter 表插带 `sandbox-egress` 注释的 DROP 规则，插完即删，两条链分工不同：
+
+   - `INPUT`：沙箱发往**宿主自己地址**的流量（公网 IP、docker 网关 IP 上的 `55221` 控制台、宿主 sshd、docker-proxy 端口）。这类包是本机投递，不经过 `DOCKER-USER`，所以按源网段整体 DROP。
+   - `DOCKER-USER`：**转发**流量（发布端口的 DNAT 结果、沙箱互访、内网）。按目的地址 DROP `10/8`、`172.16/12`、`192.168/16`、`169.254/16`、`100.100.100.200`，以及宿主公网 IP。
+
+   合起来：沙箱碰不到宿主、碰不到任何容器和局域网、碰不到云元数据（那里能直接掏出实例凭据），但公共互联网照旧可达，装包不受影响。
 
    不想让 manager 自己动手时，把 `SANDBOX_HARDEN_EGRESS` 设为 `false`，改在宿主机手动执行同一套规则：
 
