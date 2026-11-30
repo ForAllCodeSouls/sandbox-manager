@@ -29,7 +29,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 
-from . import config, harden
+from . import config, harden, update
 from .models import CreateSandboxRequest, SandboxInfo, SandboxPublic, SshInfo
 from .store import Store
 
@@ -126,6 +126,7 @@ class SandboxManager:
         self._gc_task: Optional[asyncio.Task] = None
         self._cwd: dict[str, str] = {}
         self._egress_ready = False
+        self._update_task: Optional[asyncio.Task] = None
 
     # ---------------------------------------------------------------- infra
 
@@ -877,6 +878,52 @@ class SandboxManager:
             except Exception:
                 log.exception("gc iteration failed")
             await asyncio.sleep(config.GC_INTERVAL)
+
+    # ---------------------------------------------------------------- self update
+
+    def update_status(self) -> dict:
+        """What the registry serves vs what we are running (no pull)."""
+        return update.status(self.client)
+
+    def update_now(self, restart: bool = False) -> dict:
+        """Pull the manager image now; optionally restart this container."""
+        result = update.pull(self.client)
+        if result.get("changed"):
+            # Refresh the sandbox runtime too, so the next sandbox gets the
+            # matching build instead of waiting for create-time re-pull.
+            try:
+                self._ensure_image(pull=True)
+            except SandboxError as exc:
+                log.warning("runtime image refresh failed: %s", exc)
+            if restart:
+                outcome = update.restart_self(self.client)
+                result["restart"] = outcome
+                result["restarted"] = bool(outcome.get("restarted"))
+        return result
+
+    async def start_updater(self) -> None:
+        if not config.AUTO_UPDATE or self._update_task is not None:
+            return
+        log.info("auto update on: checking every %ds", config.UPDATE_INTERVAL)
+        self._update_task = asyncio.create_task(self._update_loop())
+
+    async def stop_updater(self) -> None:
+        if self._update_task is None:
+            return
+        self._update_task.cancel()
+        try:
+            await self._update_task
+        except asyncio.CancelledError:
+            pass
+        self._update_task = None
+
+    async def _update_loop(self) -> None:
+        while True:
+            try:
+                await asyncio.to_thread(update.check_and_update, self.client)
+            except Exception:
+                log.exception("update check failed")
+            await asyncio.sleep(config.UPDATE_INTERVAL)
 
     # ---------------------------------------------------------------- helpers
 

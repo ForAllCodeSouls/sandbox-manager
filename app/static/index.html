@@ -327,6 +327,7 @@
       </div>
     </div>
     <span id="connState" class="pill"><i class="dot"></i><span>未连接</span></span>
+    <button id="btnUpdate" class="ghost" title="检查并拉取新版本镜像">更新</button>
     <button id="btnLogs" class="ghost">日志</button>
     <button id="btnKey" class="ghost">API Key</button>
     <button id="btnNew" class="primary">+ 新建沙箱</button>
@@ -1164,6 +1165,37 @@
   };
   $("btnNew").onclick = () => open("ovNew");
   $("btnCreate").onclick = createSandbox;
+
+  $("btnUpdate").onclick = async () => {
+    const btn = $("btnUpdate");
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = "检查中…";
+    try {
+      const st = await api("/api/update");
+      if (!st.update_available) {
+        toast("已是最新（" + (st.local_digest || "本地镜像") + "）", "ok");
+        return;
+      }
+      if (!confirm("发现新版本\n本地 " + st.local_digest + "\n远端 " + st.remote_digest + "\n\n拉取并重启 manager？")) return;
+      btn.textContent = "拉取中…";
+      const r = await api("/api/update", { method: "POST", json: { restart: true } });
+      if (!r.changed) {
+        toast("镜像未变化", "ok");
+      } else if (r.restarted) {
+        toast("已拉取 " + r.after + "，正在重启", "ok");
+        $("connState").querySelector("span").textContent = "重启中…";
+        setTimeout(loadList, 8000);
+      } else {
+        toast("已拉取 " + r.after + "，但未自动重建：" + ((r.restart || {}).error || "需手动 recreate"), "err");
+      }
+    } catch (err) {
+      toast(err.message || "更新失败", "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  };
 
   $("btnLogs").onclick = () => { open("ovLogs"); loadLogs(); };
   $("btnLogRefresh").onclick = loadLogs;

@@ -270,6 +270,37 @@ def main() -> None:
 
     check("destroy permanent sandbox", api.delete(f"/api/sandboxes/{body['id']}", headers=AUTH).status_code == 204)
 
+    # 10. self update ---------------------------------------------------------
+    old_manager_image = config.MANAGER_IMAGE
+    config.MANAGER_IMAGE = config.IMAGE
+    try:
+        r = api.get("/api/update", headers=AUTH)
+        check("update status answers", r.status_code == 200 and r.json()["update_available"] is False, r.text)
+        check("update status reports the running digest",
+              r.json()["local_digest"].startswith("sha256:"), r.text)
+
+        client_engine.remote_digest = "sha256:" + "1" * 64
+        r = api.get("/api/update", headers=AUTH)
+        check("update status spots a new build", r.json()["update_available"] is True, r.text)
+
+        pulls_before = client_engine.pull_count
+        r = api.post("/api/update", headers=AUTH, json={"restart": False})
+        check("manual update pulls", r.status_code == 200 and r.json()["changed"] is True, r.text)
+        check("a pull really reached the engine", client_engine.pull_count > pulls_before)
+        check("no restart unless asked", r.json().get("restarted") is not True, r.text)
+
+        r = api.get("/api/update", headers=AUTH)
+        check("status is clean after the pull", r.json()["update_available"] is False, r.text)
+
+        r = api.post("/api/update", headers=AUTH, json={"restart": False})
+        check("second pull reports no change", r.status_code == 200 and r.json()["changed"] is False, r.text)
+    finally:
+        config.MANAGER_IMAGE = old_manager_image
+
+    check("auto update is off by default", sandbox.config.AUTO_UPDATE is False)
+    check("compose exposes the update switches",
+          "SANDBOX_AUTO_UPDATE" in (root / "compose.dockge.yaml").read_text())
+
     client_engine.close()
     print(f"\n{len(PASSED)} checks passed")
 

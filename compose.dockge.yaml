@@ -21,6 +21,12 @@ services:
       SANDBOX_DEFAULT_PIDS: "${SANDBOX_DEFAULT_PIDS:-256}"
       SANDBOX_READ_ONLY: "${SANDBOX_READ_ONLY:-true}"
       SANDBOX_HARDEN_EGRESS: "${SANDBOX_HARDEN_EGRESS:-true}"
+      # self update: poll the registry for a newer build of this image and pull
+      # (optionally restarting itself) without touching the host
+      SANDBOX_AUTO_UPDATE: "${SANDBOX_AUTO_UPDATE:-false}"
+      SANDBOX_AUTO_UPDATE_RESTART: "${SANDBOX_AUTO_UPDATE_RESTART:-true}"
+      SANDBOX_UPDATE_INTERVAL: "${SANDBOX_UPDATE_INTERVAL:-900}"
+      SANDBOX_MANAGER_IMAGE: "${SANDBOX_MANAGER_IMAGE:-ghcr.io/forallcodesouls/sandbox-manager:latest}"
       SANDBOX_NETWORK: "${SANDBOX_NETWORK:-sandbox-net}"
       SANDBOX_NETWORK_EXTERNAL: "${SANDBOX_NETWORK_EXTERNAL:-true}"
       SANDBOX_ISOLATED_NETWORK: "${SANDBOX_ISOLATED_NETWORK:-false}"

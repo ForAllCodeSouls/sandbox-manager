@@ -58,6 +58,16 @@ READ_ONLY = _bool("SANDBOX_READ_ONLY", True)
 # sandbox cannot reach the host's own addresses (manager :55221, host sshd).
 HARDEN_EGRESS = _bool("SANDBOX_HARDEN_EGRESS", False)
 
+# --- self update ------------------------------------------------------------
+# The manager runs from a moving tag. When enabled it asks the registry what
+# that tag points at, pulls the new build and (with AUTO_UPDATE_RESTART) restarts
+# its own container so the new code loads.
+AUTO_UPDATE = _bool("SANDBOX_AUTO_UPDATE", False)
+AUTO_UPDATE_RESTART = _bool("SANDBOX_AUTO_UPDATE_RESTART", True)
+UPDATE_INTERVAL = _int("SANDBOX_UPDATE_INTERVAL", 900)  # seconds between checks
+MANAGER_IMAGE = _str("SANDBOX_MANAGER_IMAGE")  # empty: read from our own container
+SELF_CONTAINER_ID = _str("SANDBOX_SELF_CONTAINER")  # empty: use the hostname
+
 SSH_ENABLED = _bool("SANDBOX_SSH_ENABLED", True)
 SSH_PORT = _int("SANDBOX_SSH_PORT", 2222)
 # 0.0.0.0 so the port is reachable from outside the host, not only from localhost.

@@ -128,6 +128,10 @@ services:
       SANDBOX_DEFAULT_PIDS: "${SANDBOX_DEFAULT_PIDS:-256}"
       SANDBOX_READ_ONLY: "${SANDBOX_READ_ONLY:-true}"
       SANDBOX_HARDEN_EGRESS: "${SANDBOX_HARDEN_EGRESS:-true}"
+      SANDBOX_AUTO_UPDATE: "${SANDBOX_AUTO_UPDATE:-false}"
+      SANDBOX_AUTO_UPDATE_RESTART: "${SANDBOX_AUTO_UPDATE_RESTART:-true}"
+      SANDBOX_UPDATE_INTERVAL: "${SANDBOX_UPDATE_INTERVAL:-900}"
+      SANDBOX_MANAGER_IMAGE: "${SANDBOX_MANAGER_IMAGE:-ghcr.io/forallcodesouls/sandbox-manager:latest}"
       SANDBOX_NETWORK: "${SANDBOX_NETWORK:-sandbox-net}"
       SANDBOX_NETWORK_EXTERNAL: "${SANDBOX_NETWORK_EXTERNAL:-true}"
       SANDBOX_ISOLATED_NETWORK: "${SANDBOX_ISOLATED_NETWORK:-false}"
@@ -209,6 +213,11 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | `SANDBOX_SSH_BIND` | `0.0.0.0` | SSH 端口绑在哪；只让本机用可改 `127.0.0.1`（远程就连不上） |
 | `SANDBOX_SSH_HOST` | 空 | 返回给调用方的 host；留空自动用请求的 Host 头推导 |
 | `SANDBOX_LOG_LEVEL` | `INFO` | 日志级别 |
+| `SANDBOX_AUTO_UPDATE` | `false`（compose 里也是 `false`） | 后台按间隔比对 `:latest` 的远端 digest，有新版就自己 pull；开了才生效 |
+| `SANDBOX_AUTO_UPDATE_RESTART` | `true` | 自动/手动拉到新镜像后是否重启自身容器（重启约 3–5 秒，Web 会短暂失连） |
+| `SANDBOX_UPDATE_INTERVAL` | `900` | 自动检查间隔（秒），最短 60 |
+| `SANDBOX_MANAGER_IMAGE` | `ghcr.io/forallcodesouls/sandbox-manager:latest` | 拿来做比对的自身镜像引用；留空则从容器 `Config.Image` 读 |
+| `SANDBOX_SELF_CONTAINER` | 空 | 自身容器名/ID；留空用 hostname（compose 下默认就对） |
 
 ---
 
@@ -389,6 +398,17 @@ docker volume ls --filter "label=sandbox.managed=true"
 - 并发上限 `SANDBOX_MAX_TOTAL`（默认 20），超了返回 409
 - 重启对账：容器没了的记录自动删除并清卷；无主容器/卷也会被回收
 - 用 Dockge 的话，等价操作是 stack 页面上的 **Restart** / **Update**（Update 只重拉 manager 镜像，沙箱照旧），日志直接看 Dockge 的日志面板；上面的 `docker` 命令在服务器终端里跑结果一样
+
+### 9.1 自更新（不用去 Dockge 点 Update）
+
+manager 自己就能拉新版：它只用 `docker.sock`，不需要特权，也不碰宿主机文件。
+
+- 手动：控制台顶栏 **更新** 按钮 → 先比对远端 digest，有新版本才提示，确认后 `POST /api/update {"restart": true}` 拉镜像并重启自身（约 3–5 秒，页面会短暂失连后自动恢复）
+- 命令行：`curl -s -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d '{"restart":true}' http://host:55221/api/update`
+- 只看不拉：`GET /api/update`，返回 `image` / `local_digest` / `remote_digest` / `update_available` / `checked_at`
+- 全自动：`.env` 里设 `SANDBOX_AUTO_UPDATE=true`，每 `SANDBOX_UPDATE_INTERVAL` 秒比对一次，有新 digest 就 pull，`SANDBOX_AUTO_UPDATE_RESTART=true`（默认）时顺带重启自己。拉成功后还会顺手刷新 sandbox-runtime 镜像，新沙箱直接拿到同批构建
+
+判定依据是镜像 digest 而不是 tag：CI 每次 push 都会给 `:latest` 换一个新 digest，所以「代码合了就自动生效」是成立的；但**回滚**不会被识别（远端 digest 只会前进），要回滚就把 tag 改成固定 revision 再手动重建。
 
 ---
 

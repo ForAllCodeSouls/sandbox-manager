@@ -35,6 +35,14 @@ class RenewRequest(BaseModel):
     ttl_seconds: int = Field(ge=0, le=7 * 24 * 3600, description="0 = make it permanent")
 
 
+class UpdateRequest(BaseModel):
+    restart: bool = Field(
+        default=False,
+        description="Restart the manager container after a successful pull, "
+        "so the new build actually loads.",
+    )
+
+
 class ExecRequest(BaseModel):
     command: str = Field(min_length=1, max_length=100_000)
     timeout: int = Field(default=config.EXEC_DEFAULT_TIMEOUT, ge=1, le=config.EXEC_MAX_TIMEOUT)

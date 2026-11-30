@@ -23,8 +23,9 @@ from .models import (
     SandboxInfo,
     SandboxPublic,
     SshInfo,
+    UpdateRequest,
 )
-from .sandbox import SandboxError, manager, ssh_command
+from .sandbox import SandboxError, manager, scrub, ssh_command
 
 logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL, logging.INFO),
@@ -43,10 +44,12 @@ async def lifespan(_app: FastAPI):
         raise RuntimeError("SANDBOX_API_KEY is empty; refusing to start an unauthenticated manager")
     await asyncio.to_thread(manager.startup)
     await manager.start_gc()
+    await manager.start_updater()
     log.info("sandbox manager ready")
     try:
         yield
     finally:
+        await manager.stop_updater()
         await manager.stop_gc()
 
 
@@ -148,6 +151,8 @@ def api_info() -> dict:
             "DELETE /api/sandboxes/{id}": "destroy the sandbox and its volumes",
             "GET /api/logs": "recent manager log lines (for copy/paste debugging)",
             "GET /api/sandboxes/{id}/ssh-key": "show the stored ssh private key again",
+            "GET /api/update": "registry digest vs running digest (no pull)",
+            "POST /api/update": "pull the manager image now; {restart: true} restarts it",
         },
         "workspace": "/workspace",
     }
@@ -158,6 +163,24 @@ def api_logs(lines: int = Query(default=300, ge=1, le=2000)) -> dict:
     """Recent log lines, newest last. Handy for grabbing a traceback from the page."""
     rows = logbuf.tail(lines)
     return {"lines": rows, "text": "\n".join(rows), "count": len(rows)}
+
+
+@app.get("/api/update", dependencies=[Depends(require_api_key)])
+def api_update_status() -> dict:
+    """Registry digest vs running digest. No pull, safe to poll."""
+    try:
+        return manager.update_status()
+    except Exception as exc:  # noqa: BLE001 - surface docker's wording
+        raise SandboxError(f"cannot check for updates: {scrub(exc)}", 500) from exc
+
+
+@app.post("/api/update", dependencies=[Depends(require_api_key)])
+def api_update_apply(req: UpdateRequest) -> dict:
+    """Pull `:latest` now. With restart=true the manager restarts itself."""
+    try:
+        return manager.update_now(restart=req.restart)
+    except Exception as exc:  # noqa: BLE001
+        raise SandboxError(f"update failed: {scrub(exc)}", 500) from exc
 
 
 # --------------------------------------------------------------------- admin API

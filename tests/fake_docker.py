@@ -24,10 +24,15 @@ from docker.errors import ImageNotFound, NotFound
 
 
 class FakeImage:
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, digest: str = "sha256:" + "0" * 64) -> None:
         self.name = name
-        self.id = "sha256:" + "0" * 64
-        self.attrs = {"RepoTags": [name], "Id": self.id}
+        self.id = digest
+        repo = name.split("@", 1)[0].rsplit(":", 1)[0]
+        self.attrs = {
+            "RepoTags": [name],
+            "Id": digest,
+            "RepoDigests": [f"{repo}@{digest}"],
+        }
 
 
 class FakeVolume:
@@ -239,10 +244,16 @@ class FakeDockerClient:
         self._volumes: dict[str, FakeVolume] = {}
         self._networks: dict[str, FakeNetwork] = {}
         self.api = FakeAPI(self)
+        # Self-update testing: what the "registry" serves, and what is cached
+        # locally. A pull moves the local digest onto the registry one.
+        self.remote_digest = "sha256:" + "0" * 64
+        self.local_digest = "sha256:" + "0" * 64
+        self.pull_count = 0
         self.images = SimpleNamespace(
             get=self._get_image,
             pull=self._pull_image,
-            list=lambda **_: [FakeImage(image)],
+            list=lambda **_: [FakeImage(image, self.local_digest)],
+            get_registry_data=self._get_registry_data,
         )
         self.containers = SimpleNamespace(
             create=self._create_container,
@@ -268,12 +279,21 @@ class FakeDockerClient:
     def _pull_image(self, name: str, **_kwargs) -> FakeImage:
         if name != self.image:
             raise ImageNotFound(f"no such image: {name}")
-        return FakeImage(name)
+        self.pull_count += 1
+        # A pull only moves the tag when the registry moved; re-pulling an
+        # unchanged tag keeps the local digest as it is.
+        self.local_digest = self.remote_digest
+        return FakeImage(name, self.local_digest)
 
     def _get_image(self, name: str) -> FakeImage:
         if name != self.image:
             raise ImageNotFound(f"no such image: {name}")
-        return FakeImage(name)
+        return FakeImage(name, self.local_digest)
+
+    def _get_registry_data(self, name: str):
+        if name != self.image:
+            raise ImageNotFound(f"no such image: {name}")
+        return SimpleNamespace(id=self.remote_digest)
 
     # -- containers ---------------------------------------------------------
 
