@@ -60,9 +60,16 @@ def _ensure_helper_image(client) -> None:
     _HELPER_IMAGE_CACHE[ref] = True
 
 
-def _run_helper(client, script: str, volumes: dict, timeout: int = 900) -> tuple[int, str]:
+def _run_helper(
+    client, script: str, volumes: dict, timeout: int = 900, volumes_from: Optional[list] = None
+) -> tuple[int, str]:
     _ensure_helper_image(client)
     container = None
+    kwargs = {}
+    if volumes_from:
+        # Reuse the manager's own mounts: a container path such as
+        # /data/snapshots is not reachable as a bind source on the host.
+        kwargs["volumes_from"] = list(volumes_from)
     try:
         container = client.containers.create(
             image=config.IMAGE,
@@ -77,6 +84,7 @@ def _run_helper(client, script: str, volumes: dict, timeout: int = 900) -> tuple
             security_opt=["no-new-privileges:true"],
             init=True,
             detach=True,
+            **kwargs,
         )
         container.start()
         result = container.wait(timeout=timeout)
@@ -126,7 +134,7 @@ def _upload(local: str, sandbox_id: str) -> Optional[str]:
         return None
 
 
-def create(client, record: dict, label: Optional[str] = None) -> dict:
+def create(client, record: dict, label: Optional[str] = None, self_id: Optional[str] = None) -> dict:
     """Snapshot both volumes of one sandbox and record it."""
     sandbox_id = record["id"]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -134,18 +142,22 @@ def create(client, record: dict, label: Optional[str] = None) -> dict:
     target = _local_path(sandbox_id, name)
 
     os.makedirs(posixpath.dirname(target), exist_ok=True)
+    snap_root = config.SNAPSHOT_DIR if self_id else "/snap"
     script = (
         "set -eu; "
-        f"mkdir -p /snap/{sandbox_id}; "
-        f"tar -czf /snap/{sandbox_id}/{name} -C /vol work home; "
+        f"mkdir -p {snap_root}/{sandbox_id}; "
+        f"tar -czf {snap_root}/{sandbox_id}/{name} -C /vol work home; "
         "echo tar-ok"
     )
     volumes = {
         record["work_volume"]: {"bind": "/vol/work", "mode": "ro"},
         record["home_volume"]: {"bind": "/vol/home", "mode": "ro"},
-        _snap_source(): {"bind": "/snap", "mode": "rw"},
     }
-    code, logs = _run_helper(client, script, volumes)
+    if not self_id:
+        volumes[_snap_source()] = {"bind": "/snap", "mode": "rw"}
+    code, logs = _run_helper(
+        client, script, volumes, volumes_from=[self_id] if self_id else None
+    )
     if code != 0:
         raise SnapshotError(f"tar helper failed (exit {code}): {logs.strip()[-800:]}")
 
@@ -178,7 +190,9 @@ def create(client, record: dict, label: Optional[str] = None) -> dict:
     return row
 
 
-def restore(client, record: dict, snapshot: dict) -> None:
+def restore(
+    client, record: dict, snapshot: dict, self_id: Optional[str] = None
+) -> None:
     """Stop the sandbox, spread the archive back over both volumes, start it."""
     archive = snapshot["path"]
     if not os.path.exists(archive):
@@ -196,20 +210,24 @@ def restore(client, record: dict, snapshot: dict) -> None:
         if was_running:
             container.stop(timeout=10)
 
+    snap_root = config.SNAPSHOT_DIR if self_id else "/snap"
     script = (
         "set -eu; "
         "mkdir -p /vol; "
         "rm -rf /vol/work/* /vol/work/.[!.]* /vol/home/* /vol/home/.[!.]* 2>/dev/null || true; "
-        f"tar -xzf /snap/{sandbox_id}/{os.path.basename(archive)} -C /vol; "
+        f"tar -xzf {snap_root}/{sandbox_id}/{os.path.basename(archive)} -C /vol; "
         "echo restored"
     )
 
     volumes = {
         record["work_volume"]: {"bind": "/vol/work", "mode": "rw"},
         record["home_volume"]: {"bind": "/vol/home", "mode": "rw"},
-        _snap_source(): {"bind": "/snap", "mode": "ro"},
     }
-    code, logs = _run_helper(client, script, volumes)
+    if not self_id:
+        volumes[_snap_source()] = {"bind": "/snap", "mode": "ro"}
+    code, logs = _run_helper(
+        client, script, volumes, volumes_from=[self_id] if self_id else None
+    )
     if code != 0:
         raise SnapshotError(f"restore helper failed (exit {code}): {logs.strip()[-800:]}")
 

@@ -1087,13 +1087,30 @@ class SandboxManager:
             "disk": disk,
         }
 
+    def _self_id(self) -> Optional[str]:
+        """Container id of this manager, used to lend the snapshot helper our
+        `/data` volume (the helper cannot bind a path that only exists here)."""
+        cached = getattr(self, "_self_cached", None)
+        if cached:
+            return cached
+        for candidate in (os.environ.get("HOSTNAME"), config.SELF_CONTAINER_ID):
+            if not candidate:
+                continue
+            try:
+                container = self.client.containers.get(candidate)
+            except (NotFound, DockerException):
+                continue
+            self._self_cached = container.id
+            return container.id
+        return None
+
     # ---------------------------------------------------------------- snapshots
 
     def snapshot_create(self, sid: str, label: Optional[str] = None) -> dict:
         record = self._must_get(sid)
         self._container(record)  # fail early when the container is gone
         try:
-            row = snapshots.create(self.client, record, label)
+            row = snapshots.create(self.client, record, label, self_id=self._self_id())
         except snapshots.SnapshotError as exc:
             raise SandboxError(str(exc), exc.status_code) from exc
         self.store.add_snapshot(row)
@@ -1115,7 +1132,7 @@ class SandboxManager:
         if snap["sandbox_id"] != sid:
             raise SandboxError("snapshot belongs to a different sandbox", 400)
         try:
-            snapshots.restore(self.client, record, snap)
+            snapshots.restore(self.client, record, snap, self_id=self._self_id())
         except snapshots.SnapshotError as exc:
             raise SandboxError(str(exc), exc.status_code) from exc
         return {"restored": snap_id, "sandbox": sid}
