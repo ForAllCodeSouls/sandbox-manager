@@ -37,31 +37,43 @@ apply_to() {  # apply_to <iptables binary>
     command -v "$bin" >/dev/null 2>&1 || return 0
     [ "$("$bin" -w 3 -S INPUT >/dev/null 2>&1; echo $?)" = 0 ] || return 0
 
-    ensure() {  # ensure <chain> <rule body...>
-        chain="$1"; shift
-        "$bin" -w 3 -S "$chain" >/dev/null 2>&1 || return 0  # chain absent here
-        "$bin" -w 3 -C "$chain" "$@" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
-            || "$bin" -w 3 -I "$chain" "$@" -m comment --comment sandbox-egress -j DROP
+    ensure() {  # ensure <table> <chain> <rule body...>
+        tbl="$1"; chain="$2"; shift 2
+        "$bin" -w 3 -t "$tbl" -S "$chain" >/dev/null 2>&1 || return 0  # table/chain absent
+        "$bin" -w 3 -t "$tbl" -C "$chain" "$@" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
+            || "$bin" -w 3 -t "$tbl" -I "$chain" "$@" -m comment --comment sandbox-egress -j DROP
     }
+
+    HIP=$(ip -4 route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
 
     # 1) Anything addressed to the host itself is delivered locally and
     #    traverses INPUT, so one blanket drop per source subnet closes every
     #    published port (manager :55221, host sshd, docker-proxy sockets).
-    ensure INPUT -s "$SRC"
+    ensure filter INPUT -s "$SRC"
     # 2) Forwarded traffic (what a published-port DNAT turns into, and what
     #    lateral movement looks like) must not land on private space: RFC1918
     #    covers docker0, every docker network (the manager's included), the LAN
     #    and VPNs; 169.254/16 + 100.100.100.200 are the cloud metadata endpoints.
+    # 3) The same list again in raw and mangle PREROUTING: a published port can
+    #    be rewritten by nat/DNAT (and hairpin SNAT'ed) before filter sees it,
+    #    and by then the source or destination no longer matches the filter
+    #    rules. raw (pre-conntrack) and mangle (pre-nat) still have the original
+    #    source, so the drop sticks whichever way Docker rewrote it.
     for dst in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.100.100.200/32; do
-        ensure DOCKER-USER -s "$SRC" -d "$dst"
+        ensure filter DOCKER-USER -s "$SRC" -d "$dst"
+        ensure raw PREROUTING -s "$SRC" -d "$dst"
+        ensure mangle PREROUTING -s "$SRC" -d "$dst"
     done
-    HIP=$(ip -4 route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
     if [ -n "$HIP" ]; then
-        ensure DOCKER-USER -s "$SRC" -d "$HIP/32"
+        ensure filter DOCKER-USER -s "$SRC" -d "$HIP/32"
+        ensure raw PREROUTING -s "$SRC" -d "$HIP/32"
+        ensure mangle PREROUTING -s "$SRC" -d "$HIP/32"
     fi
 
     echo "$bin: input=$("$bin" -w 3 -S INPUT 2>/dev/null | grep -c -- sandbox-egress || true)" \
          "docker-user=$("$bin" -w 3 -S DOCKER-USER 2>/dev/null | grep -c -- sandbox-egress || true)" \
+         "raw=$("$bin" -w 3 -t raw -S PREROUTING 2>/dev/null | grep -c -- sandbox-egress || true)" \
+         "mangle=$("$bin" -w 3 -t mangle -S PREROUTING 2>/dev/null | grep -c -- sandbox-egress || true)" \
          "nat-docker=$("$bin" -w 3 -t nat -S DOCKER 2>/dev/null | grep -c DNAT || true)"
 }
 
