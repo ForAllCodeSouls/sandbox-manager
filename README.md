@@ -104,18 +104,26 @@ docker run -d --name sandbox-manager --restart unless-stopped \
 Dockge 本身就是「网页版 compose 管理器」，所以这里**不要**让它去 build 源码，直接贴 compose、拉 GHCR 镜像即可。
 
 1. Dockge 右上角 **Compose** → 新建 stack，名字填 `sandbox-manager`（目录默认 `/opt/stacks/sandbox-manager`）。
-2. 把仓库里的 **`compose.dockge.yaml`** 整个文件内容粘进编辑器的 `compose.yaml`（它就是 `docker-compose.yml` 去掉 `build:` 段的版本，避免 Dockge 去本地构建）。
+2. 把 [compose.dockge.yaml](https://github.com/ForAllCodeSouls/sandbox-manager/blob/main/compose.dockge.yaml) 的内容整个粘进编辑器的 `compose.yaml`。
 
-   旧版 README 里手抄的那份已经过时：它把 `SANDBOX_SSH_BIND` / `SANDBOX_SSH_HOST` 的默认值写成 `127.0.0.1`，新建的沙箱 SSH 就只绑回环、页面也一直显示 `127.0.0.1` 连不上，这是最常见的坑。
+   两种拿法，任选一种：
 
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/ForAllCodeSouls/sandbox-manager/main/compose.dockge.yaml
-   ```
+   - **网页**：打开上面的链接，点文件右上角的 **Copy raw file**（或 **Raw** 后全选复制）。
+   - **命令行**：在 stack 目录里下载，然后改名。
 
-3. 切到同一个 stack 的 **.env** 标签页，只需要写一行（`openssl rand -hex 32` 生成 key）：
+     ```bash
+     cd /opt/stacks/sandbox-manager
+     BASE=https://raw.githubusercontent.com/ForAllCodeSouls/sandbox-manager/main
+     curl -fsSLO "$BASE/compose.dockge.yaml"
+     mv compose.dockge.yaml compose.yaml
+     ```
+
+   这个文件已经把镜像地址写死、把 `SANDBOX_SSH_BIND` 默认设为 `0.0.0.0`、`SANDBOX_SSH_HOST` 默认留空（留空才会按你访问控制台的地址推导，网页上给的 SSH 命令才是对的公网地址）。别照老教程手抄，手抄版常把这两个默认值写成 `127.0.0.1`，结果沙箱 SSH 只绑回环、页面一直给 `sandbox@127.0.0.1`，从外部永远连不上。
+
+3. 切到同一个 stack 的 **.env** 标签页，只需要写一行，把占位符换成真 key（`openssl rand -hex 32` 生成）：
 
 ```ini
-SANDBOX_API_KEY=<openssl rand -hex 32>
+SANDBOX_API_KEY=粘贴 openssl rand -hex 32 的输出
 ```
 
 镜像地址写死在 compose 里，不用填 owner 或 tag。
