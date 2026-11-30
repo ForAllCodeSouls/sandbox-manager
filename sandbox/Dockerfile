@@ -4,6 +4,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
+# Template images are the same runtime with a preinstalled toolchain, so a
+# sandbox can start working instead of running apt/pip on first use.
+ARG EXTRA_APT=""
+ARG EXTRA_PIP=""
+ARG EXTRA_NPM=""
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
         openssh-server \
         ca-certificates \
@@ -34,6 +40,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         iptables \
         iproute2 \
     && rm -rf /var/lib/apt/lists/*
+
+# Optional extras baked in for the template variants (kept off the base image).
+RUN if [ -n "$EXTRA_APT" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends $EXTRA_APT \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+RUN if [ -n "$EXTRA_PIP" ]; then \
+        pip3 install --break-system-packages --no-cache-dir $EXTRA_PIP; \
+    fi
+
+RUN if [ -n "$EXTRA_NPM" ]; then \
+        npm install -g --no-fund $EXTRA_NPM; \
+    fi
 
 # useradd leaves the account locked ("!" in /etc/shadow) and sshd refuses
 # publickey logins for locked accounts ("User sandbox not allowed because

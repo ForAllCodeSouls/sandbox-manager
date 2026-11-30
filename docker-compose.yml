@@ -38,19 +38,40 @@ services:
       SANDBOX_SSH_ENABLED: "${SANDBOX_SSH_ENABLED:-true}"
       SANDBOX_SSH_BIND: "${SANDBOX_SSH_BIND:-0.0.0.0}"
       SANDBOX_SSH_HOST: "${SANDBOX_SSH_HOST:-}"
+      # browser terminal (websocket PTY inside the sandbox)
+      SANDBOX_TERMINAL_ENABLED: "${SANDBOX_TERMINAL_ENABLED:-true}"
+      # snapshots: archives live under /data/snapshots unless S3 is configured
+      SANDBOX_SNAPSHOT_DIR: "${SANDBOX_SNAPSHOT_DIR:-/data/snapshots}"
+      SANDBOX_SNAPSHOT_MAX_BYTES: "${SANDBOX_SNAPSHOT_MAX_BYTES:-2147483648}"
+      SANDBOX_S3_BUCKET: "${SANDBOX_S3_BUCKET:-}"
+      SANDBOX_S3_PREFIX: "${SANDBOX_S3_PREFIX:-snapshots}"
+      SANDBOX_S3_REGION: "${SANDBOX_S3_REGION:-us-east-1}"
+      SANDBOX_S3_ENDPOINT: "${SANDBOX_S3_ENDPOINT:-}"
+      SANDBOX_S3_ACCESS_KEY: "${SANDBOX_S3_ACCESS_KEY:-}"
+      SANDBOX_S3_SECRET_KEY: "${SANDBOX_S3_SECRET_KEY:-}"
+      # built-in TLS (no reverse proxy needed)
+      SANDBOX_TLS: "${SANDBOX_TLS:-false}"
+      SANDBOX_TLS_CERT: "${SANDBOX_TLS_CERT:-/data/tls/fullchain.pem}"
+      SANDBOX_TLS_KEY: "${SANDBOX_TLS_KEY:-/data/tls/privkey.pem}"
+      SANDBOX_TLS_HOSTS: "${SANDBOX_TLS_HOSTS:-}"
+      SANDBOX_PLAIN_PORT: "${SANDBOX_PLAIN_PORT:-8001}"
+      # observability
+      SANDBOX_METRICS_ENABLED: "${SANDBOX_METRICS_ENABLED:-true}"
+      SANDBOX_AUDIT_ENABLED: "${SANDBOX_AUDIT_ENABLED:-true}"
     volumes:
       # the manager is the only component allowed to touch the docker engine
       - /var/run/docker.sock:/var/run/docker.sock:rw
       - manager-data:/data
     ports:
       - "${SANDBOX_MANAGER_BIND:-0.0.0.0}:55221:8000"
+      - "${SANDBOX_PLAIN_BIND:-0.0.0.0}:8001:8001"
     read_only: true
     tmpfs:
       - /tmp:size=64m
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      test: ["CMD-SHELL", "python -c \"import os,ssl,urllib.request as u;t=os.getenv('SANDBOX_TLS','').lower() in ('1','true','on','yes');p='https' if t else 'http';u.urlopen(p+'://127.0.0.1:8000/healthz',context=ssl._create_unverified_context() if t else None,timeout=5)\""]
       interval: 30s
       timeout: 5s
       retries: 3

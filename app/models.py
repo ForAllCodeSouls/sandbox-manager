@@ -27,8 +27,33 @@ class CreateSandboxRequest(BaseModel):
     pids_limit: int = Field(default=config.DEFAULT_PIDS, ge=16, le=4096)
     network: Literal["default", "none"] = "default"
     ssh: bool = Field(default=True, description="Expose an sshd endpoint for this sandbox.")
+    template: Optional[str] = Field(
+        default="base",
+        max_length=32,
+        description="Image preset from SANDBOX_TEMPLATES (base / python / node, or your own).",
+    )
     requested_by: Optional[str] = Field(default=None, max_length=64)
     labels: dict[str, str] = Field(default_factory=dict)
+
+
+class KeyCreateRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=48, description="Who or what this key is for.")
+    scope: Literal["read", "write", "admin"] = Field(
+        default="write", description="read = inspect, write = everything a sandbox needs"
+    )
+
+
+class SnapshotRequest(BaseModel):
+    label: Optional[str] = Field(default=None, max_length=32)
+
+
+class RestoreRequest(BaseModel):
+    snapshot_id: str = Field(min_length=6, max_length=32)
+
+
+class TLSRequest(BaseModel):
+    hosts: list[str] = Field(default_factory=list, max_length=8)
+    regenerate: bool = Field(default=False, description="Overwrite the existing pair.")
 
 
 class RenewRequest(BaseModel):
@@ -85,6 +110,8 @@ class SandboxInfo(BaseModel):
     requested_by: Optional[str] = None
     share_token: Optional[str] = None
     ssh: Optional[SshInfo] = None
+    image: Optional[str] = None
+    template: Optional[str] = None
 
 
 class SandboxPublic(BaseModel):

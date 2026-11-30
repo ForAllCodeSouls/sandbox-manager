@@ -1,0 +1,228 @@
+"""Volume snapshots: tar up /workspace + /home/sandbox, restore them later.
+
+Everything happens inside a short-lived helper container built from the same
+runtime image the sandboxes use. The helper mounts the two named volumes plus the
+snapshot directory and runs one `tar`. Nothing runs on the host, and the manager
+never needs the host filesystem either — it only hands docker a bind of its own
+data volume.
+
+Archives stay on the data volume by default (`/data/snapshots`). Point
+SANDBOX_S3_BUCKET at a bucket and they are also uploaded there, which is what
+makes a snapshot survive the host being replaced.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import posixpath
+import threading
+import time
+import uuid
+from typing import Optional
+
+from docker.errors import DockerException, NotFound
+
+from . import config
+
+log = logging.getLogger("sandbox.snapshot")
+
+_HELPER_IMAGE_CACHE: dict[str, bool] = {}
+_CREATE_LOCK = threading.Lock()
+
+
+def _local_path(sandbox_id: str, name: str) -> str:
+    return posixpath.join(config.SNAPSHOT_DIR, sandbox_id, name)
+
+
+def _ensure_helper_image(client) -> None:
+    """The runtime image doubles as our tar helper; pull it once if missing."""
+    ref = config.IMAGE
+    if _HELPER_IMAGE_CACHE.get(ref):
+        return
+    try:
+        client.images.get(ref)
+    except NotFound:
+        log.info("pulling %s for the snapshot helper", ref)
+        client.images.pull(ref)
+    _HELPER_IMAGE_CACHE[ref] = True
+
+
+def _run_helper(client, script: str, volumes: dict, timeout: int = 900) -> tuple[int, str]:
+    _ensure_helper_image(client)
+    container = None
+    try:
+        container = client.containers.create(
+            image=config.IMAGE,
+            entrypoint=["bash", "-lc", script],
+            user="root",
+            network_mode="none",
+            volumes=volumes,
+            working_dir="/",
+            labels={"sandbox.helper": "snapshot"},
+            cap_drop=["ALL"],
+            cap_add=["DAC_OVERRIDE", "CHOWN", "FOWNER"],
+            security_opt=["no-new-privileges:true"],
+            init=True,
+            detach=True,
+        )
+        container.start()
+        result = container.wait(timeout=timeout)
+        code = int(result.get("StatusCode", 1))
+        logs = container.logs().decode("utf-8", "replace")[-2000:]
+        return code, logs
+    finally:
+        if container is not None:
+            try:
+                container.remove(force=True)
+            except DockerException:
+                pass
+
+
+def _s3_client():
+    if not config.S3_BUCKET:
+        return None
+    try:
+        import boto3  # type: ignore
+        from botocore.config import Config as BotoConfig  # type: ignore
+    except ImportError:
+        log.warning("boto3 is not installed; keeping the snapshot local only")
+        return None
+    kwargs = {"region_name": config.S3_REGION}
+    if config.S3_ENDPOINT:
+        kwargs["endpoint_url"] = config.S3_ENDPOINT
+    if config.S3_ACCESS_KEY and config.S3_SECRET_KEY:
+        kwargs["aws_access_key_id"] = config.S3_ACCESS_KEY
+        kwargs["aws_secret_access_key"] = config.S3_SECRET_KEY
+    return boto3.client("s3", config=BotoConfig(retries={"max_attempts": 3}), **kwargs)
+
+
+def _upload(local: str, sandbox_id: str) -> Optional[str]:
+    s3 = _s3_client()
+    if s3 is None:
+        return None
+    key = "/".join(
+        [config.S3_PREFIX.strip("/"), sandbox_id, os.path.basename(local)]
+    )
+    try:
+        s3.upload_file(local, config.S3_BUCKET, key)
+        uri = f"s3://{config.S3_BUCKET}/{key}"
+        log.info("snapshot uploaded to %s", uri)
+        return uri
+    except Exception as exc:  # noqa: BLE001 - local copy is still useful
+        log.warning("s3 upload failed: %s", exc)
+        return None
+
+
+def create(client, record: dict, label: Optional[str] = None) -> dict:
+    """Snapshot both volumes of one sandbox and record it."""
+    sandbox_id = record["id"]
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    name = f"{stamp}-{_safe(label) or 'snap'}.tar.gz"
+    target = _local_path(sandbox_id, name)
+
+    os.makedirs(posixpath.dirname(target), exist_ok=True)
+    script = (
+        "set -eu; "
+        f"mkdir -p /snap/{sandbox_id}; "
+        f"tar -czf /snap/{sandbox_id}/{name} -C /vol work home; "
+        "echo tar-ok"
+    )
+    volumes = {
+        record["work_volume"]: {"bind": "/vol/work", "mode": "ro"},
+        record["home_volume"]: {"bind": "/vol/home", "mode": "ro"},
+        config.SNAPSHOT_DIR: {"bind": "/snap", "mode": "rw"},
+    }
+    code, logs = _run_helper(client, script, volumes)
+    if code != 0:
+        raise SnapshotError(f"tar helper failed (exit {code}): {logs.strip()[-800:]}")
+
+    try:
+        size = os.path.getsize(target)
+    except OSError:
+        size = 0
+    if size > config.SNAPSHOT_MAX_BYTES:
+        try:
+            os.unlink(target)
+        except OSError:
+            pass
+        raise SnapshotError(
+            f"snapshot is {size} bytes, over SANDBOX_SNAPSHOT_MAX_BYTES "
+            f"({config.SNAPSHOT_MAX_BYTES}); raise the limit or clean the workspace"
+        )
+
+    remote = _upload(target, sandbox_id)
+    snap_id = uuid.uuid4().hex[:12]
+    row = {
+        "id": snap_id,
+        "sandbox_id": sandbox_id,
+        "label": label,
+        "created_at": int(time.time()),
+        "size_bytes": size,
+        "path": target,
+        "remote": remote,
+    }
+    log.info("snapshot %s of %s: %s bytes", snap_id, sandbox_id, size)
+    return row
+
+
+def restore(client, record: dict, snapshot: dict) -> None:
+    """Stop the sandbox, spread the archive back over both volumes, start it."""
+    archive = snapshot["path"]
+    if not os.path.exists(archive):
+        raise SnapshotError(f"snapshot archive is gone: {archive}", 404)
+    sandbox_id = record["id"]
+    container = None
+    try:
+        container = client.containers.get(record["container_id"])
+    except NotFound:
+        container = None
+
+    was_running = False
+    if container is not None:
+        was_running = container.status == "running"
+        if was_running:
+            container.stop(timeout=10)
+
+    script = (
+        "set -eu; "
+        "mkdir -p /vol; "
+        "rm -rf /vol/work/* /vol/work/.[!.]* /vol/home/* /vol/home/.[!.]* 2>/dev/null || true; "
+        f"tar -xzf /snap/{sandbox_id}/{os.path.basename(archive)} -C /vol; "
+        "echo restored"
+    )
+
+    volumes = {
+        record["work_volume"]: {"bind": "/vol/work", "mode": "rw"},
+        record["home_volume"]: {"bind": "/vol/home", "mode": "rw"},
+        config.SNAPSHOT_DIR: {"bind": "/snap", "mode": "ro"},
+    }
+    code, logs = _run_helper(client, script, volumes)
+    if code != 0:
+        raise SnapshotError(f"restore helper failed (exit {code}): {logs.strip()[-800:]}")
+
+    if container is not None and was_running:
+        container.start()
+        log.info("restored %s into %s; container restarted", snapshot["id"], sandbox_id)
+
+
+def _safe(label: Optional[str]) -> str:
+    if not label:
+        return ""
+    cleaned = "".join(ch for ch in label if ch.isalnum() or ch in "-_")[:24]
+    return cleaned.strip("-_")
+
+
+def delete(snapshot: dict) -> None:
+    path = snapshot.get("path")
+    if path and os.path.exists(path):
+        try:
+            os.unlink(path)
+        except OSError as exc:
+            log.warning("could not delete %s: %s", path, exc)
+
+
+class SnapshotError(Exception):
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code

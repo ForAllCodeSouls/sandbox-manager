@@ -301,6 +301,97 @@ def main() -> None:
     check("compose exposes the update switches",
           "SANDBOX_AUTO_UPDATE" in (root / "compose.dockge.yaml").read_text())
 
+    # 11. issued keys, scopes and audit ---------------------------------------
+    r = api.post("/api/keys", headers=AUTH, json={"label": "ci", "scope": "read"})
+    check("admin can mint a key", r.status_code == 201 and r.json()["key"].startswith("sbx_"), r.text)
+    read_key = r.json()["key"]
+    read_id = r.json()["id"]
+    other = {"Authorization": f"Bearer {read_key}"}
+
+    check("read key can list", api.get("/api/sandboxes", headers=other).status_code == 200)
+    check("read key cannot create",
+          api.post("/api/sandboxes", headers=other, json={}).status_code == 403)
+    check("read key cannot delete",
+          api.delete("/api/sandboxes/whatever", headers=other).status_code == 403)
+    check("bad key is still 401", api.get("/api/sandboxes", headers={"Authorization": "Bearer nope"}).status_code == 401)
+
+    r = api.get("/api/keys", headers=AUTH)
+    labels = [item["label"] for item in r.json()["items"]]
+    check("key list includes bootstrap and the new key",
+          "bootstrap (SANDBOX_API_KEY)" in labels and "ci" in labels, str(labels))
+
+    check("revoking the bootstrap key is refused",
+          api.delete("/api/keys/env", headers=AUTH).status_code == 400)
+    check("revoke works", api.delete(f"/api/keys/{read_id}", headers=AUTH).status_code == 204)
+    check("revoked key stops working", api.get("/api/sandboxes", headers=other).status_code == 401)
+    check("revoking twice is 404", api.delete(f"/api/keys/{read_id}", headers=AUTH).status_code == 404)
+
+    r = api.get("/api/audit?limit=20", headers=AUTH)
+    check("audit records calls with actors",
+          r.status_code == 200 and any(item["path"] == "/api/sandboxes" for item in r.json()["items"]), r.text)
+    check("audit is admin only", api.get("/api/audit", headers={"Authorization": "Bearer nope"}).status_code == 401)
+
+    # 12. metrics / templates / stats ----------------------------------------
+    r = api.get("/metrics")
+    check("metrics are exposable", r.status_code == 200 and "sandbox_manager_up 1" in r.text, str(r.status_code))
+    check("metrics count requests", "sandbox_manager_requests_total{" in r.text)
+
+    r = api.get("/api/templates", headers=AUTH)
+    check("templates are listed", r.status_code == 200 and "base" in r.json()["items"], r.text)
+
+    r = api.post("/api/sandboxes", headers=AUTH, json={"name": "metrics", "ttl_seconds": 300})
+    msid = r.json()["id"]
+    check("unknown template is refused",
+          api.post("/api/sandboxes", headers=AUTH, json={"template": "nope"}).status_code == 400)
+    r = api.get(f"/api/sandboxes/{msid}/stats", headers=AUTH)
+    body = r.json()
+    check("stats report cpu", r.status_code == 200 and body["cpu_percent"] > 0, r.text)
+    check("stats report memory without cache",
+          body["memory_bytes"] == 512 * 1024 * 1024, str(body.get("memory_bytes")))
+    check("stats report pids", body["pids"] == 7)
+    r = api.get("/api/host", headers=AUTH)
+    check("host stats answer", r.status_code == 200 and "host_cpus" in r.json(), r.text)
+
+    # 13. snapshots -----------------------------------------------------------
+    sandbox.config.SNAPSHOT_DIR = str(TMP / "snapshots")
+    if hasattr(sandbox, "snapshots"):
+        sandbox.snapshots.config.SNAPSHOT_DIR = str(TMP / "snapshots")
+    api.put(f"/api/sandboxes/{msid}/files", headers=AUTH,
+            params={"path": "before-snapshot.txt"}, content=b"snap me")
+    r = api.post(f"/api/sandboxes/{msid}/snapshots", headers=AUTH, json={"label": "first"})
+    check("snapshot created", r.status_code == 200 and r.json()["size_bytes"] > 0, r.text)
+    snap_id = r.json()["id"]
+    check("snapshot file exists",
+          os.path.exists(os.path.join(str(TMP / "snapshots"), msid, Path(r.json()["path"]).name)),
+          r.json()["path"])
+    r = api.get(f"/api/sandboxes/{msid}/snapshots", headers=AUTH)
+    check("snapshot listed", r.json()["count"] == 1)
+    api.put(f"/api/sandboxes/{msid}/files", headers=AUTH,
+            params={"path": "after.txt"}, content=b"mutated")
+    r = api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": snap_id})
+    check("restore succeeds", r.status_code == 200, r.text)
+    r = api.get(f"/api/sandboxes/{msid}/files", headers=AUTH, params={"path": "before-snapshot.txt"})
+    check("restored workspace has the old file", r.status_code == 200 and r.content == b"snap me", r.text)
+    check("restore refuses a foreign snapshot id",
+          api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": "deadbeef"}).status_code == 404)
+    r = api.get(f"/api/snapshots/{snap_id}/download", headers=AUTH)
+    check("snapshot downloads", r.status_code == 200 and len(r.content) > 0)
+    check("snapshot delete works", api.delete(f"/api/snapshots/{snap_id}", headers=AUTH).status_code == 204)
+    check("snapshot list is empty again",
+          api.get(f"/api/sandboxes/{msid}/snapshots", headers=AUTH).json()["count"] == 0)
+    check("destroy metrics sandbox", api.delete(f"/api/sandboxes/{msid}", headers=AUTH).status_code == 204)
+
+    # 14. tls plumbing -------------------------------------------------------
+    config.TLS_CERT = str(TMP / "tls" / "fullchain.pem")
+    config.TLS_KEY = str(TMP / "tls" / "privkey.pem")
+    r = api.get("/api/tls", headers=AUTH)
+    check("tls state is reported", r.status_code == 200 and "enabled" in r.json(), r.text)
+    r = api.post("/api/tls", headers=AUTH, json={"hosts": ["console.test"]})
+    check("tls generate writes a signed pair", r.status_code == 200, r.text)
+    check("certificate is on disk", os.path.exists(config.TLS_CERT) and os.path.exists(config.TLS_KEY))
+    check("certificate carries the requested SAN",
+          "console.test" in (r.json().get("info") or {}).get("subject", ""), r.text)
+
     client_engine.close()
     print(f"\n{len(PASSED)} checks passed")
 

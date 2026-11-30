@@ -78,7 +78,7 @@ class FakeAPI:
         self._execs: dict[str, dict] = {}
 
     def exec_create(self, container, cmd, stdout=True, stderr=True, tty=False,
-                    user="", workdir=None, **_kwargs) -> dict:
+                    stdin=False, user="", workdir=None, **_kwargs) -> dict:
         exec_id = f"exec-{len(self._execs):04d}"
         self._execs[exec_id] = {
             "container": container,
@@ -103,6 +103,10 @@ class FakeAPI:
     def exec_inspect(self, exec_id) -> dict:
         record = self._execs[exec_id]
         return {"ExitCode": record["exit_code"], "Running": record["exit_code"] is None}
+
+    def exec_resize(self, exec_id, height=24, width=80) -> None:
+        """The fake has no pty; resizing is a no-op, like ttyd without a client."""
+        return None
 
 
 class FakeContainerLogs:
@@ -130,16 +134,54 @@ class FakeContainer:
         (self.dir / "home").mkdir(parents=True)
         self._binds = {}
         for vol_name, bind in (config.get("volumes") or {}).items():
-            self._binds[bind["bind"]] = client._volumes[vol_name].path
+            host = client._volumes[vol_name].path if vol_name in client._volumes else Path(vol_name)
+            self._binds[bind["bind"]] = Path(host)
+        self._entrypoint = config.get("entrypoint")
+        self._exit_code = 0
+        self.logs_text = b""
 
     # -- docker-py surface --------------------------------------------------
 
     def start(self) -> None:
         self.status = "running"
         self.attrs["State"]["Status"] = "running"
+        if self._entrypoint:
+            frames, self._exit_code = self._run_argv(list(self._entrypoint), "root", "/")
+            self.logs_text = b"".join(f[0] + f[1] for f in frames)
+            if self._exit_code != 0:
+                self.status = "exited"
+
+    def wait(self, timeout: int | None = None) -> dict:
+        return {"StatusCode": self._exit_code}
+
+    def logs(self) -> bytes:
+        return self.logs_text
 
     def reload(self) -> None:
         self.attrs["State"]["Status"] = self.status
+
+    def stats(self, stream: bool = False) -> dict:
+        """Deterministic sample: 2 cpus online, 40 % busy, 512 MiB of 2 GiB used."""
+        return {
+            "read": "2026-11-30T00:00:00Z",
+            "cpu_stats": {
+                "cpu_usage": {"total_usage": 400_000_000, "percpu_usage": [1, 2]},
+                "system_cpu_usage": 1_000_000_000,
+                "online_cpus": 2,
+            },
+            "precpu_stats": {
+                "cpu_usage": {"total_usage": 300_000_000, "percpu_usage": [1, 2]},
+                "system_cpu_usage": 900_000_000,
+                "online_cpus": 2,
+            },
+            "memory_stats": {
+                "usage": 768 * 1024 * 1024,
+                "limit": 2 * 1024 * 1024 * 1024,
+                "stats": {"cache": 256 * 1024 * 1024},
+            },
+            "pids_stats": {"current": 7},
+            "networks": {"eth0": {"rx_bytes": 4096, "tx_bytes": 2048}},
+        }
 
     def remove(self, force: bool = False) -> None:
         self._client._drop_container(self.id)
@@ -208,11 +250,26 @@ class FakeContainer:
             limit = float(argv[3])
             argv = argv[4:]
 
+        # In a real container the volumes are mounted at these paths; here we
+        # rewrite them to the fake engine's directories, including inside shell
+        # scripts (`bash -lc 'tar -C /vol ...'`).
+        for root, host in self._binds.items():
+            if root == "/":
+                continue
+            argv = [a.replace(root, str(host)) for a in argv]
+
         argv = [
-            str(self._translate(a)) if a.startswith(("/workspace", "/home/sandbox")) else a
+            str(self._translate(a))
+            if a.startswith("/") and any(
+                a == root or a.startswith(root + "/") for root in self._binds
+            )
+            else a
             for a in argv
         ]
-        cwd = self._translate(workdir) if workdir else self._binds["/workspace"]
+        cwd = self._translate(workdir) if workdir else (
+            self._binds.get("/workspace")
+            or next(iter(self._binds.values()), self.dir)
+        )
         cwd.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
         env.update({k: v for k, v in self._env.items() if k in {"HOME", "USER", "LANG", "TERM"}})

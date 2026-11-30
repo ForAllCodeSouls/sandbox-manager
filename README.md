@@ -218,6 +218,45 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | `SANDBOX_UPDATE_INTERVAL` | `900` | 自动检查间隔（秒），最短 60 |
 | `SANDBOX_MANAGER_IMAGE` | `ghcr.io/forallcodesouls/sandbox-manager:latest` | 拿来做比对的自身镜像引用；留空则从容器 `Config.Image` 读 |
 | `SANDBOX_SELF_CONTAINER` | 空 | 自身容器名/ID；留空用 hostname（compose 下默认就对） |
+| `SANDBOX_TERMINAL_ENABLED` | `true` | 浏览器内 Web 终端（`/ws/term/{id}`，websocket PTY，不用本地 SSH 密钥） |
+| `SANDBOX_SNAPSHOT_DIR` | `/data/snapshots` | 快照归档目录（manager 自己的 `/data` 卷） |
+| `SANDBOX_SNAPSHOT_MAX_BYTES` | `2147483648` | 单个快照上限，超了删档并报错 |
+| `SANDBOX_S3_BUCKET` | 空 | 填了就额外把快照传到 S3；失败只告警，本地副本保留 |
+| `SANDBOX_S3_PREFIX` | `snapshots` | S3 object key 前缀（`<prefix>/<sid>/<file>`） |
+| `SANDBOX_S3_REGION` / `SANDBOX_S3_ENDPOINT` / `SANDBOX_S3_ACCESS_KEY` / `SANDBOX_S3_SECRET_KEY` | 空 | 常规 S3 参数；endpoint 用于 MinIO/R2 这类兼容服务 |
+| `SANDBOX_TLS` | `false` | `true` = uvicorn 自己终结 TLS，`https://<host>:55221`；`:8001` 只做 301 跳转 |
+| `SANDBOX_TLS_CERT` / `SANDBOX_TLS_KEY` | `/data/tls/{fullchain,privkey}.pem` | 证书路径；文件不存在时首启自动生成自签（RSA-2048，10 年） |
+| `SANDBOX_TLS_HOSTS` | 空 | 额外 SAN（逗号分隔）；hostname 与 `127.0.0.1` 自动带上 |
+| `SANDBOX_PLAIN_PORT` | `8001` | HTTP→HTTPS 跳转监听端口 |
+| `SANDBOX_METRICS_ENABLED` | `true` | `GET /metrics`（Prometheus 文本格式，免鉴权，建议防火墙收紧） |
+| `SANDBOX_AUDIT_ENABLED` | `true` | 每个 `/api/*` 调用都落 sqlite 审计（actor / path / status / 耗时，自动裁到 2 万行） |
+| `SANDBOX_TEMPLATES` | 空 | JSON 覆盖模板表，默认 `base` / `python` / `node` |
+
+### 3.1 多 key 与 scope
+
+`SANDBOX_API_KEY` 视作 **bootstrap admin**。其余 key 从控制台「密钥」按钮或 API 签发，库里只存 `sha256` 哈希和展示前缀，明文只在签发那一刻出现一次：
+
+```bash
+curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"label":"ci","scope":"read"}'
+# {"id":"...","key":"sbx_xxxxx","scope":"read",...}
+```
+
+| scope | 能做什么 |
+|---|---|
+| `read` | 列表、看单个、下载文件、看统计/快照/日志 |
+| `write` | 以上 + 建/删沙箱、exec、上传、续期、快照、Web 终端、分享 |
+| `admin` | 以上 + 签发/吊销 key、SSH 私钥、审计、更新、TLS |
+
+`DELETE /api/keys/{id}` 吊销（`env` 这个 id 拒绝吊销，防止把自己锁死）。连续 10 次认证失败来源会被限流 60 秒。
+
+### 3.2 模板镜像
+
+`python` / `node` 模板由 CI 从同一个 `sandbox/Dockerfile` 用 build-arg 构建（`EXTRA_PIP` / `EXTRA_NPM`），预装 numpy/pandas/jupyterlab 或 typescript/pnpm/yarn，建沙箱时 `{"template":"python"}` 即免去每次 `pip install`。想让自建镜像进模板表，用 `SANDBOX_TEMPLATES` 覆盖：
+
+```json
+{"base":"ghcr.io/···/sandbox-runtime:latest","data":"ghcr.io/···/my-data-image:1.0"}
+```
 
 ---
 
@@ -231,6 +270,11 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 - **终端**：Enter 执行、↑↓ 翻历史，stdout/stderr 分色，尾部显示 `exit code · 耗时`
 - **文件**：拖拽多文件上传、按路径下载、一键 `ls -la /workspace`
 - **分享 / 续 1h / 销毁**
+- **Web 终端**：卡片点「Web 终端」直接在浏览器里开 PTY（xterm.js over `/ws/term`），自动适应窗口大小，不用导出 SSH 私钥
+- **监控**：顶栏「监控」每 2 秒刷 `/api/host` + 每个沙箱的 `/api/sandboxes/{id}/stats`，CPU/内存进度条
+- **密钥**：顶栏「密钥」签发/吊销，选 `read` / `write` / `admin`
+- **快照**：卡片「快照」打点、列表、回滚（`confirm` 二次确认）、删除
+- **模板**：新建弹窗里选 `base` / `python` / `node`，直接拿到预装栈的镜像
 
 分享链路：卡片上点「分享」→ 生成 `http://<host>:55221/s/<token>` → 对方打开是同一套界面的**分享模式**，只能执行命令和读写文件，没有新建、没有删除、没有续期、看不到 SSH 私钥。重新生成会让旧链接立即失效，也可以单独撤销。
 
@@ -258,6 +302,19 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | POST | `/api/share/{token}/exec` | 公开：执行命令 |
 | GET/PUT | `/api/share/{token}/files?path=` | 公开：读写文件 |
 | GET | `/healthz` | 免鉴权健康检查 |
+| GET | `/api/templates` | 可用模板 → 镜像 ref |
+| GET | `/api/sandboxes/{id}/stats` | 实时 CPU / 内存（已扣 cache）/ 进程数 / 网络 / 工作区与家目录占用 |
+| GET | `/api/host` | 宿主机总览（核数、内存、`/data` 剩余、各沙箱聚合） |
+| GET/POST | `/api/keys` | 列出 / 签发 key（POST 的明文只返回一次） |
+| DELETE | `/api/keys/{id}` | 吊销 |
+| GET | `/api/audit?limit=100` | 审计尾部（admin） |
+| GET/POST | `/api/sandboxes/{id}/snapshots` | 列快照 / `{"label":"..."}` 打快照（tar.gz 卷归档，可选传 S3） |
+| POST | `/api/sandboxes/{id}/restore` | `{"snapshot_id":...}` 回滚（先停容器、清卷、解包、恢复原运行状态） |
+| GET | `/api/snapshots/{id}/download` | 下载归档 |
+| DELETE | `/api/snapshots/{id}` | 删快照（只删记录与本地文件） |
+| GET/POST | `/api/tls` | 看 TLS 状态 / `{"regenerate":true,"hosts":[...]}` 重签（重启生效） |
+| WS | `/ws/term/{id}?key=...` | 浏览器终端：二进制帧是按键，文本帧 `{"type":"resize","cols":..,"rows":..}` 改窗口 |
+| GET | `/metrics` | Prometheus 指标（`sandbox_manager_requests_total` 等） |
 
 ```bash
 export API=http://127.0.0.1:55221 KEY=<你的 key>
@@ -437,7 +494,9 @@ sandbox-manager/
 │   └── harden-egress.sh         # 宿主机 DOCKER-USER 加固
 ├── tests/
 │   ├── fake_docker.py           # 进程内假 Docker 引擎
-│   └── test_e2e.py              # 49 项端到端断言
+│   └── test_e2e.py              # 130+ 项端到端断言
+├── docker/
+│   └── entrypoint-manager.sh    # manager 启动：可选 TLS 证书自检后起 uvicorn
 └── examples/tools.json          # function calling schema
 ```
 
@@ -450,9 +509,9 @@ pip install -r requirements.txt -r requirements-dev.txt
 make test
 ```
 
-覆盖 **49 项断言**：鉴权、创建时的加固参数（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/退出码/超时、文件上传下载、路径穿越拦截、分享链接的发放/执行/读写/撤销、分享不能删沙箱、续期、列表、删除后容器与两个卷同时消失、TTL 回收、控制台页面可访问。
+覆盖 130+ 项断言：鉴权、scope（read 能读不能删、admin 才能看审计/签 key）、吊销即失效、创建时的加固参数（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/退出码/超时、文件上传下载、路径穿越拦截、分享链接的发放/执行/读写/撤销、分享不能删沙箱、续期、列表、删除后容器与两个卷同时消失、TTL 回收、模板白名单、`/metrics`、`/api/host` 与实时 stats、快照打点→改动→回滚后文件复原、快照下载/删除、自签证书生成并带 SAN、控制台页面可访问。
 
-覆盖不到的：真实隔离强度、`sshd` 在只读 rootfs + 降权 cap 下能否起来、tmpfs 参数内核是否接受——这些必须真机跑 `make smoke`。
+覆盖不到的：真实隔离强度、`sshd` 在只读 rootfs + 降权 cap 下能否起来、tmpfs 参数内核是否接受、xterm 终端在真实浏览器里的手感——这些必须真机跑 `make smoke` 或直接开控制台点。
 
 ---
 

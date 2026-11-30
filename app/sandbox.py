@@ -14,6 +14,7 @@ import asyncio
 import io
 import json
 import logging
+import os
 import posixpath
 import re
 import secrets
@@ -29,7 +30,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 
-from . import config, harden, update
+from . import auth, config, harden, snapshots, terminal, update
 from .models import CreateSandboxRequest, SandboxInfo, SandboxPublic, SshInfo
 from .store import Store
 
@@ -110,6 +111,27 @@ def _find_free_port(ip: str) -> int:
         return int(sock.getsockname()[1])
 
 
+def _cpu_percent(payload: dict) -> float:
+    """Docker reports cumulative cpu time; the delta is what "now" looks like."""
+    try:
+        cpu = payload.get("cpu_stats") or {}
+        pre = payload.get("precpu_stats") or {}
+        total = int(cpu.get("cpu_usage", {}).get("total_usage") or 0)
+        prev = int(pre.get("cpu_usage", {}).get("total_usage") or 0)
+        system = int(cpu.get("system_cpu_usage") or 0)
+        prev_system = int(pre.get("system_cpu_usage") or 0)
+        online = int(cpu.get("online_cpus") or len(
+            (cpu.get("cpu_usage") or {}).get("percpu_usage") or []
+        ) or 1)
+        delta_cpu = total - prev
+        delta_system = system - prev_system
+        if delta_cpu <= 0 or delta_system <= 0:
+            return 0.0
+        return delta_cpu / delta_system * online * 100.0
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
 def _sanitize(value: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_.-]+", "-", value.strip().lower()).strip("-._")
     return cleaned
@@ -153,6 +175,9 @@ class SandboxManager:
         self._reconcile()
         self._sweep_orphan_containers()
         self._sweep_orphan_volumes()
+        # The key registry lives in the same sqlite file; wire it up before any
+        # request can arrive.
+        auth.bind_store(self.store)
         try:
             self._ensure_image()
         except SandboxError as exc:
@@ -219,8 +244,8 @@ class SandboxManager:
             return True
         return last.split(":", 1)[1] == "latest"
 
-    def _ensure_image(self, pull: bool = False) -> None:
-        ref = config.IMAGE
+    def _ensure_image(self, pull: bool = False, ref: Optional[str] = None) -> None:
+        ref = ref or config.IMAGE
         try:
             self.client.images.get(ref)
             present = True
@@ -272,7 +297,8 @@ class SandboxManager:
     # ---------------------------------------------------------------- create
 
     def create(self, req: CreateSandboxRequest) -> tuple[SandboxInfo, Optional[str]]:
-        self._ensure_image(pull=True)
+        template_name, image = self._template(req.template)
+        self._ensure_image(pull=True, ref=image)
 
         if self.store.count() >= config.MAX_TOTAL:
             raise SandboxError(
@@ -356,7 +382,7 @@ class SandboxManager:
         container = None
         try:
             container = self.client.containers.create(
-                image=config.IMAGE,
+                image=image,
                 name=name,
                 labels=labels,
                 environment=env,
@@ -405,6 +431,8 @@ class SandboxManager:
             "cpus": req.cpus,
             "memory": req.memory,
             "pids_limit": req.pids_limit,
+            "image": image,
+            "template": template_name,
         }
         self.store.insert(record)
 
@@ -414,6 +442,21 @@ class SandboxManager:
     def _build_name(self, requested: Optional[str], sid: str) -> str:
         base = _sanitize(requested or "")[:20] or sid[:8]
         return f"{config.NAME_PREFIX}-{base}-{sid[:4]}"
+
+    # ---------------------------------------------------------------- templates
+
+    @staticmethod
+    def templates() -> dict:
+        return {name: dict(value) for name, value in config.TEMPLATES.items()}
+
+    def _template(self, requested: Optional[str]) -> tuple[str, str]:
+        """(template name, image ref). Unknown names are refused, not guessed."""
+        name = (requested or "base").strip()
+        templates = config.TEMPLATES
+        if name not in templates:
+            known = ", ".join(sorted(templates)) or "none configured"
+            raise SandboxError(f"unknown template {name!r}; available: {known}", 400)
+        return name, templates[name]["image"]
 
     def _ensure_shared_network(self) -> str:
         name = config.SHARED_NETWORK
@@ -499,6 +542,8 @@ class SandboxManager:
             requested_by=record.get("requested_by"),
             share_token=record.get("share_token"),
             ssh=ssh,
+            image=record.get("image") or config.IMAGE,
+            template=record.get("template") or "base",
         )
 
     def public_info(self, record: dict) -> SandboxPublic:
@@ -924,6 +969,189 @@ class SandboxManager:
             except Exception:
                 log.exception("update check failed")
             await asyncio.sleep(config.UPDATE_INTERVAL)
+
+    # ---------------------------------------------------------------- stats
+
+    def stats(self, sid: str) -> dict:
+        """CPU / memory / pids / network for one sandbox, plus on-disk usage.
+
+        `container.stats(stream=False)` is a blocking HTTP call that takes about
+        a second (the engine needs two samples for cpu%), so callers run it in a
+        thread. Disk usage comes from `du` inside the container, which is cheap
+        on the two volumes we care about.
+        """
+        record = self._must_get(sid)
+        container = self._container(record)
+        payload: dict = {}
+        try:
+            payload = container.stats(stream=False) or {}
+        except (APIError, DockerException) as exc:
+            raise SandboxError(f"stats unavailable: {scrub(exc)}", 500) from exc
+
+        cpu = _cpu_percent(payload)
+        memory = payload.get("memory_stats") or {}
+        usage = int(memory.get("usage") or 0)
+        limit = int(memory.get("limit") or 0)
+        cache = int((memory.get("stats") or {}).get("cache") or 0)
+        net = payload.get("networks") or {}
+        rx = sum(int(v.get("rx_bytes") or 0) for v in net.values())
+        tx = sum(int(v.get("tx_bytes") or 0) for v in net.values())
+        pids = int((payload.get("pids_stats") or {}).get("current") or 0)
+
+        disk = self._disk_usage(container)
+        return {
+            "id": sid,
+            "cpu_percent": round(cpu, 2),
+            "memory_bytes": max(0, usage - cache),
+            "memory_limit_bytes": limit,
+            "memory_percent": round((usage - cache) / limit * 100, 2) if limit else None,
+            "pids": pids,
+            "net_rx_bytes": rx,
+            "net_tx_bytes": tx,
+            "disk": disk,
+            "cpus_requested": float(record["cpus"]),
+            "memory_requested": record["memory"],
+        }
+
+    def _disk_usage(self, container) -> dict:
+        """`du -sk` on the two volumes; 0 when the command fails."""
+        result = {"workspace_bytes": 0, "home_bytes": 0}
+        try:
+            output = container.exec_run(
+                ["du", "-sk", "/workspace", "/home/sandbox"], user="root"
+            ).output.decode("utf-8", "replace")
+        except (APIError, DockerException):
+            return result
+        for line in output.splitlines():
+            parts = line.split("\t")
+            if len(parts) != 2:
+                continue
+            try:
+                kb = int(parts[0])
+            except ValueError:
+                continue
+            if parts[1].startswith("/workspace"):
+                result["workspace_bytes"] = kb * 1024
+            elif parts[1].startswith("/home"):
+                result["home_bytes"] = kb * 1024
+        return result
+
+    def host_stats(self) -> dict:
+        """What the host looks like from inside the manager: capacity + totals."""
+        info = {}
+        try:
+            info = self.client.info() or {}
+        except DockerException as exc:
+            raise SandboxError(f"docker info failed: {scrub(exc)}", 500) from exc
+        sandboxes = self.store.list()
+        running = 0
+        cpu_total = 0.0
+        mem_used = 0
+        mem_limit = 0
+        for record in sandboxes:
+            try:
+                container = self.client.containers.get(record["container_id"])
+            except (NotFound, DockerException):
+                continue
+            if container.status != "running":
+                continue
+            running += 1
+            try:
+                stats = container.stats(stream=False) or {}
+            except (APIError, DockerException):
+                continue
+            cpu_total += _cpu_percent(stats)
+            memory = stats.get("memory_stats") or {}
+            cache = int((memory.get("stats") or {}).get("cache") or 0)
+            mem_used += max(0, int(memory.get("usage") or 0) - cache)
+            mem_limit += int(memory.get("limit") or 0)
+        disk = {}
+        try:
+            import shutil as _shutil
+
+            usage = _shutil.disk_usage(config.SNAPSHOT_DIR if config.SNAPSHOT_DIR else "/")
+            disk = {"total_bytes": usage.total, "used_bytes": usage.used, "free_bytes": usage.free}
+        except OSError:
+            pass
+        return {
+            "docker_version": info.get("ServerVersion"),
+            "host_cpus": info.get("NCPU"),
+            "host_memory_bytes": info.get("MemTotal"),
+            "containers_total": info.get("Containers"),
+            "images": info.get("Images"),
+            "sandboxes_total": len(sandboxes),
+            "sandboxes_running": running,
+            "sandbox_cpu_percent": round(cpu_total, 2),
+            "sandbox_memory_bytes": mem_used,
+            "sandbox_memory_limit_bytes": mem_limit,
+            "disk": disk,
+        }
+
+    # ---------------------------------------------------------------- snapshots
+
+    def snapshot_create(self, sid: str, label: Optional[str] = None) -> dict:
+        record = self._must_get(sid)
+        self._container(record)  # fail early when the container is gone
+        try:
+            row = snapshots.create(self.client, record, label)
+        except snapshots.SnapshotError as exc:
+            raise SandboxError(str(exc), exc.status_code) from exc
+        self.store.add_snapshot(row)
+        return row
+
+    def snapshots(self, sid: Optional[str] = None) -> list[dict]:
+        if sid:
+            self._must_get(sid)
+        return [
+            {**row, "size_bytes": int(row["size_bytes"])}
+            for row in self.store.snapshots(sid)
+        ]
+
+    def snapshot_restore(self, sid: str, snap_id: str) -> dict:
+        record = self._must_get(sid)
+        snap = self.store.get_snapshot(snap_id)
+        if snap is None:
+            raise SandboxError(f"snapshot {snap_id} not found", 404)
+        if snap["sandbox_id"] != sid:
+            raise SandboxError("snapshot belongs to a different sandbox", 400)
+        try:
+            snapshots.restore(self.client, record, snap)
+        except snapshots.SnapshotError as exc:
+            raise SandboxError(str(exc), exc.status_code) from exc
+        return {"restored": snap_id, "sandbox": sid}
+
+    def snapshot_delete(self, snap_id: str) -> None:
+        snap = self.store.get_snapshot(snap_id)
+        if snap is None:
+            raise SandboxError(f"snapshot {snap_id} not found", 404)
+        snapshots.delete(snap)
+        self.store.drop_snapshot(snap_id)
+
+    def snapshot_path(self, snap_id: str) -> tuple[dict, str]:
+        snap = self.store.get_snapshot(snap_id)
+        if snap is None:
+            raise SandboxError(f"snapshot {snap_id} not found", 404)
+        path = snap["path"]
+        if not path or not os.path.exists(path):
+            raise SandboxError("snapshot archive is gone (local copy deleted?)", 404)
+        return snap, path
+
+    # ---------------------------------------------------------------- terminal
+
+    def open_terminal(self, sid: str, cols: int = 100, rows: int = 30) -> terminal.PtySession:
+        record = self._must_get(sid)
+        self._container(record)
+        session = terminal.PtySession(
+            self.client.api,
+            record["container_id"],
+            shell=config.TERMINAL_SHELL,
+            user="sandbox",
+            workdir=self._cwd_for(sid),
+            cols=cols,
+            rows=rows,
+        )
+        session.open()
+        return session
 
     # ---------------------------------------------------------------- helpers
 

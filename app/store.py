@@ -28,6 +28,41 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     pids_limit      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_expires ON sandboxes(expires_at);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+    id           TEXT PRIMARY KEY,
+    label        TEXT NOT NULL,
+    hash         TEXT NOT NULL UNIQUE,
+    prefix       TEXT NOT NULL,
+    scope        TEXT NOT NULL,            -- read | write | admin
+    created_at   INTEGER NOT NULL,
+    last_used_at INTEGER,
+    revoked_at   INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS audit (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts      INTEGER NOT NULL,
+    actor   TEXT,
+    scope   TEXT,
+    ip      TEXT,
+    method  TEXT,
+    path    TEXT,
+    status  INTEGER,
+    ms      INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    id         TEXT PRIMARY KEY,
+    sandbox_id TEXT NOT NULL,
+    label      TEXT,
+    created_at INTEGER NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    path       TEXT NOT NULL,              -- local archive under the data dir
+    remote     TEXT                        -- s3://bucket/key when uploaded
+);
+CREATE INDEX IF NOT EXISTS idx_snap_sandbox ON snapshots(sandbox_id);
 """
 
 
@@ -52,6 +87,10 @@ class Store:
             self._conn.execute("ALTER TABLE sandboxes ADD COLUMN share_token TEXT")
         if "ssh_private_key" not in columns:
             self._conn.execute("ALTER TABLE sandboxes ADD COLUMN ssh_private_key TEXT")
+        if "image" not in columns:
+            self._conn.execute("ALTER TABLE sandboxes ADD COLUMN image TEXT")
+        if "template" not in columns:
+            self._conn.execute("ALTER TABLE sandboxes ADD COLUMN template TEXT")
         self._conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_share_token ON sandboxes(share_token)"
         )
@@ -65,8 +104,9 @@ class Store:
                 INSERT INTO sandboxes (
                     id, name, container_id, home_volume, work_volume, network_name,
                     created_at, expires_at, ssh_port, ssh_public_key, ssh_private_key,
-                    share_token, requested_by, labels_json, cpus, memory, pids_limit
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    share_token, requested_by, labels_json, cpus, memory, pids_limit,
+                    image, template
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["id"],
@@ -86,6 +126,8 @@ class Store:
                     float(record["cpus"]),
                     record["memory"],
                     int(record["pids_limit"]),
+                    record.get("image"),
+                    record.get("template"),
                 ),
             )
             self._conn.commit()
@@ -149,6 +191,132 @@ class Store:
         with self._lock:
             row = self._conn.execute("SELECT COUNT(*) AS n FROM sandboxes").fetchone()
         return int(row["n"])
+
+    # -- api keys -----------------------------------------------------------
+
+    def insert_key(self, record: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO api_keys (id, label, hash, prefix, scope, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    record["id"],
+                    record["label"],
+                    record["hash"],
+                    record["prefix"],
+                    record["scope"],
+                    int(record["created_at"]),
+                ),
+            )
+            self._conn.commit()
+
+    def keys(self, include_revoked: bool = False) -> list[dict]:
+        query = "SELECT * FROM api_keys"
+        if not include_revoked:
+            query += " WHERE revoked_at IS NULL"
+        query += " ORDER BY created_at"
+        with self._lock:
+            rows = self._conn.execute(query).fetchall()
+        return [dict(r) for r in rows]
+
+    def key_by_hash(self, key_hash: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM api_keys WHERE hash = ? AND revoked_at IS NULL", (key_hash,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def touch_key(self, key_id: str, when: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE api_keys SET last_used_at = ? WHERE id = ?", (int(when), key_id)
+            )
+            self._conn.commit()
+
+    def revoke_key(self, key_id: str, when: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (int(when), key_id),
+            )
+            self._conn.commit()
+        return cur.rowcount > 0
+
+    # -- audit --------------------------------------------------------------
+
+    def audit(self, row: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO audit (ts, actor, scope, ip, method, path, status, ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    int(row["ts"]),
+                    row.get("actor"),
+                    row.get("scope"),
+                    row.get("ip"),
+                    row.get("method"),
+                    row.get("path"),
+                    int(row.get("status") or 0),
+                    int(row.get("ms") or 0),
+                ),
+            )
+            # Keep the table bounded; it is an operations log, not a warehouse.
+            self._conn.execute(
+                "DELETE FROM audit WHERE id <= (SELECT MAX(id) - 20000 FROM audit)"
+            )
+            self._conn.commit()
+
+    def audit_tail(self, limit: int = 200, actor: Optional[str] = None) -> list[dict]:
+        query = "SELECT * FROM audit"
+        args: tuple = ()
+        if actor:
+            query += " WHERE actor = ?"
+            args = (actor,)
+        query += " ORDER BY id DESC LIMIT ?"
+        args = args + (int(limit),)
+        with self._lock:
+            rows = self._conn.execute(query, args).fetchall()
+        return [dict(r) for r in rows]
+
+    # -- snapshots ----------------------------------------------------------
+
+    def add_snapshot(self, row: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO snapshots (id, sandbox_id, label, created_at, size_bytes, path, remote) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    row["id"],
+                    row["sandbox_id"],
+                    row.get("label"),
+                    int(row["created_at"]),
+                    int(row["size_bytes"]),
+                    row["path"],
+                    row.get("remote"),
+                ),
+            )
+            self._conn.commit()
+
+    def snapshots(self, sandbox_id: Optional[str] = None) -> list[dict]:
+        query = "SELECT * FROM snapshots"
+        args: tuple = ()
+        if sandbox_id:
+            query += " WHERE sandbox_id = ?"
+            args = (sandbox_id,)
+        query += " ORDER BY created_at"
+        with self._lock:
+            rows = self._conn.execute(query, args).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_snapshot(self, snap_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM snapshots WHERE id = ?", (snap_id,)).fetchone()
+        return dict(row) if row else None
+
+    def drop_snapshot(self, snap_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM snapshots WHERE id = ?", (snap_id,))
+            self._conn.commit()
 
     def __iter__(self) -> Iterator[dict]:
         return iter(self.list())

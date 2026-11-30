@@ -83,3 +83,78 @@ MAX_OUTPUT_BYTES = _int("SANDBOX_MAX_OUTPUT_BYTES", 400_000)
 MAX_TRANSFER_BYTES = _int("SANDBOX_MAX_TRANSFER_BYTES", 32 * 1024 * 1024)
 EXEC_DEFAULT_TIMEOUT = _int("SANDBOX_EXEC_DEFAULT_TIMEOUT", 120)
 EXEC_MAX_TIMEOUT = _int("SANDBOX_EXEC_MAX_TIMEOUT", 1800)
+
+# --- templates -------------------------------------------------------------
+# `template` in POST /api/sandboxes picks an image. The defaults map to the
+# images CI publishes next to the plain runtime one; override the whole map with
+# SANDBOX_TEMPLATES='{"go": {"image": "golang:1.23", "description": "..."}}'.
+BASE_REPO = IMAGE.rsplit(":", 1)[0] if IMAGE.rsplit("/", 1)[-1].count(":") else IMAGE
+
+
+def _default_templates() -> dict:
+    return {
+        "base": {"image": IMAGE, "description": "debian + python3 + node + git, the plain image"},
+        "python": {
+            "image": f"{BASE_REPO}-python:latest" if BASE_REPO != IMAGE else IMAGE,
+            "description": "base + pip, venv, numpy/pandas/requests preinstalled",
+        },
+        "node": {
+            "image": f"{BASE_REPO}-node:latest" if BASE_REPO != IMAGE else IMAGE,
+            "description": "base + node/npm, TypeScript, pnpm, yarn preinstalled",
+        },
+    }
+
+
+def _load_templates() -> dict:
+    raw = _str("SANDBOX_TEMPLATES")
+    if not raw:
+        return _default_templates()
+    import json
+
+    try:
+        data = json.loads(raw)
+        cleaned = {}
+        for name, value in data.items():
+            if isinstance(value, str):
+                cleaned[str(name)] = {"image": value, "description": ""}
+            elif isinstance(value, dict) and value.get("image"):
+                cleaned[str(name)] = {
+                    "image": str(value["image"]),
+                    "description": str(value.get("description", "")),
+                }
+        return cleaned or _default_templates()
+    except (ValueError, TypeError):
+        return _default_templates()
+
+
+TEMPLATES = _load_templates()
+
+# --- web terminal ------------------------------------------------------------
+TERMINAL_ENABLED = _bool("SANDBOX_TERMINAL_ENABLED", True)
+TERMINAL_SHELL = _str("SANDBOX_TERMINAL_SHELL", "/bin/bash")
+
+# --- snapshots ---------------------------------------------------------------
+SNAPSHOT_DIR = _str("SANDBOX_SNAPSHOT_DIR", "/data/snapshots")
+SNAPSHOT_TTL = _int("SANDBOX_SNAPSHOT_TTL", 0)  # 0 = keep until deleted by hand
+SNAPSHOT_MAX_BYTES = _int("SANDBOX_SNAPSHOT_MAX_BYTES", 2 * 1024 * 1024 * 1024)
+# Optional object storage. Without these the archives stay on the data volume.
+S3_BUCKET = _str("SANDBOX_S3_BUCKET")
+S3_PREFIX = _str("SANDBOX_S3_PREFIX", "snapshots")
+S3_REGION = _str("SANDBOX_S3_REGION", "us-east-1")
+S3_ENDPOINT = _str("SANDBOX_S3_ENDPOINT")
+S3_ACCESS_KEY = _str("SANDBOX_S3_ACCESS_KEY")
+S3_SECRET_KEY = _str("SANDBOX_S3_SECRET_KEY")
+
+# --- built-in TLS ------------------------------------------------------------
+# With a certificate present the manager serves https directly (no reverse
+# proxy needed) and answers plain http with a redirect.
+TLS_ENABLED = _bool("SANDBOX_TLS", False)
+TLS_CERT = _str("SANDBOX_TLS_CERT", "/data/tls/fullchain.pem")
+TLS_KEY = _str("SANDBOX_TLS_KEY", "/data/tls/privkey.pem")
+TLS_SELF_SIGNED = _bool("SANDBOX_TLS_SELF_SIGNED", True)  # generate when missing
+TLS_HOSTS = _str("SANDBOX_TLS_HOSTS", "")  # extra SANs, comma separated
+PLAIN_PORT = _int("SANDBOX_PLAIN_PORT", 8001)  # http -> https redirect listener
+
+# --- observability -----------------------------------------------------------
+METRICS_ENABLED = _bool("SANDBOX_METRICS_ENABLED", True)
+AUDIT_ENABLED = _bool("SANDBOX_AUDIT_ENABLED", True)

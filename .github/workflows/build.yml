@@ -52,6 +52,18 @@ jobs:
             image: sandbox-runtime
             context: ./sandbox
             file: ./sandbox/Dockerfile
+          - name: runtime-python
+            image: sandbox-runtime-python
+            context: ./sandbox
+            file: ./sandbox/Dockerfile
+            buildargs: |
+              EXTRA_PIP=numpy pandas requests jupyterlab
+          - name: runtime-node
+            image: sandbox-runtime-node
+            context: ./sandbox
+            file: ./sandbox/Dockerfile
+            buildargs: |
+              EXTRA_NPM=typescript pnpm yarn
     steps:
       - uses: actions/checkout@v4
 
@@ -91,5 +103,6 @@ jobs:
           build-args: |
             BUILD_VERSION=${{ github.ref_name }}-${{ github.sha }}
             GITHUB_REPOSITORY=${{ github.repository }}
+            ${{ matrix.buildargs }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}

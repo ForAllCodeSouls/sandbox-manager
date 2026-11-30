@@ -7,6 +7,9 @@
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
 <link rel="alternate icon" href="/static/favicon.svg" />
 <link rel="mask-icon" href="/static/favicon.svg" color="#22d3ee" />
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css" />
+<script defer src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
 <meta name="theme-color" content="#080b10" />
 <style>
   :root {
@@ -294,6 +297,13 @@
   .copyline { display: flex; gap: 8px; }
   .copyline input { font-family: var(--mono); font-size: 12px; }
 
+  .stat-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  .stat-table td { padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  .stat-table td.name { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .stat-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .stat-table .bar-mini { height: 6px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; min-width: 90px; }
+  .stat-table .bar-mini i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--violet)); }
+
   .toast-wrap { position: fixed; left: 50%; transform: translateX(-50%); bottom: 26px; z-index: 200; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
   .toast {
     background: rgba(17,23,31,0.96); border: 1px solid var(--line-strong); color: var(--text);
@@ -327,6 +337,8 @@
       </div>
     </div>
     <span id="connState" class="pill"><i class="dot"></i><span>未连接</span></span>
+    <button id="btnStats" class="ghost" title="实时资源占用">监控</button>
+    <button id="btnKeys" class="ghost" title="签发 / 吊销 API Key">密钥</button>
     <button id="btnUpdate" class="ghost" title="检查并拉取新版本镜像">更新</button>
     <button id="btnLogs" class="ghost">日志</button>
     <button id="btnKey" class="ghost">API Key</button>
@@ -412,6 +424,11 @@
           <input id="fPids" type="number" min="64" max="4096" step="64" value="256" />
         </div>
       </div>
+      <div class="field">
+        <label>镜像模板</label>
+        <select id="fTemplate"><option value="base">base（默认）</option></select>
+        <div class="hint" id="fTemplateHint">base 镜像自带 python3 + node + git；选 python/node 则额外预装对应工具链。</div>
+      </div>
       <div class="switch"><span>SSH 入口<small>返回私钥，可 scp/sftp</small></span><div class="toggle on" id="fSsh" data-toggle></div></div>
       <div class="switch"><span>允许外网<small>关掉后无法 pip/npm 装包</small></span><div class="toggle on" id="fNet" data-toggle></div></div>
     </div>
@@ -445,6 +462,68 @@
       <div class="hint" style="margin-top:10px;color:var(--dim);font-size:11.5px">
         快捷键 Enter 执行 / ↑↓ 翻历史；长跑服务请用 <code style="font-family:var(--mono)">nohup ./srv &gt; /tmp/srv.log 2&gt;&amp;1 &amp;</code>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= web tty modal ================= -->
+<div class="overlay" id="ovTty">
+  <div class="modal wide" style="width:min(1000px,96vw)">
+    <div class="modal-head">
+      <h2>Web 终端</h2><span class="sub" id="ttySub"></span>
+      <button class="close" data-close>×</button>
+    </div>
+    <div class="modal-body" style="padding:0">
+      <div id="ttyHost" style="height:min(64vh,560px);background:#05080c;padding:8px 6px"></div>
+      <div class="hint" style="padding:8px 14px 12px;color:var(--dim);font-size:11.5px">
+        真实 PTY，以 sandbox 用户身份运行 · 支持 vim / top / tmux · 关闭窗口即断开
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= stats modal ================= -->
+<div class="overlay" id="ovStats">
+  <div class="modal wide" style="width:min(860px,96vw)">
+    <div class="modal-head"><h2>资源监控</h2><span class="sub" id="statsSub"></span><button class="close" data-close>×</button></div>
+    <div class="modal-body">
+      <div id="hostLine" class="hint"></div>
+      <div class="stat-table" id="statTable"></div>
+      <div class="hint" style="margin-top:10px">每 2 秒刷新一次；CPU 为容器相对宿主核数的百分比。</div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= keys modal ================= -->
+<div class="overlay" id="ovKeys">
+  <div class="modal wide" style="width:min(760px,96vw)">
+    <div class="modal-head"><h2>API Key 管理</h2><span class="sub">多把并存 · 轮换不断线</span><button class="close" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="stat-table" id="keyTable"></div>
+      <div class="row" style="margin-top:12px">
+        <div class="field"><label>备注</label><input id="keyLabel" placeholder="例如 ci-runner、笔记本" maxlength="48" /></div>
+        <div class="field"><label>权限</label>
+          <select id="keyScope">
+            <option value="write" selected>write（建沙箱 / 执行 / 传文件）</option>
+            <option value="read">read（只读查看）</option>
+            <option value="admin">admin（全部，含删除与更新）</option>
+          </select>
+        </div>
+      </div>
+      <button id="btnMintKey" class="primary" style="margin-top:10px">签发新 Key</button>
+      <div id="newKeyBox" class="hint" style="margin-top:10px"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= snapshots modal ================= -->
+<div class="overlay" id="ovSnaps">
+  <div class="modal wide" style="width:min(720px,96vw)">
+    <div class="modal-head"><h2>快照</h2><span class="sub" id="snapSub"></span><button class="close" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="hint">把 /workspace 和 /home/sandbox 打包；恢复会先停容器、铺回卷、再启动。</div>
+      <button id="btnSnapNow" class="primary" style="margin-top:10px">立即创建快照</button>
+      <div class="stat-table" id="snapTable" style="margin-top:12px"></div>
     </div>
   </div>
 </div>
@@ -645,9 +724,19 @@
   function close(id) { $(id).classList.remove("open"); }
 
   document.querySelectorAll("[data-close]").forEach((b) =>
-    b.addEventListener("click", () => b.closest(".overlay").classList.remove("open")));
+    b.addEventListener("click", () => {
+      const ov = b.closest(".overlay");
+      if (ov.id === "ovTty") closeTty();
+      if (ov.id === "ovStats" && statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+      ov.classList.remove("open");
+    }));
   document.querySelectorAll(".overlay").forEach((ov) =>
-    ov.addEventListener("click", (e) => { if (e.target === ov) ov.classList.remove("open"); }));
+    ov.addEventListener("click", (e) => {
+      if (e.target !== ov) return;
+      if (ov.id === "ovTty") closeTty();
+      if (ov.id === "ovStats" && statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+      ov.classList.remove("open");
+    }));
   document.querySelectorAll("[data-toggle]").forEach((t) =>
     t.addEventListener("click", () => t.classList.toggle("on")));
 
@@ -699,10 +788,13 @@
     card.appendChild(bar);
 
     const actions = el("div", "actions");
-    const term = el("button", "", "终端");
+    const tty = el("button", "primary", "Web 终端");
+    tty.onclick = () => openTty(item);
+    const term = el("button", "", "命令");
     term.onclick = () => openTerminal(item);
     const files = el("button", "", "文件");
     files.onclick = () => openFiles(item);
+    actions.appendChild(tty);
     actions.appendChild(term);
     actions.appendChild(files);
 
@@ -710,6 +802,9 @@
       const key = el("button", "", "密钥");
       key.onclick = () => openSshKey(item);
       actions.appendChild(key);
+      const snap = el("button", "", "快照");
+      snap.onclick = () => openSnaps(item);
+      actions.appendChild(snap);
       const share = el("button", "", "分享");
       share.onclick = () => openShare(item);
       actions.appendChild(share);
@@ -807,6 +902,7 @@
       pids_limit: parseInt($("fPids").value, 10),
       ssh: $("fSsh").classList.contains("on"),
       network: $("fNet").classList.contains("on") ? "default" : "none",
+      template: $("fTemplate").value,
       requested_by: "web-console"
     };
     btn.disabled = true;
@@ -828,6 +924,264 @@
       btn.disabled = false;
       btn.textContent = "创建";
     }
+  }
+
+  /* ------------------------------------------------------------ web tty */
+  const tty = { term: null, fit: null, ws: null, item: null, observer: null };
+
+  function ttySocketUrl(item) {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    return proto + "//" + location.host + "/ws/term/" + item.id +
+      "?key=" + encodeURIComponent(state.apiKey || "") + "&cols=100&rows=30";
+  }
+
+  function closeTty() {
+    if (tty.ws) { try { tty.ws.close(); } catch (e) {} tty.ws = null; }
+    if (tty.observer) { tty.observer.disconnect(); tty.observer = null; }
+    if (tty.term) { tty.term.dispose(); tty.term = null; tty.fit = null; }
+    $("ttyHost").innerHTML = "";
+  }
+
+  function openTty(item) {
+    if (SHARE_MODE) { toast("分享链接不支持 Web 终端", "err"); return; }
+    if (!window.Terminal) { toast("xterm 没能从 CDN 加载，检查网络", "err"); return; }
+    closeTty();
+    tty.item = item;
+    $("ttySub").textContent = item.name + " · " + item.id;
+    open("ovTty");
+    const term = new window.Terminal({
+      cursorBlink: true,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      fontSize: 13,
+      theme: { background: "#05080c", foreground: "#dbe6f2", cursor: "#22d3ee", selectionBackground: "#22d3ee33" },
+      scrollback: 4000,
+    });
+    const fit = new window.FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open($("ttyHost"));
+    try { fit.fit(); } catch (e) {}
+    tty.term = term; tty.fit = fit;
+
+    const ws = new WebSocket(ttySocketUrl(item));
+    ws.binaryType = "arraybuffer";
+    tty.ws = ws;
+    let ready = false;
+
+    ws.onopen = () => {
+      ready = true;
+      term.focus();
+      term.write("\r\n\x1b[36m连接中…\x1b[0m\r\n");
+    };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === "string") {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "error") { term.write("\r\n\x1b[31m" + msg.message + "\x1b[0m\r\n"); toast(msg.message, "err"); }
+          return;
+        } catch (e) { term.write(ev.data); return; }
+      }
+      const bytes = new Uint8Array(ev.data);
+      term.write(window.TextDecoder ? new TextDecoder().decode(bytes) : ev.data);
+    };
+    ws.onclose = () => { ready = false; term.write("\r\n\x1b[90m[连接已关闭]\x1b[0m\r\n"); };
+    ws.onerror = () => { term.write("\r\n\x1b[31m[websocket 出错]\x1b[0m\r\n"); };
+
+    term.onData((data) => { if (ready) ws.send(data); });
+
+    const sendSize = () => {
+      if (!ready || !tty.fit) return;
+      try { fit.fit(); } catch (e) {}
+      ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+    };
+    tty.observer = new ResizeObserver(sendSize);
+    tty.observer.observe($("ttyHost"));
+    setTimeout(sendSize, 120);
+  }
+
+  /* ------------------------------------------------------------ snapshots */
+  const snaps = { item: null };
+
+  async function openSnaps(item) {
+    snaps.item = item;
+    $("snapSub").textContent = item.name + " · " + item.id;
+    open("ovSnaps");
+    await loadSnaps();
+  }
+
+  function fmtBytes(n) {
+    if (!n) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let i = 0; let v = n;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return v.toFixed(v >= 10 || i === 0 ? 0 : 1) + " " + units[i];
+  }
+
+  async function loadSnaps() {
+    const table = $("snapTable");
+    table.innerHTML = "";
+    try {
+      const res = await api("/api/sandboxes/" + snaps.item.id + "/snapshots");
+      const rows = res.items || [];
+      if (!rows.length) { table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有快照。</div>'; return; }
+      rows.slice().reverse().forEach((row) => {
+        const tr = el("tr");
+        tr.appendChild(el("td", "name", new Date(row.created_at * 1000).toLocaleString()));
+        tr.appendChild(el("td", "", (row.label || "—") + (row.remote ? " · S3" : "")));
+        tr.appendChild(el("td", "num", fmtBytes(row.size_bytes)));
+        const ops = el("td", "num");
+        const restore = el("button", "tiny", "恢复");
+        restore.onclick = async () => {
+          if (!confirm("恢复会用该快照覆盖当前 /workspace 和 /home/sandbox，容器会被重启。继续？")) return;
+          restore.disabled = true;
+          try {
+            await api("/api/sandboxes/" + snaps.item.id + "/restore", { method: "POST", json: { snapshot_id: row.id } });
+            toast("已恢复到该快照", "ok");
+            await loadList(true);
+          } catch (err) { toast(err.message, "err"); }
+          finally { restore.disabled = false; }
+        };
+        const del = el("button", "tiny danger", "删除");
+        del.onclick = async () => {
+          if (!confirm("删除这个快照文件？")) return;
+          try { await api("/api/snapshots/" + row.id, { method: "DELETE" }); toast("已删除", "ok"); await loadSnaps(); }
+          catch (err) { toast(err.message, "err"); }
+        };
+        ops.appendChild(restore); ops.appendChild(del);
+        tr.appendChild(ops);
+        table.appendChild(tr);
+      });
+    } catch (err) { table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>"; }
+  }
+
+  $("btnSnapNow").onclick = async () => {
+    if (!snaps.item) return;
+    const btn = $("btnSnapNow");
+    btn.disabled = true;
+    btn.textContent = "打包中…";
+    try {
+      const row = await api("/api/sandboxes/" + snaps.item.id + "/snapshots", { method: "POST", json: {} });
+      toast("快照 " + row.id + " 已完成（" + fmtBytes(row.size_bytes) + "）", "ok");
+      await loadSnaps();
+    } catch (err) { toast(err.message, "err"); }
+    finally { btn.disabled = false; btn.textContent = "立即创建快照"; }
+  };
+
+  /* ------------------------------------------------------------ stats */
+  let statsTimer = null;
+
+  async function refreshStats() {
+    try {
+      const [host, list] = await Promise.all([api("/api/host"), api("/api/sandboxes")]);
+      $("hostLine").textContent =
+        "宿主 " + (host.host_cpus || "?") + " 核 · " +
+        fmtBytes(host.host_memory_bytes) + " 内存 · " +
+        (host.sandboxes_running || 0) + "/" + (host.sandboxes_total || 0) + " 运行中 · " +
+        (host.disk && host.disk.free_bytes ? "磁盘余 " + fmtBytes(host.disk.free_bytes) : "");
+      const rows = [];
+      for (const item of list) {
+        if (item.status !== "running") continue;
+        try { const s = await api("/api/sandboxes/" + item.id + "/stats"); rows.push([item, s]); }
+        catch (e) { /* container raced us; skip */ }
+      }
+      const table = $("statTable");
+      table.innerHTML = "";
+      if (!rows.length) { table.innerHTML = '<div class="hint" style="padding:10px 6px">没有运行中的沙箱。</div>'; return; }
+      rows.forEach(([item, s]) => {
+        const tr = el("tr");
+        tr.appendChild(el("td", "name", item.name));
+        const cpu = el("td", "num");
+        const bar = el("div", "bar-mini");
+        const fill = el("i");
+        fill.style.width = Math.min(100, (s.cpu_percent / (s.cpus_requested * 100 || 100)) * 100) + "%";
+        bar.appendChild(fill); cpu.appendChild(bar);
+        cpu.appendChild(document.createTextNode(" " + s.cpu_percent.toFixed(1) + "%"));
+        tr.appendChild(cpu);
+        const mem = el("td", "num");
+        const mbar = el("div", "bar-mini");
+        const mfill = el("i");
+        mfill.style.width = Math.min(100, s.memory_percent || 0) + "%";
+        mbar.appendChild(mfill); mem.appendChild(mbar);
+        mem.appendChild(document.createTextNode(" " + fmtBytes(s.memory_bytes) + " / " + fmtBytes(s.memory_limit_bytes)));
+        tr.appendChild(mem);
+        tr.appendChild(el("td", "num", fmtBytes((s.disk.workspace_bytes || 0) + (s.disk.home_bytes || 0))));
+        tr.appendChild(el("td", "num", String(s.pids)));
+        table.appendChild(tr);
+      });
+      $("statsSub").textContent = "已更新 " + new Date().toLocaleTimeString();
+    } catch (err) {
+      $("hostLine").textContent = "读取失败：" + err.message;
+    }
+  }
+
+  $("btnStats").onclick = () => {
+    open("ovStats");
+    refreshStats();
+    if (statsTimer) clearInterval(statsTimer);
+    statsTimer = setInterval(refreshStats, 2000);
+  };
+
+  /* ------------------------------------------------------------ keys */
+  async function loadKeys() {
+    const table = $("keyTable");
+    try {
+      const res = await api("/api/keys");
+      table.innerHTML = "";
+      (res.items || []).forEach((row) => {
+        const tr = el("tr");
+        tr.appendChild(el("td", "name", row.label + (row.bootstrap ? " ★" : "")));
+        tr.appendChild(el("td", "", row.prefix));
+        tr.appendChild(el("td", "", row.scope));
+        tr.appendChild(el("td", "num", row.last_used_at ? new Date(row.last_used_at * 1000).toLocaleString() : "—"));
+        const ops = el("td", "num");
+        if (!row.bootstrap) {
+          const del = el("button", "tiny danger", "吊销");
+          del.onclick = async () => {
+            if (!confirm("吊销 " + row.label + "？使用它的调用会立刻 401。")) return;
+            try { await api("/api/keys/" + row.id, { method: "DELETE" }); toast("已吊销", "ok"); await loadKeys(); }
+            catch (err) { toast(err.message, "err"); }
+          };
+          ops.appendChild(del);
+        }
+        tr.appendChild(ops);
+        table.appendChild(tr);
+      });
+    } catch (err) {
+      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+    }
+  }
+
+  $("btnKeys").onclick = () => { open("ovKeys"); loadKeys(); };
+
+  $("btnMintKey").onclick = async () => {
+    const label = $("keyLabel").value.trim();
+    if (!label) { toast("先写个备注", "err"); return; }
+    try {
+      const res = await api("/api/keys", { method: "POST", json: { label: label, scope: $("keyScope").value } });
+      $("keyLabel").value = "";
+      $("newKeyBox").innerHTML = "";
+      const code = el("code", "", res.key);
+      code.style.cssText = "display:block;padding:10px;border:1px solid var(--line-strong);border-radius:10px;word-break:break-all;background:rgba(255,255,255,0.04)";
+      $("newKeyBox").appendChild(el("div", "", "只显示这一次，复制保存好："));
+      $("newKeyBox").appendChild(code);
+      await loadKeys();
+    } catch (err) { toast(err.message, "err"); }
+  };
+
+  /* ------------------------------------------------------------ templates */
+  async function loadTemplates() {
+    try {
+      const res = await api("/api/templates");
+      const sel = $("fTemplate");
+      const current = sel.value;
+      sel.innerHTML = "";
+      Object.entries(res.items || {}).forEach(([name, info]) => {
+        const opt = el("option", "", name);
+        opt.value = name;
+        if (info.description) opt.textContent = name + " — " + info.description;
+        sel.appendChild(opt);
+      });
+      if (current && Array.from(sel.options).some((o) => o.value === current)) sel.value = current;
+    } catch (err) { /* templates are optional sugar; ignore */ }
   }
 
   /* ------------------------------------------------------------ actions */
@@ -1161,6 +1515,7 @@
     localStorage.setItem("sbx_key", state.apiKey);
     close("ovKey");
     await loadList();
+    await loadTemplates();
     if (state.apiKey) toast("已保存 API Key", "ok");
   };
   $("btnNew").onclick = () => open("ovNew");
@@ -1260,6 +1615,9 @@
     $("btnNew").hidden = true;
     $("btnKey").hidden = true;
     $("btnLogs").hidden = true;
+    $("btnStats").hidden = true;
+    $("btnKeys").hidden = true;
+    $("btnUpdate").hidden = true;
     document.title = "Sandbox · 分享";
     loadList();
     state.timer = setInterval(tick, 1000);
@@ -1270,6 +1628,7 @@
       setConn(false, "需要 API Key");
     } else {
       loadList();
+      loadTemplates();
     }
     state.timer = setInterval(tick, 1000);
     state.refresh = setInterval(() => loadList(true), 15000);
