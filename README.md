@@ -202,7 +202,7 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | `SANDBOX_DEFAULT_MEMORY` | `1g` | 默认内存上限（含 swap 上限） |
 | `SANDBOX_DEFAULT_PIDS` | `256` | 默认进程数上限 |
 | `SANDBOX_READ_ONLY` | `true` | 只读 rootfs（`/tmp` `/run` `/var/log` 用 tmpfs） |
-| `SANDBOX_HARDEN_EGRESS` | `false`（compose 里给的是 `true`） | 建沙箱前用一次性特权 helper 往 `DOCKER-USER` 插 DROP 规则，挡住「沙箱 → 宿主 / 内网 / 云元数据」 |
+| `SANDBOX_HARDEN_EGRESS` | `false`（compose 里给的是 `true`） | 建沙箱前用一次性特权 helper 往宿主的 `INPUT` / `DOCKER-USER` / `raw.`+`mangle.PREROUTING` 插 DROP 规则，挡住「沙箱 → 宿主 / 内网 / 云元数据」 |
 | `SANDBOX_NETWORK_EXTERNAL` | `true` | `false` = 断外网（装不了包） |
 | `SANDBOX_ISOLATED_NETWORK` | `false` | `true` = 每个沙箱独立 network |
 | `SANDBOX_SSH_ENABLED` | `true` | 是否给 SSH 入口 |
@@ -334,17 +334,18 @@ scp -i ~/.ssh/sandbox-<id> -P <port> ./app.py sandbox@<host>:/workspace/
 ### 需要你决定
 
 1. **控制台暴露面**：默认 `0.0.0.0:55221`，方便局域网访问；只想本机用改 `SANDBOX_MANAGER_BIND=127.0.0.1` 走 SSH 隧道。**不要直接裸奔公网**——拿到 API Key 等于拿到宿主 root，因为 manager 握着 docker.sock。要公网用就套一层 TLS 反代（Nginx / Caddy）并加 IP 白名单。
-2. **禁止沙箱摸宿主内网 / 云元数据**：默认已自动做掉。`SANDBOX_HARDEN_EGRESS=true`（compose 里就是这个值）时，manager 会在建沙箱前起一个几秒钟的特权 helper 容器（`--network host --privileged`），往宿主的 netfilter 表插带 `sandbox-egress` 注释的 DROP 规则，插完即删，两条链分工不同：
+2. **禁止沙箱摸宿主内网 / 云元数据**：默认已自动做掉。`SANDBOX_HARDEN_EGRESS=true`（compose 里就是这个值）时，manager 会在建沙箱前起一个几秒钟的特权 helper 容器（`--network host --privileged`），往宿主的 netfilter 表插带 `sandbox-egress` 注释的 DROP 规则，插完即删。三处落点，缺一不可：
 
-   - `INPUT`：沙箱发往**宿主自己地址**的流量（公网 IP、docker 网关 IP 上的 `55221` 控制台、宿主 sshd、docker-proxy 端口）。这类包是本机投递，不经过 `DOCKER-USER`，所以按源网段整体 DROP。
-   - `DOCKER-USER`：**转发**流量（发布端口的 DNAT 结果、沙箱互访、内网）。按目的地址 DROP `10/8`、`172.16/12`、`192.168/16`、`169.254/16`、`100.100.100.200`，以及宿主公网 IP。
+   - `filter INPUT`：沙箱发往**宿主自己地址**的流量（公网 IP、docker 网关 IP 上的 `55221` 控制台、宿主 sshd、docker-proxy 端口）是本机投递，只经过 `INPUT`，所以按源网段整体 DROP 一条就够。
+   - `filter DOCKER-USER`：**转发**流量（容器互访、内网、局域网、VPN）。按目的地址 DROP `10/8`、`172.16/12`、`192.168/16`、`169.254/16`、`100.100.100.200`，以及宿主公网 IP。
+   - `raw PREROUTING` + `mangle PREROUTING`：同一批目的地址再写一份。发布端口的包会先被 Docker 的 `nat` 规则 DNAT 到容器，回环场景还会被 SNAT 成宿主桥网关地址 —— 等它走到 `filter` 时源地址已经不是沙箱网段了，`INPUT` / `DOCKER-USER` 都匹配不上。`raw`（conntrack 之前）和 `mangle`（DNAT 之前）看到的还是原始地址，所以这一层才是堵发布端口的关键。
 
-   合起来：沙箱碰不到宿主、碰不到任何容器和局域网、碰不到云元数据（那里能直接掏出实例凭据），但公共互联网照旧可达，装包不受影响。
+   合起来：沙箱碰不到宿主、碰不到任何容器和局域网、碰不到云元数据（那里能直接掏出实例凭据），但公共互联网照旧可达，装包不受影响。helper 会同时往 nft 和 legacy 两套规则集写入，并在日志里打 `input= docker-user= raw= mangle= nat-docker=` 的计数 —— `nat-docker` 非零的那个二进制才是 Docker 真正在用的规则集。
 
    不想让 manager 自己动手时，把 `SANDBOX_HARDEN_EGRESS` 设为 `false`，改在宿主机手动执行同一套规则：
 
    ```bash
-   sudo ./scripts/harden-egress.sh apply    # 自动查网段，往 DOCKER-USER 插 DROP
+   sudo ./scripts/harden-egress.sh apply    # 自动查网段，按上面三处落点写 DROP
    sudo ./scripts/harden-egress.sh show
    sudo ./scripts/harden-egress.sh remove
    ```

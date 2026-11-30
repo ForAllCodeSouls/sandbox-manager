@@ -186,6 +186,10 @@ def main() -> None:
         ),
     )
     check(
+        "egress guard also drops before DNAT rewrites the packet",
+        "raw PREROUTING" in harden.SCRIPT and "mangle PREROUTING" in harden.SCRIPT,
+    )
+    check(
         "egress guard learns the host address inside the host netns",
         'route get 8.8.8.8' in harden.SCRIPT and "sandbox-egress" in harden.SCRIPT,
     )
