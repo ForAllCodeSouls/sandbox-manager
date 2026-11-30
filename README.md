@@ -155,10 +155,10 @@ volumes:
 
    三处关键行别改：`image:` 已写死镜像地址（不用填 owner/tag）；`SANDBOX_SSH_BIND` 默认 `0.0.0.0`（改成 `127.0.0.1` 沙箱 SSH 就只绑回环）；`SANDBOX_SSH_HOST` 默认留空（留空才会按你访问控制台的地址推导，网页上给的 SSH 命令才是能用的公网地址）。
 
-3. 切到同一个 stack 的 **.env** 标签页，只需要写一行，把占位符换成真 key（`openssl rand -hex 32` 生成）：
+3. 切到同一个 stack 的 **.env** 标签页，只需要写一行（`openssl rand -hex 32` 生成 key）：
 
 ```ini
-SANDBOX_API_KEY=粘贴 openssl rand -hex 32 的输出
+SANDBOX_API_KEY=<openssl rand -hex 32>
 ```
 
 镜像地址写死在 compose 里，不用填 owner 或 tag。
