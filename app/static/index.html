@@ -527,7 +527,11 @@
 <!-- ================= ssh key modal ================= -->
 <div class="overlay" id="ovSshKey">
   <div class="modal" style="width:min(680px,100%)">
-    <div class="modal-head"><h2>SSH 私钥</h2><span class="sub" id="keyTitle"></span><button class="close" data-close>×</button></div>
+    <div class="modal-head">
+      <h2>SSH 私钥</h2><span class="sub" id="keyTitle"></span>
+      <button id="btnCopyKey" class="primary" style="margin-left:auto;padding:6px 14px;font-size:13px">复制私钥</button>
+      <button class="close" data-close style="margin-left:0">×</button>
+    </div>
     <div class="modal-body">
       <div class="field">
         <label>私钥</label>
@@ -544,7 +548,8 @@
       <div class="field">
         <label>
           一键脚本
-          <span style="float:right;display:inline-flex;gap:6px">
+          <span style="float:right;display:inline-flex;gap:6px;align-items:center">
+            <button id="btnCopyScript" class="ghost" style="padding:2px 10px;font-size:12px">复制脚本</button>
             <button id="btnShellBash" class="ghost" style="padding:2px 10px;font-size:12px">Linux / macOS</button>
             <button id="btnShellSingle" class="ghost" style="padding:2px 10px;font-size:12px">单行版</button>
             <button id="btnShellPwsh" class="ghost" style="padding:2px 10px;font-size:12px">Windows</button>
@@ -556,8 +561,6 @@
     </div>
     <div class="modal-foot">
       <button data-close class="ghost">关闭</button>
-      <button id="btnCopyScript" class="ghost">复制脚本</button>
-      <button id="btnCopyKey" class="primary">复制私钥</button>
     </div>
   </div>
 </div>
