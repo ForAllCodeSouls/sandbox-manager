@@ -3,18 +3,17 @@ name: sandbox-manager
 services:
   manager:
     # pulled from GitHub Container Registry (CI builds these), or built locally via `make up`
-    image: "ghcr.io/${GHCR_OWNER:-forallcodesouls}/sandbox-manager:${IMAGE_TAG:-latest}"
+    image: "ghcr.io/forallcodesouls/sandbox-manager:latest"
     build:
       context: .
       dockerfile: Dockerfile.manager
       args:
-        BUILD_VERSION: "${IMAGE_TAG:-dev}"
+        BUILD_VERSION: "dev"
     container_name: sandbox-manager
     restart: unless-stopped
     environment:
       SANDBOX_API_KEY: "${SANDBOX_API_KEY:?please set SANDBOX_API_KEY in .env}"
-      # defaults to the GHCR image; set SANDBOX_IMAGE=sandbox-runtime:latest for a local build.
-      # (Kept flat on purpose: compose cannot nest ${A:-${B}} defaults.)
+      # GHCR image by default; set SANDBOX_IMAGE=sandbox-runtime:latest for a local build
       SANDBOX_IMAGE: "${SANDBOX_IMAGE:-ghcr.io/forallcodesouls/sandbox-runtime:latest}"
       SANDBOX_DB_PATH: "/data/sandbox.db"
       SANDBOX_LOG_LEVEL: "${SANDBOX_LOG_LEVEL:-INFO}"

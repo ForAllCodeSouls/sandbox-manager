@@ -71,7 +71,7 @@ docker compose logs -f manager
 SANDBOX_API_KEY=<openssl rand -hex 32>
 ```
 
-镜像地址由 `docker-compose.yml` 自动拼好（`ghcr.io/forallcodesouls/sandbox-manager:latest` 和 `…/sandbox-runtime:latest`），**不用**在 `.env` 里写 `GHCR_OWNER` / `IMAGE_TAG`。只有 fork 到别的账号、或想锁定某个版本时才需要覆盖：`GHCR_OWNER=你的账号`、`IMAGE_TAG=<sha>`，fork 的话沙箱镜像也一并写 `SANDBOX_IMAGE=ghcr.io/你的账号/sandbox-runtime:latest`。
+镜像地址直接写在 `docker-compose.yml` 里（`ghcr.io/forallcodesouls/sandbox-manager:latest`、`ghcr.io/forallcodesouls/sandbox-runtime:latest`），`.env` 里**不用**填 owner 或 tag。fork 到别的账号就直接改 compose 里那两行。
 
 如果 GHCR 的包还是 private，服务器 `pull` 会 401，两种解法：把仓库 **Packages → Package settings → Change visibility → Public**，或者在服务器上 `docker login ghcr.io` 用带 `read:packages` 的 token 登录。
 
@@ -111,7 +111,7 @@ name: sandbox-manager
 
 services:
   manager:
-    image: "ghcr.io/${GHCR_OWNER:-forallcodesouls}/sandbox-manager:${IMAGE_TAG:-latest}"
+    image: "ghcr.io/forallcodesouls/sandbox-manager:latest"
     container_name: sandbox-manager
     restart: unless-stopped
     environment:
@@ -159,7 +159,7 @@ volumes:
 SANDBOX_API_KEY=<openssl rand -hex 32>
 ```
 
-镜像 owner / tag 已经在 compose 里带默认值，不用填。
+镜像地址写死在 compose 里，不用填 owner 或 tag。
 
 4. 点 **Deploy**。Dockge 会先 pull 两个镜像再起容器，日志里能看到 `Uvicorn running on http://0.0.0.0:8000`。
 5. 浏览器打开 `http://<服务器IP>:55221`，粘贴上一步的 key。
@@ -187,8 +187,7 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `SANDBOX_API_KEY` | 空（必填） | 管理接口的 Bearer token，空值拒绝启动 |
-| `GHCR_OWNER` | `forallcodesouls` | 可选，覆盖 manager 镜像 owner（fork 才用） |
-| `IMAGE_TAG` | `latest` | 可选，覆盖 manager 镜像 tag（想锁 sha 才用） |
+
 | `SANDBOX_MANAGER_BIND` | `0.0.0.0` | 控制台监听地址；只想本机用改 `127.0.0.1` |
 | `SANDBOX_IMAGE` | `ghcr.io/forallcodesouls/sandbox-runtime:latest` | 可选，覆盖沙箱镜像（本地构建写 `sandbox-runtime:latest`） |
 | `SANDBOX_DEFAULT_TTL` | `3600` | 默认存活秒数 |
