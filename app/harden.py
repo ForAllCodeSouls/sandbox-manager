@@ -28,45 +28,47 @@ SCRIPT = r"""set -eu
 SRC="$1"
 # $0=argv0 $1=src, extra args are ignored by bash -lc.
 
-# Docker may drive either the nft or the legacy ruleset; pick whichever binary
-# can actually see Docker's own chains, otherwise the inserts land in a table
-# nothing traverses.
-IPT=iptables
-if ! iptables -w 3 -S DOCKER-USER >/dev/null 2>&1; then
-    for b in iptables-nft iptables-legacy; do
-        if command -v "$b" >/dev/null 2>&1 && "$b" -w 3 -S DOCKER-USER >/dev/null 2>&1; then
-            IPT=$b
-            break
-        fi
-    done
-fi
+# A host can carry two independent rulesets (nft and legacy) and Docker drives
+# only one of them. Writing to the other one looks successful but changes
+# nothing, so apply to every binary that exists and report what each sees: the
+# live ruleset is the one whose DOCKER chain has Docker's port publishing rules.
+apply_to() {  # apply_to <iptables binary>
+    bin="$1"
+    command -v "$bin" >/dev/null 2>&1 || return 0
+    [ "$("$bin" -w 3 -S INPUT >/dev/null 2>&1; echo $?)" = 0 ] || return 0
 
-ensure() {  # ensure <chain> <rule body...>
-    chain="$1"; shift
-    "$IPT" -w 3 -C "$chain" "$@" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
-        || "$IPT" -w 3 -I "$chain" "$@" -m comment --comment sandbox-egress -j DROP
+    ensure() {  # ensure <chain> <rule body...>
+        chain="$1"; shift
+        "$bin" -w 3 -S "$chain" >/dev/null 2>&1 || return 0  # chain absent here
+        "$bin" -w 3 -C "$chain" "$@" -m comment --comment sandbox-egress -j DROP 2>/dev/null \
+            || "$bin" -w 3 -I "$chain" "$@" -m comment --comment sandbox-egress -j DROP
+    }
+
+    # 1) Anything addressed to the host itself is delivered locally and
+    #    traverses INPUT, so one blanket drop per source subnet closes every
+    #    published port (manager :55221, host sshd, docker-proxy sockets).
+    ensure INPUT -s "$SRC"
+    # 2) Forwarded traffic (what a published-port DNAT turns into, and what
+    #    lateral movement looks like) must not land on private space: RFC1918
+    #    covers docker0, every docker network (the manager's included), the LAN
+    #    and VPNs; 169.254/16 + 100.100.100.200 are the cloud metadata endpoints.
+    for dst in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.100.100.200/32; do
+        ensure DOCKER-USER -s "$SRC" -d "$dst"
+    done
+    HIP=$(ip -4 route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
+    if [ -n "$HIP" ]; then
+        ensure DOCKER-USER -s "$SRC" -d "$HIP/32"
+    fi
+
+    echo "$bin: input=$("$bin" -w 3 -S INPUT 2>/dev/null | grep -c -- sandbox-egress || true)" \
+         "docker-user=$("$bin" -w 3 -S DOCKER-USER 2>/dev/null | grep -c -- sandbox-egress || true)" \
+         "nat-docker=$("$bin" -w 3 -t nat -S DOCKER 2>/dev/null | grep -c DNAT || true)"
 }
 
-# 1) Anything addressed to the host itself is delivered locally and traverses
-#    INPUT, so one blanket drop per source subnet closes every published port
-#    (manager :55221, host sshd, docker-proxy sockets, ...).
-ensure INPUT -s "$SRC"
-# 2) Forwarded traffic (what a published-port DNAT turns into, and what lateral
-#    movement looks like) must not land on private space: RFC1918 covers docker0,
-#    every docker network (the manager's included), the LAN and VPNs; 169.254/16
-#    and 100.100.100.200 are the cloud metadata endpoints.
-for dst in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.100.100.200/32; do
-    ensure DOCKER-USER -s "$SRC" -d "$dst"
+for bin in iptables iptables-nft iptables-legacy; do
+    apply_to "$bin"
 done
-HIP=$(ip -4 route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
-if [ -n "$HIP" ]; then
-    ensure DOCKER-USER -s "$SRC" -d "$HIP/32"
-fi
-
-echo "iptables: $IPT $("$IPT" -V 2>&1 | head -1)"
-echo "input=$("$IPT" -w 3 -S INPUT 2>/dev/null | grep -c -- sandbox-egress || true) docker-user=$("$IPT" -w 3 -S DOCKER-USER 2>/dev/null | grep -c -- sandbox-egress || true) src=$SRC host=$HIP"
-# If nothing landed, dump what we actually see so the failure is diagnosable.
-"$IPT" -w 3 -S INPUT 2>/dev/null | grep -q -- sandbox-egress || "$IPT" -w 3 -S INPUT 2>&1 | head -3
+echo "src=$SRC host=$(ip -4 route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
 """
 
 
