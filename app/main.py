@@ -29,8 +29,15 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, config, logbuf, metrics, tlsutil
-from .auth import authenticate_token, require_admin, require_read, require_write, scope_allows
+from . import auth, config, logbuf, metrics, terminal, tlsutil
+from .auth import (
+    Principal,
+    authenticate_token,
+    require_admin,
+    require_read,
+    require_write,
+    scope_allows,
+)
 from .models import (
     CreateSandboxRequest,
     ExecRequest,
@@ -129,7 +136,26 @@ async def audit_and_metrics(request: Request, call_next):
     return response
 
 
-# --------------------------------------------------------------------- UI
+@app.middleware("http")
+async def static_cache(request: Request, call_next):
+    """Give the console assets a real cache lifetime.
+
+    Without Cache-Control the browser revalidates every icon/script on each
+    open, which shows up as a stream of 304s (and a visible flicker in the
+    terminal panel); vendored bundles never change under their URL, so they can
+    be cached hard.
+    """
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/static/"):
+        if path.startswith("/static/vendor/"):
+            response.headers.setdefault("cache-control", "public, max-age=31536000, immutable")
+        else:
+            response.headers.setdefault("cache-control", "public, max-age=3600")
+        response.headers.setdefault("x-content-type-options", "nosniff")
+    elif path == "/":
+        response.headers.setdefault("cache-control", "no-cache")
+    return response
 
 
 @app.get("/", include_in_schema=False)
@@ -212,7 +238,8 @@ def api_info(request: Request) -> dict:
             "POST /api/update": "pull the manager image now; {restart: true} recreates it",
             "GET /api/tls": "certificate state",
             "POST /api/tls": "generate a self-signed pair",
-            "/ws/term/{id}?key=": "interactive terminal over websocket",
+            "POST /api/sandboxes/{id}/terminal": "mint a 60s single-use websocket ticket",
+            "/ws/term/{id}?ticket=": "interactive terminal over websocket (ticket or ?key=)",
         },
         "workspace": "/workspace",
         "tls": tel,
@@ -412,6 +439,20 @@ def exec_in_sandbox(sid: str, req: ExecRequest) -> ExecResult:
     return ExecResult(**result)
 
 
+@app.post("/api/sandboxes/{sid}/terminal")
+def mint_terminal_ticket(sid: str, principal: Principal = Depends(require_write)) -> dict:
+    """Trade an API key for a 60s single-use ticket for the terminal socket."""
+    if not config.TERMINAL_ENABLED:
+        raise SandboxError("terminal is disabled", 404)
+    manager.get(sid)  # 404 when the sandbox is unknown
+    ticket = terminal.mint_ticket(sid, principal.label)
+    return {
+        "ticket": ticket,
+        "ttl": 60,
+        "ws_path": f"/ws/term/{sid}?ticket={ticket}",
+    }
+
+
 @app.get("/api/sandboxes/{sid}/files", dependencies=[Depends(require_read)])
 def download_file(
     sid: str,
@@ -560,11 +601,20 @@ async def terminal_ws(websocket: WebSocket, sid: str) -> None:
     if not config.TERMINAL_ENABLED:
         await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="terminal disabled")
         return
-    token = websocket.query_params.get("key", "")
-    who = authenticate_token(token)
-    if who is None or not scope_allows(who.scope, "write"):
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="bad key")
-        return
+    # Preferred: a single-use ticket minted over the authenticated HTTP API, so
+    # the long-lived key never appears in a URL. `key=` stays for scripts.
+    ticket = websocket.query_params.get("ticket", "")
+    if ticket:
+        label = terminal.consume_ticket(ticket, sid)
+        if label is None:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="bad ticket")
+            return
+        who = Principal(label=label, scope="write", source="ticket")
+    else:
+        who = authenticate_token(websocket.query_params.get("key", ""))
+        if who is None or not scope_allows(who.scope, "write"):
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="bad key")
+            return
 
     try:
         cols = int(websocket.query_params.get("cols") or 100)

@@ -381,6 +381,38 @@ def main() -> None:
           api.get(f"/api/sandboxes/{msid}/snapshots", headers=AUTH).json()["count"] == 0)
     check("destroy metrics sandbox", api.delete(f"/api/sandboxes/{msid}", headers=AUTH).status_code == 204)
 
+    # 13b. terminal tickets, local xterm assets, cache headers ---------------
+    r = api.post(f"/api/sandboxes/{sid}/terminal", headers=AUTH)
+    check("terminal ticket minted", r.status_code == 200 and bool(r.json().get("ticket")), r.text)
+    ticket = r.json()["ticket"]
+    check("ws path carries the ticket", ticket in r.json()["ws_path"], r.text)
+    check("ticket resolves for its sandbox", sandbox.terminal.consume_ticket(ticket, sid))
+    check("ticket is single use", sandbox.terminal.consume_ticket(ticket, sid) is None)
+    t2 = sandbox.terminal.mint_ticket(sid, "ci")
+    check("ticket is bound to one sandbox", sandbox.terminal.consume_ticket(t2, "other-id") is None)
+    check("unknown sandbox mints nothing",
+          api.post("/api/sandboxes/nope/terminal", headers=AUTH).status_code == 404)
+    r = api.post("/api/keys", headers=AUTH, json={"label": "termro", "scope": "read"})
+    ro = {"Authorization": f"Bearer {r.json()['key']}"}
+    check("read key cannot mint a terminal ticket",
+          api.post(f"/api/sandboxes/{sid}/terminal", headers=ro).status_code == 403)
+    check("ticket issuer cleans up after itself",
+          api.delete(f"/api/keys/{r.json()['id']}", headers=AUTH).status_code == 204)
+
+    vendor = root / "app" / "static" / "vendor" / "xterm"
+    check("xterm bundle is vendored",
+          all((vendor / f).is_file() for f in ("xterm.js", "xterm.css", "addon-fit.js")))
+    console_html = (root / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    check("console no longer pulls from a CDN",
+          "cdn.jsdelivr" not in console_html and "/static/vendor/xterm/xterm.js" in console_html)
+    r = api.get("/static/vendor/xterm/xterm.js")
+    check("vendor asset is served with an immutable cache header",
+          r.status_code == 200 and "immutable" in r.headers.get("cache-control", ""), r.text[:80])
+    r = api.get("/static/favicon.svg")
+    check("plain static asset gets a cache lifetime",
+          r.status_code == 200 and "max-age" in r.headers.get("cache-control", ""))
+    check("console page is not cached", api.get("/").headers.get("cache-control") == "no-cache")
+
     # 14. tls plumbing -------------------------------------------------------
     config.TLS_CERT = str(TMP / "tls" / "fullchain.pem")
     config.TLS_KEY = str(TMP / "tls" / "privkey.pem")

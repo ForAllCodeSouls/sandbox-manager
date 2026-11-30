@@ -7,9 +7,9 @@
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
 <link rel="alternate icon" href="/static/favicon.svg" />
 <link rel="mask-icon" href="/static/favicon.svg" color="#22d3ee" />
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css" />
-<script defer src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+<link rel="stylesheet" href="/static/vendor/xterm/xterm.css" />
+<script defer src="/static/vendor/xterm/xterm.js"></script>
+<script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
 <style>
   :root {
@@ -929,10 +929,10 @@
   /* ------------------------------------------------------------ web tty */
   const tty = { term: null, fit: null, ws: null, item: null, observer: null };
 
-  function ttySocketUrl(item) {
+  function ttySocketUrl(item, ticket) {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     return proto + "//" + location.host + "/ws/term/" + item.id +
-      "?key=" + encodeURIComponent(state.apiKey || "") + "&cols=100&rows=30";
+      "?ticket=" + encodeURIComponent(ticket) + "&cols=100&rows=30";
   }
 
   function closeTty() {
@@ -942,9 +942,18 @@
     $("ttyHost").innerHTML = "";
   }
 
-  function openTty(item) {
+  async function openTty(item) {
     if (SHARE_MODE) { toast("分享链接不支持 Web 终端", "err"); return; }
-    if (!window.Terminal) { toast("xterm 没能从 CDN 加载，检查网络", "err"); return; }
+    if (!window.Terminal) { toast("终端组件没加载出来（/static/vendor/xterm），刷新一下页面", "err"); return; }
+    let ticket;
+    try {
+      const res = await api("/api/sandboxes/" + encodeURIComponent(item.id) + "/terminal", { method: "POST" });
+      ticket = res && res.ticket;
+    } catch (err) {
+      toast("终端授权失败：" + err.message, "err");
+      return;
+    }
+    if (!ticket) { toast("终端授权失败：没拿到票据", "err"); return; }
     closeTty();
     tty.item = item;
     $("ttySub").textContent = item.name + " · " + item.id;
@@ -962,7 +971,7 @@
     try { fit.fit(); } catch (e) {}
     tty.term = term; tty.fit = fit;
 
-    const ws = new WebSocket(ttySocketUrl(item));
+    const ws = new WebSocket(ttySocketUrl(item, ticket));
     ws.binaryType = "arraybuffer";
     tty.ws = ws;
     let ready = false;

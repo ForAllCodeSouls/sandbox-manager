@@ -14,11 +14,43 @@ threads and forward bytes to the websocket, and any resize goes back through
 from __future__ import annotations
 
 import logging
+import secrets
 import socket
 import threading
+import time
 from typing import Optional
 
 log = logging.getLogger("sandbox.term")
+
+# Short-lived single-use tickets so the API key never travels in a websocket
+# URL (where it would land in the access log, browser history and Referer).
+_TICKETS: dict[str, tuple[str, float, str]] = {}
+_TICKET_LOCK = threading.Lock()
+_TICKET_TTL = 60.0
+
+
+def mint_ticket(sandbox_id: str, label: str, ttl: float = _TICKET_TTL) -> str:
+    token = secrets.token_urlsafe(24)
+    now = time.time()
+    with _TICKET_LOCK:
+        for key, (_, exp, _) in list(_TICKETS.items()):
+            if exp < now:
+                _TICKETS.pop(key, None)
+        _TICKETS[token] = (sandbox_id, now + ttl, label)
+    return token
+
+
+def consume_ticket(token: str, sandbox_id: str) -> Optional[str]:
+    """Return the actor label when the ticket is valid for this sandbox."""
+    with _TICKET_LOCK:
+        entry = _TICKETS.pop(token, None)
+    if entry is None:
+        return None
+    sid, exp, label = entry
+    if exp < time.time() or sid != sandbox_id:
+        return None
+    return label
+
 
 
 class PtySession:
