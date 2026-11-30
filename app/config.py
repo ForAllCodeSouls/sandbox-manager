@@ -54,6 +54,9 @@ DEFAULT_CPUS = _float("SANDBOX_DEFAULT_CPUS", 1.0)
 DEFAULT_MEMORY = _str("SANDBOX_DEFAULT_MEMORY", "1g")
 DEFAULT_PIDS = _int("SANDBOX_DEFAULT_PIDS", 256)
 READ_ONLY = _bool("SANDBOX_READ_ONLY", True)
+# Install DOCKER-USER rules from a short-lived privileged helper container so a
+# sandbox cannot reach the host's own addresses (manager :55221, host sshd).
+HARDEN_EGRESS = _bool("SANDBOX_HARDEN_EGRESS", False)
 
 SSH_ENABLED = _bool("SANDBOX_SSH_ENABLED", True)
 SSH_PORT = _int("SANDBOX_SSH_PORT", 2222)

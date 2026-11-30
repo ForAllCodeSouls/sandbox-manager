@@ -29,7 +29,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 
-from . import config
+from . import config, harden
 from .models import CreateSandboxRequest, SandboxInfo, SandboxPublic, SshInfo
 from .store import Store
 
@@ -125,6 +125,7 @@ class SandboxManager:
         self._store: Optional[Store] = None
         self._gc_task: Optional[asyncio.Task] = None
         self._cwd: dict[str, str] = {}
+        self._egress_ready = False
 
     # ---------------------------------------------------------------- infra
 
@@ -156,6 +157,8 @@ class SandboxManager:
         except SandboxError as exc:
             # Not fatal: the image is pulled on first create instead.
             log.warning("sandbox image not cached yet: %s", exc)
+        else:
+            self._apply_egress_guard(config.SHARED_NETWORK)
 
     def _reconcile(self) -> None:
         """Drop records whose container no longer exists, clean their volumes."""
@@ -247,6 +250,24 @@ class SandboxManager:
                 return
             raise SandboxError(f"cannot pull {ref}: {scrub(exc)}", 500) from exc
 
+    # ---------------------------------------------------------------- egress
+
+    def _apply_egress_guard(self, network_name: str) -> None:
+        """Install the sandbox -> host DROP rules once per process (best effort).
+
+        Failures are logged, never fatal: a broken firewall must not stop the
+        manager from creating sandboxes.
+        """
+        if not config.HARDEN_EGRESS or self._egress_ready:
+            return
+        try:
+            output = harden.apply(self.client, config.IMAGE, network_name)
+        except Exception as exc:  # noqa: BLE001 - any docker/OS error is non-fatal
+            log.warning("egress guard not applied: %s", scrub(str(exc)))
+            return
+        if output:
+            self._egress_ready = True
+
     # ---------------------------------------------------------------- create
 
     def create(self, req: CreateSandboxRequest) -> tuple[SandboxInfo, Optional[str]]:
@@ -311,6 +332,7 @@ class SandboxManager:
         else:
             network_name = self._ensure_shared_network()
             network_kwargs["network"] = network_name
+            self._apply_egress_guard(network_name)
 
         env = {
             "HOME": "/home/sandbox",

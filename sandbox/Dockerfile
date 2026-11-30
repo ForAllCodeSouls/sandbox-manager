@@ -31,6 +31,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         tzdata \
         sqlite3 \
         ncdu \
+        iptables \
+        iproute2 \
     && rm -rf /var/lib/apt/lists/*
 
 # useradd leaves the account locked ("!" in /etc/shadow) and sshd refuses

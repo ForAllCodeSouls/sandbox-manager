@@ -127,6 +127,7 @@ services:
       SANDBOX_DEFAULT_MEMORY: "${SANDBOX_DEFAULT_MEMORY:-1g}"
       SANDBOX_DEFAULT_PIDS: "${SANDBOX_DEFAULT_PIDS:-256}"
       SANDBOX_READ_ONLY: "${SANDBOX_READ_ONLY:-true}"
+      SANDBOX_HARDEN_EGRESS: "${SANDBOX_HARDEN_EGRESS:-true}"
       SANDBOX_NETWORK: "${SANDBOX_NETWORK:-sandbox-net}"
       SANDBOX_NETWORK_EXTERNAL: "${SANDBOX_NETWORK_EXTERNAL:-true}"
       SANDBOX_ISOLATED_NETWORK: "${SANDBOX_ISOLATED_NETWORK:-false}"
@@ -201,6 +202,7 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | `SANDBOX_DEFAULT_MEMORY` | `1g` | 默认内存上限（含 swap 上限） |
 | `SANDBOX_DEFAULT_PIDS` | `256` | 默认进程数上限 |
 | `SANDBOX_READ_ONLY` | `true` | 只读 rootfs（`/tmp` `/run` `/var/log` 用 tmpfs） |
+| `SANDBOX_HARDEN_EGRESS` | `false`（compose 里给的是 `true`） | 建沙箱前用一次性特权 helper 往 `DOCKER-USER` 插 DROP 规则，挡住「沙箱 → 宿主 / 内网 / 云元数据」 |
 | `SANDBOX_NETWORK_EXTERNAL` | `true` | `false` = 断外网（装不了包） |
 | `SANDBOX_ISOLATED_NETWORK` | `false` | `true` = 每个沙箱独立 network |
 | `SANDBOX_SSH_ENABLED` | `true` | 是否给 SSH 入口 |
@@ -332,7 +334,9 @@ scp -i ~/.ssh/sandbox-<id> -P <port> ./app.py sandbox@<host>:/workspace/
 ### 需要你决定
 
 1. **控制台暴露面**：默认 `0.0.0.0:55221`，方便局域网访问；只想本机用改 `SANDBOX_MANAGER_BIND=127.0.0.1` 走 SSH 隧道。**不要直接裸奔公网**——拿到 API Key 等于拿到宿主 root，因为 manager 握着 docker.sock。要公网用就套一层 TLS 反代（Nginx / Caddy）并加 IP 白名单。
-2. **禁止沙箱摸宿主内网 / 云元数据**：
+2. **禁止沙箱摸宿主内网 / 云元数据**：默认已自动做掉。`SANDBOX_HARDEN_EGRESS=true`（compose 里就是这个值）时，manager 会在建沙箱前起一个几秒钟的特权 helper 容器（`--network host --privileged`），往宿主的 `DOCKER-USER` 链插带 `sandbox-egress` 注释的 DROP 规则，插完即删。规则覆盖：宿主自己的 IP（含公网 IP，也就是 `55221` 控制台、宿主 sshd、别的容器发布的端口）、沙箱自己所在的网段、`docker0`、所有 scope-link 内网段，以及 `169.254.0.0/16` / `100.100.100.200` 这类云厂商元数据地址（那里能直接掏出实例凭据）。公共互联网照旧可达，装包不受影响。
+
+   不想让 manager 自己动手时，把 `SANDBOX_HARDEN_EGRESS` 设为 `false`，改在宿主机手动执行同一套规则：
 
    ```bash
    sudo ./scripts/harden-egress.sh apply    # 自动查网段，往 DOCKER-USER 插 DROP
@@ -340,9 +344,9 @@ scp -i ~/.ssh/sandbox-<id> -P <port> ./app.py sandbox@<host>:/workspace/
    sudo ./scripts/harden-egress.sh remove
    ```
 
-   它会同时挡掉：宿主自己的 IP（含公网 IP，也就是 `55221` 控制台、宿主 sshd、别的容器发布的端口）、沙箱自己所在的网段（防止沙箱互扫）、`docker0`、所有内网段，以及 `169.254.0.0/16` / `100.100.100.200` 这类云厂商元数据地址（那里能直接掏出实例凭据）。规则不持久，重启后要重跑或 `netfilter-persistent save`。
+   规则不持久，重启后要重跑（自动模式在建沙箱时会自动补，手动模式需要自己补或 `netfilter-persistent save`）。
 
-   实测提醒：不加这条规则时，沙箱内 `curl http://<宿主网关>:55221/healthz` 是通的，`<网关>:2222` 还能摸到宿主 sshd 的 banner。
+   实测提醒：不加这条规则时，沙箱内 `curl http://<宿主网关>:55221/healthz` 是通的（实测 200），`<网关>:2222` 还能摸到宿主 sshd 的 banner。
 
 3. **完全断网**：`SANDBOX_NETWORK_EXTERNAL=false`。
 4. **沙箱之间隔离**：`SANDBOX_ISOLATED_NETWORK=true`，每个沙箱一个 network，销毁时一起删。

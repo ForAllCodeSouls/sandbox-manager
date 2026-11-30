@@ -29,7 +29,7 @@ os.environ["SANDBOX_SSH_HOST"] = "127.0.0.1"
 from fastapi.testclient import TestClient  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 
-from app import config, sandbox  # noqa: E402
+from app import config, harden, sandbox  # noqa: E402
 from app.main import app  # noqa: E402
 from app.store import Store  # noqa: E402
 from tests.fake_docker import FakeDockerClient  # noqa: E402
@@ -178,6 +178,19 @@ def main() -> None:
         and not sandbox.SandboxManager._is_mutable("ghcr.io/x/y:1.2.3")
         and not sandbox.SandboxManager._is_mutable("ghcr.io/x/y@sha256:" + "0" * 64),
     )
+    check(
+        "egress guard drops host + docker0 + metadata",
+        all(
+            needle in harden.SCRIPT
+            for needle in ("172.17.0.0/16", "169.254.0.0/16", "100.100.100.200/32", "DOCKER-USER")
+        ),
+    )
+    check(
+        "egress guard learns the host address inside the host netns",
+        'route get 8.8.8.8' in harden.SCRIPT and "sandbox-egress" in harden.SCRIPT,
+    )
+    check("compose turns the guard on by default", "SANDBOX_HARDEN_EGRESS" in (
+        root / "compose.dockge.yaml").read_text())
 
     r = api.post(f"/api/sandboxes/{sid}/share", headers=AUTH)
     check("share link issued", r.status_code == 200 and r.json()["url"].endswith("/s/" + r.json()["token"]), r.text)
