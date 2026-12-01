@@ -109,7 +109,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.4.0",
+    version="1.4.1",
     lifespan=lifespan,
 )
 
@@ -225,7 +225,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.4.0",
+        "version": "1.4.1",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -514,12 +514,8 @@ def mint_terminal_ticket(sid: str, principal: Principal = Depends(require_write)
     }
 
 
-@app.get("/api/sandboxes/{sid}/files", dependencies=[Depends(require_read)])
-def download_file(
-    sid: str,
-    request: Request,
-    path: str = Query(..., description="Absolute (/workspace/...) or workspace-relative path"),
-    listing: bool = Query(default=False, alias="list", description="return a JSON directory listing"),
+def _download_response(
+    sid: str, request: Request, path: str, listing: bool = False
 ) -> Response:
     if listing:
         return JSONResponse(manager.list_dir(sid, path))
@@ -551,6 +547,16 @@ def download_file(
         media_type="application/octet-stream",
         headers={"accept-ranges": "bytes", "content-length": str(len(data))},
     )
+
+
+@app.get("/api/sandboxes/{sid}/files", dependencies=[Depends(require_read)])
+def download_file(
+    sid: str,
+    request: Request,
+    path: str = Query(..., description="Absolute (/workspace/...) or workspace-relative path"),
+    listing: bool = Query(default=False, alias="list", description="return a JSON directory listing"),
+) -> Response:
+    return _download_response(sid, request, path, listing)
 
 
 @app.put("/api/sandboxes/{sid}/files", dependencies=[Depends(require_write)])
@@ -1252,9 +1258,14 @@ def share_exec(token: str, req: ExecRequest) -> ExecResult:
 
 
 @app.get("/api/share/{token}/files")
-def share_download(token: str, path: str = Query(...)) -> Response:
+def share_download(
+    token: str,
+    request: Request,
+    path: str = Query(...),
+    listing: bool = Query(default=False, alias="list"),
+) -> Response:
     record = manager.find_by_share(token)
-    return Response(content=manager.read_file(record["id"], path), media_type="application/octet-stream")
+    return _download_response(record["id"], request, path, listing)
 
 
 @app.put("/api/share/{token}/files")

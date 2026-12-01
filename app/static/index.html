@@ -340,6 +340,7 @@
     <button id="btnStats" class="ghost" title="实时资源占用">监控</button>
     <button id="btnKeys" class="ghost" title="签发 / 吊销 API Key">密钥</button>
     <button id="btnMaint" class="ghost" title="磁盘 / 清理 / 渲染 compose">维护</button>
+    <button id="btnRec" class="ghost" title="浏览器终端的 asciinema 录像">录制</button>
     <button id="btnUpdate" class="ghost" title="检查并拉取新版本镜像">更新</button>
     <button id="btnLogs" class="ghost">日志</button>
     <button id="btnKey" class="ghost">API Key</button>
@@ -540,6 +541,15 @@
       </div>
       <div class="hint" style="margin-top:10px" id="pruneOut"></div>
       <div class="field" style="margin-top:16px">
+        <label>数据库备份</label>
+        <div class="row">
+          <button id="btnBackup" class="primary">立即备份</button>
+          <button id="btnBackupList" class="ghost">刷新列表</button>
+        </div>
+        <div class="stat-table" id="backupTable" style="margin-top:10px"></div>
+        <div class="hint" style="margin-top:8px" id="backupOut"></div>
+      </div>
+      <div class="field" style="margin-top:16px">
         <label>渲染的 compose（与当前构建一致，用于修复漂移）</label>
         <pre id="composeOut" style="margin:0;font-family:var(--mono);font-size:11.5px;color:var(--muted);white-space:pre-wrap;max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:10px"></pre>
       </div>
@@ -555,6 +565,18 @@
       <div class="hint">把 /workspace 和 /home/sandbox 打包；恢复会先停容器、铺回卷、再启动。</div>
       <button id="btnSnapNow" class="primary" style="margin-top:10px">立即创建快照</button>
       <div class="stat-table" id="snapTable" style="margin-top:12px"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= recordings modal ================= -->
+<div class="overlay" id="ovRec">
+  <div class="modal wide" style="width:min(760px,96vw)">
+    <div class="modal-head"><h2>终端录像</h2><span class="sub" id="recSub"></span><button class="close" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="hint">Web 终端每次打开都会写一份 asciinema v2 (.cast)。用 <code>asciinema play xxx.cast</code> 回放，或直接下载。</div>
+      <button id="btnRecRefresh" class="ghost" style="margin-top:10px">刷新</button>
+      <div class="stat-table" id="recTable" style="margin-top:12px"></div>
     </div>
   </div>
 </div>
@@ -583,8 +605,13 @@
       </div>
       <div class="field">
         <label>目录</label>
-        <button id="btnLs" class="ghost tiny">列出 /workspace</button>
-        <pre id="lsOut" style="margin:10px 0 0;font-family:var(--mono);font-size:12px;color:var(--muted);white-space:pre-wrap;max-height:180px;overflow:auto"></pre>
+        <div class="copyline">
+          <input id="lsPath" value="/workspace" placeholder="/workspace" />
+          <button id="btnLs" class="ghost">浏览</button>
+        </div>
+        <div id="fileList" style="margin-top:10px;border:1px solid var(--line);border-radius:10px;max-height:260px;overflow:auto"></div>
+        <div class="hint">点目录进去，点文件下载。Range 下载由后端支持，大文件可断点续传。</div>
+        <pre id="lsOut" style="display:none"></pre>
       </div>
     </div>
   </div>
@@ -788,6 +815,7 @@
 
   /* ------------------------------------------------------------ rendering */
   function statusClass(s) {
+    if (s === "paused") return "created";
     return ["running", "created", "missing", "exited", "dead"].indexOf(s) >= 0 ? s : "unknown";
   }
 
@@ -842,6 +870,10 @@
       const share = el("button", "", "分享");
       share.onclick = () => openShare(item);
       actions.appendChild(share);
+      const frozen = item.status === "paused";
+      const freeze = el("button", frozen ? "primary" : "", frozen ? "解冻" : "冻结");
+      freeze.onclick = () => toggleFreeze(item, freeze);
+      actions.appendChild(freeze);
       const renew = el("button", "", "续 1h");
       renew.onclick = () => renewSandbox(item, renew);
       actions.appendChild(renew);
@@ -1139,6 +1171,11 @@
         ["卷占用", fmtBytes(d.docker_volumes_bytes || 0) + " · " + (d.volumes_count || 0) + " 个卷"],
         ["空闲停机", res.idle_stop && res.idle_stop.enabled ? "开启 · " + Math.round((res.idle_stop.seconds || 0) / 60) + " 分钟无活动则停" : "关闭"],
         ["快照保留", res.snapshot_ttl ? Math.round(res.snapshot_ttl / 3600) + " 小时后清理" : "永久保留"],
+        ["审计 JSONL", res.side_channels && res.side_channels.jsonl ? res.side_channels.jsonl + (res.side_channels.sink ? " · 外发中" : " · 仅本地") : "关闭"],
+        ["告警 webhook", res.side_channels && res.side_channels.alert_webhook ? "已配置" : "未配置"],
+        ["端口反代", (res.proxy && res.proxy.enabled ? "开启" : "关闭") + (res.proxy && res.proxy.websocket ? " · WebSocket 透传" : "") + (res.proxy && res.proxy.rpm ? " · " + res.proxy.rpm + " rpm 限流" : "")],
+        ["OIDC 登录", res.oidc && res.oidc.enabled ? "已启用 · 授予 " + res.oidc.grant_scope : "未启用"],
+        ["备份", res.backups && res.backups.enabled ? "每 " + Math.round(res.backups.interval_seconds / 3600) + " 小时 · 保留 " + res.backups.keep + " 份 · 现有 " + res.backups.items.length : "关闭"],
       ];
       rows.forEach(([k, v]) => {
         const tr = el("tr");
@@ -1165,7 +1202,82 @@
     } catch (err) { $("pruneOut").textContent = "失败：" + err.message; }
   }
 
-  $("btnMaint").onclick = () => { open("ovMaint"); loadMaint(); };
+  async function loadBackups() {
+    const table = $("backupTable");
+    try {
+      const res = await api("/api/maintenance/backups");
+      table.innerHTML = "";
+      if (!res.items || !res.items.length) {
+        table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有备份</div>';
+        return;
+      }
+      res.items.forEach((row) => {
+        const tr = el("tr");
+        tr.appendChild(el("td", "name", row.name));
+        tr.appendChild(el("td", "", fmtBytes(row.bytes)));
+        tr.appendChild(el("td", "", new Date(row.created_at * 1000).toLocaleString()));
+        table.appendChild(tr);
+      });
+    } catch (err) {
+      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+    }
+  }
+
+  $("btnBackup").onclick = async () => {
+    const btn = $("btnBackup");
+    btn.disabled = true;
+    $("backupOut").textContent = "写入中…";
+    try {
+      const row = await api("/api/maintenance/backup", { method: "POST", json: {} });
+      $("backupOut").textContent = "已写入 " + row.path + " · " + fmtBytes(row.bytes || 0) + (row.pruned && row.pruned.length ? " · 轮转掉 " + row.pruned.length + " 份" : "");
+      await loadBackups();
+    } catch (err) {
+      $("backupOut").textContent = "失败：" + err.message;
+    } finally { btn.disabled = false; }
+  };
+  $("btnBackupList").onclick = () => loadBackups();
+
+  async function loadRecordings() {
+    const table = $("recTable");
+    try {
+      const res = await api("/api/recordings");
+      table.innerHTML = "";
+      $("recSub").textContent = (res.count || 0) + " 份 · " + (res.enabled ? "录制开启" : "录制关闭");
+      if (!res.items || !res.items.length) {
+        table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有录像，打开任意沙箱的 Web 终端即可生成</div>';
+        return;
+      }
+      res.items.forEach((row) => {
+        const tr = el("tr");
+        tr.appendChild(el("td", "name", row.name));
+        tr.appendChild(el("td", "", row.sandbox || "—"));
+        tr.appendChild(el("td", "", fmtBytes(row.bytes || 0)));
+        tr.appendChild(el("td", "", row.created_at ? new Date(row.created_at).toLocaleString() : "—"));
+        const ops = el("td");
+        const dl = el("button", "ghost tiny", "下载");
+        dl.onclick = async () => {
+          try {
+            const res2 = await api("/api/recordings/" + encodeURIComponent(row.name), { raw: true });
+            const blob = await res2.blob();
+            const a = el("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = row.name;
+            a.click();
+          } catch (err) { toast(err.message, "err"); }
+        };
+        ops.appendChild(dl);
+        tr.appendChild(ops);
+        table.appendChild(tr);
+      });
+    } catch (err) {
+      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+    }
+  }
+
+  $("btnRec").onclick = () => { open("ovRec"); loadRecordings(); };
+  $("btnRecRefresh").onclick = () => loadRecordings();
+
+  $("btnMaint").onclick = () => { open("ovMaint"); loadMaint(); loadBackups(); };
   $("btnPruneDry").onclick = () => runPrune(true);
   $("btnPruneNow").onclick = () => runPrune(false);
 
@@ -1288,6 +1400,21 @@
   }
 
   /* ------------------------------------------------------------ actions */
+  async function toggleFreeze(item, btn) {
+    const frozen = item.status === "paused";
+    btn.disabled = true;
+    btn.textContent = frozen ? "解冻中…" : "冻结中…";
+    try {
+      const row = await api("/api/sandboxes/" + item.id + "/" + (frozen ? "thaw" : "freeze"), { method: "POST", json: {} });
+      toast(item.name + (frozen ? " 已解冻" : " 已冻结，内存保留、CPU 归零"), "ok");
+      await loadList(true);
+    } catch (err) {
+      toast(err.message, "err");
+      btn.disabled = false;
+      btn.textContent = frozen ? "解冻" : "冻结";
+    }
+  }
+
   async function renewSandbox(item, btn) {
     btn.disabled = true;
     try {
@@ -1470,7 +1597,9 @@
     $("filesSub").textContent = item.name;
     $("lsOut").textContent = "";
     $("upPath").value = "";
+    $("lsPath").value = "/workspace";
     open("ovFiles");
+    browse("/workspace");
   }
 
   function targetFor(file) {
@@ -1517,14 +1646,48 @@
     } catch (err) { toast(err.message, "err"); }
   }
 
+  function joinPath(base, name) {
+    if (!base) return "/" + name;
+    return (base.endsWith("/") ? base : base + "/") + name;
+  }
+
+  async function browse(path) {
+    if (!state.current) return;
+    const list = $("fileList");
+    list.textContent = "加载中…";
+    try {
+      $("lsPath").value = path;
+      const res = await api(filePath(state.current.id, path) + "&list=true", { admin: !SHARE_MODE });
+      $("lsOut").textContent = JSON.stringify(res);
+      list.innerHTML = "";
+      const up = el("div", "filerow", "../");
+      up.style.cssText = "padding:7px 12px;cursor:pointer;color:var(--muted)";
+      up.onclick = () => browse(path.replace(/\/[^/]+\/?$/, "") || "/");
+      list.appendChild(up);
+      (res.items || []).forEach((row) => {
+        const line = el("div", "filerow");
+        line.style.cssText = "display:flex;gap:10px;align-items:center;padding:7px 12px;cursor:pointer;border-top:1px solid var(--line);font-family:var(--mono);font-size:12px";
+        line.appendChild(el("span", "", row.type === "dir" ? "📁" : "📄"));
+        const name = el("span", "", row.name + (row.type === "dir" ? "/" : ""));
+        name.style.flex = "1";
+        line.appendChild(name);
+        line.appendChild(el("span", "", row.type === "dir" ? "" : fmtBytes(row.bytes || 0)));
+        line.onclick = () => {
+          const full = joinPath(path, row.name);
+          if (row.type === "dir") browse(full);
+          else { $("dlPath").value = full; downloadRemote(); }
+        };
+        list.appendChild(line);
+      });
+      if (!(res.items || []).length) list.appendChild(el("div", "hint", "（空目录）"));
+    } catch (err) {
+      list.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 12px">' + err.message + "</div>";
+    }
+  }
+
   async function listWorkspace() {
     if (!state.current) return;
-    try {
-      const result = await api(execPath(state.current.id), {
-        method: "POST", json: { command: "ls -al /workspace", timeout: 30 }, admin: !SHARE_MODE
-      });
-      $("lsOut").textContent = (result.stdout || result.stderr || "").trim() || "(空目录)";
-    } catch (err) { toast(err.message, "err"); }
+    browse($("lsPath").value.trim() || "/workspace");
   }
 
   /* ------------------------------------------------------------ share */
