@@ -334,8 +334,22 @@ def main() -> None:
 
     # 12. metrics / templates / stats ----------------------------------------
     r = api.get("/metrics")
-    check("metrics are exposable", r.status_code == 200 and "sandbox_manager_up 1" in r.text, str(r.status_code))
+    check("metrics are not anonymous", r.status_code == 401, str(r.status_code))
+    r = api.get("/metrics", headers={"X-API-Key": "test-key"})
+    check("metrics are readable with a key", r.status_code == 200 and "sandbox_manager_up 1" in r.text,
+          str(r.status_code))
     check("metrics count requests", "sandbox_manager_requests_total{" in r.text)
+    r = api.get("/metrics?key=test-key")
+    check("metrics accept ?key= for scrapers", r.status_code == 200 and "sandbox_manager_up 1" in r.text)
+
+    check("the anonymous schema is gone", api.get("/openapi.json").status_code == 404)
+    check("the anonymous docs page is gone", api.get("/docs").status_code == 404)
+    r = api.get("/api/openapi.json", headers=AUTH)
+    check("admins still get the schema", r.status_code == 200 and "paths" in r.json())
+
+    check("healthz is shallow", api.get("/healthz").status_code == 200)
+    r = api.get("/readyz")
+    check("readyz reports readiness", r.status_code == 200 and r.json()["status"] == "ready", r.text)
 
     r = api.get("/api/templates", headers=AUTH)
     check("templates are listed", r.status_code == 200 and "base" in r.json()["items"], r.text)

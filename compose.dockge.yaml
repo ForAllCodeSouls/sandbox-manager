@@ -115,12 +115,23 @@ services:
       - "${SANDBOX_MANAGER_BIND:-0.0.0.0}:55221:8000"
       - "${SANDBOX_PLAIN_BIND:-0.0.0.0}:8001:8001"
     read_only: true
-    tmpfs:
-      - /tmp:size=64m
+    # The docker socket is the only privileged interface this container needs.
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+    # A runaway import or leak should kill this container, not the host.
+    mem_limit: "${SANDBOX_MANAGER_MEMORY:-1g}"
+    pids_limit: "${SANDBOX_MANAGER_PIDS:-512}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    tmpfs:
+      - /tmp:size=64m
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import os,ssl,urllib.request as u;t=os.getenv('SANDBOX_TLS','').lower() in ('1','true','on','yes');p='https' if t else 'http';u.urlopen(p+'://127.0.0.1:8000/healthz',context=ssl._create_unverified_context() if t else None,timeout=5)\""]
+      test: ["CMD-SHELL", "python -c \"import os,ssl,urllib.request as u;t=os.getenv('SANDBOX_TLS','').lower() in ('1','true','on','yes');p='https' if t else 'http';u.urlopen(p+'://127.0.0.1:8000/readyz',context=ssl._create_unverified_context() if t else None,timeout=5)\""]
       interval: 30s
       timeout: 5s
       retries: 3

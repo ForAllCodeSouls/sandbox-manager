@@ -32,6 +32,7 @@ import docker
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
+from docker.types import LogConfig
 
 from . import auth, config, harden, notify, snapshots, terminal, update
 from .models import CreateSandboxRequest, SandboxInfo, SandboxPublic, SshInfo
@@ -58,6 +59,11 @@ TMPFS = {
     "/run": "rw,noexec,nosuid,nodev,size=64m",
     "/var/log": "rw,nosuid,nodev,size=64m",
 }
+
+# Every sandbox container keeps at most 3x10 MiB of stdout/stderr; without this
+# one `print` loop can fill /var/lib/docker and take the host down.
+LOG_CONFIG = LogConfig(type="json-file", config={"max-size": "10m", "max-file": "3"})
+
 
 ALLOWED_ROOTS = ("/workspace", "/home/sandbox")
 
@@ -403,8 +409,10 @@ class SandboxManager:
         try:
             if getattr(container, "status", "") == "paused":
                 container.unpause()
+                self._invalidate_status()
             else:
                 container.start()
+            self._invalidate_status()
             container.reload()
         except (APIError, DockerException) as exc:
             raise SandboxError(f"cannot resume sandbox: {scrub(exc)}", 500) from exc
@@ -466,6 +474,7 @@ class SandboxManager:
             return {"id": sid, "status": "paused", "changed": False}
         try:
             container.pause()
+            self._invalidate_status()
             container.reload()
         except (APIError, DockerException) as exc:
             raise SandboxError(f"cannot freeze sandbox: {scrub(exc)}", 500) from exc
@@ -628,11 +637,13 @@ class SandboxManager:
                 cap_drop=["ALL"],
                 cap_add=list(CAPS_NEEDED_BY_SSHD),
                 security_opt=["no-new-privileges:true"],
+                log_config=LOG_CONFIG,
                 init=True,
                 detach=True,
                 **network_kwargs,
             )
             container.start()
+            self._invalidate_status()
             container.reload()
         except (APIError, DockerException) as exc:
             log.exception("create failed")
@@ -719,8 +730,38 @@ class SandboxManager:
 
     # ---------------------------------------------------------------- read
 
+    def _invalidate_status(self) -> None:
+        """Any state change must not be hidden by the 5s status cache."""
+        self._status_cache = None
+
+    def _status_map(self) -> dict[str, str]:
+        """container_id -> status, one `containers.list` per 5 seconds.
+
+        Listing N sandboxes used to mean N round-trips to the docker socket; the
+        console polls this list every few seconds, so that added up fast.
+        """
+        now = time.monotonic()
+        cached = getattr(self, "_status_cache", None)
+        if cached and now - cached[0] < 5.0:
+            return cached[1]
+        mapping: dict[str, str] = {}
+        try:
+            for container in self.client.containers.list(all=True):
+                mapping[container.id] = container.status
+        except DockerException:
+            log.debug("status batch failed", exc_info=True)
+        self._status_cache = (now, mapping)
+        return mapping
+
+    def status_counts(self) -> dict:
+        """Cheap totals for /metrics: no per-container probing."""
+        mapping = self._status_map()
+        running = sum(1 for status in mapping.values() if status == "running")
+        return {"total": self.store.count(), "running": running}
+
     def list(self) -> list[SandboxInfo]:
-        return [self._to_info(r) for r in self.store.list()]
+        mapping = self._status_map()
+        return [self._to_info(r, status=mapping.get(r["container_id"])) for r in self.store.list()]
 
     def get(self, sid: str) -> SandboxInfo:
         return self._to_info(self._must_get(sid))
@@ -731,15 +772,12 @@ class SandboxManager:
             raise SandboxError(f"sandbox {sid} not found", 404)
         return record
 
-    def _to_info(self, record: dict, include_key: bool = False) -> SandboxInfo:
-        status = "unknown"
-        try:
-            container = self.client.containers.get(record["container_id"])
-            status = container.status
-        except NotFound:
-            status = "missing"
-        except DockerException:
-            log.exception("status probe failed for %s", record["id"])
+    def _to_info(
+        self, record: dict, include_key: bool = False, status: "str | None" = None
+    ) -> SandboxInfo:
+        if status is None:
+            mapping = self._status_map()
+            status = mapping.get(record["container_id"], "missing")
 
         permanent = int(record["expires_at"]) == 0
         ttl_remaining = None if permanent else max(0, int(record["expires_at"] - time.time()))
@@ -1140,6 +1178,7 @@ class SandboxManager:
         self.store.delete(sid)
 
     def _teardown(self, record: dict) -> None:
+        self._invalidate_status()
         container = None
         try:
             container = self.client.containers.get(record["container_id"])

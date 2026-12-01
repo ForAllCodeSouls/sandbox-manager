@@ -85,6 +85,10 @@ def _throttle(ip: str) -> None:
         hits = [t for t in _FAILS.get(ip, []) if now - t < _WINDOW]
         hits.append(now)
         _FAILS[ip] = hits
+        # One bucket per source IP, forever, is a slow leak on a public listener.
+        if len(_FAILS) > 2048:
+            for key in [k for k, v in _FAILS.items() if not v or now - v[-1] > _WINDOW]:
+                _FAILS.pop(key, None)
         too_many = len(hits) > _MAX_FAILS
     if too_many:
         raise HTTPException(status_code=429, detail="too many failed auth attempts, wait a minute")
@@ -116,6 +120,9 @@ def _rate_limit(who: Principal) -> None:
     ident = who.key_id or who.label
     now = time.time()
     with _CALL_LOCK:
+        if len(_CALLS) > 2048:
+            for key in [k for k, v in _CALLS.items() if not v or now - v[-1] > 60.0]:
+                _CALLS.pop(key, None)
         hits = [t for t in _CALLS.get(ident, []) if now - t < 60.0]
         if len(hits) >= int(who.rpm):
             _CALLS[ident] = hits

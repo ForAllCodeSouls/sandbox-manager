@@ -111,8 +111,13 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.4.4",
+    version="1.4.5",
     lifespan=lifespan,
+    # No anonymous schema: the endpoint inventory is an attacker's map, and the
+    # console does not need /docs. Admins can still fetch it from /api/openapi.json.
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 
@@ -194,20 +199,69 @@ if STATIC_DIR.is_dir():
 # --------------------------------------------------------------------- meta
 
 
-@app.get("/healthz")
+@app.get("/healthz", include_in_schema=False)
 def healthz() -> dict:
+    """Liveness only: the process answers. Cheap enough for a 30s healthcheck."""
     return {"status": "ok"}
 
 
+@app.get("/readyz", include_in_schema=False)
+def readyz() -> Response:
+    """Readiness: can we actually do our job right now?
+
+    Docker unreachable, sqlite unreadable or the data volume nearly full all
+    make the manager useless even though the process is alive.
+    """
+    problems: list[str] = []
+    try:
+        manager.client.ping()
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"docker: {type(exc).__name__}")
+    try:
+        manager.store.count()
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"sqlite: {type(exc).__name__}")
+    try:
+        report = manager.disk_report()
+        if report.get("disk_pressure"):
+            problems.append(f"disk: {report.get('data_used_percent')}% used")
+    except Exception:  # noqa: BLE001 - a slow df must not fail readiness by itself
+        log.debug("readyz: disk probe failed", exc_info=True)
+    if problems:
+        return JSONResponse({"status": "degraded", "problems": problems}, status_code=503)
+    return JSONResponse({"status": "ready"})
+
+
+@app.get("/api/openapi.json", dependencies=[Depends(require_admin)], include_in_schema=False)
+def openapi_for_admins() -> JSONResponse:
+    """The schema stays available, just not to the public internet."""
+    return JSONResponse(app.openapi())
+
+
 @app.get("/metrics", include_in_schema=False)
-def prometheus() -> Response:
+def prometheus(request: Request) -> Response:
     if not config.METRICS_ENABLED:
         raise HTTPException(status_code=404, detail="metrics disabled")
+    # Prometheus cannot send a bearer header by default, so accept ?key= too.
+    token = (
+        request.query_params.get("key")
+        or request.headers.get("x-api-key")
+        or (request.headers.get("authorization", "")[7:].strip()
+            if request.headers.get("authorization", "")[:7].lower() == "bearer " else "")
+    )
+    who = None
+    if token:
+        who = auth.authenticate_token(token)
+    if who is None:
+        cookie = request.cookies.get(auth.SESSION_COOKIE)
+        who = auth.read_session(cookie) if cookie else None
+    if who is None:
+        raise HTTPException(status_code=401, detail="metrics need a valid key (?key= or X-API-Key)")
     totals = {"total": 0, "running": 0}
     try:
-        infos = manager.list()
-        totals["total"] = len(infos)
-        totals["running"] = sum(1 for i in infos if i.status == "running")
+        counts = manager.status_counts()
+        totals["total"] = counts["total"]
+        totals["running"] = counts["running"]
     except Exception:  # noqa: BLE001 - scrape must not fail because docker is slow
         log.debug("metrics: could not count sandboxes", exc_info=True)
     body = metrics.render(
@@ -227,7 +281,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.4.4",
+        "version": "1.4.5",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
