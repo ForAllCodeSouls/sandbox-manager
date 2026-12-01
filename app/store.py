@@ -82,8 +82,18 @@ class Store:
         os.makedirs(directory, exist_ok=True)
         self._lock = threading.RLock()
         self._path = path
-        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
         self._conn.row_factory = sqlite3.Row
+        # WAL keeps readers off the writer's back; synchronous=NORMAL drops the
+        # per-commit fsync, which is what made every single request pay for an
+        # audit insert. A few hundred ms of audit loss on power cut is acceptable
+        # for an operations log.
+        try:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA busy_timeout=30000")
+        except sqlite3.DatabaseError:
+            pass
         with self._lock:
             self._conn.executescript(_SCHEMA)
             self._migrate()
@@ -322,9 +332,14 @@ class Store:
                 ),
             )
             # Keep the table bounded; it is an operations log, not a warehouse.
-            self._conn.execute(
-                "DELETE FROM audit WHERE id <= (SELECT MAX(id) - 20000 FROM audit)"
-            )
+            # The trim used to run on every single insert; once per 200 rows is
+            # plenty and keeps the write path short.
+            self._audit_since_trim = getattr(self, "_audit_since_trim", 0) + 1
+            if self._audit_since_trim >= 200:
+                self._conn.execute(
+                    "DELETE FROM audit WHERE id <= (SELECT MAX(id) - 20000 FROM audit)"
+                )
+                self._audit_since_trim = 0
             self._conn.commit()
 
     def audit_tail(self, limit: int = 200, actor: Optional[str] = None) -> list[dict]:

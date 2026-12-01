@@ -66,6 +66,15 @@ def _rotate(path: Path) -> None:
         log.debug("audit rotation failed", exc_info=True)
 
 
+class _AuditHandle:
+    """One open append handle instead of open/close on every request."""
+
+    fh = None
+
+
+_HANDLE = _AuditHandle()
+
+
 def record_audit(row: dict) -> None:
     """Append the row to the JSONL trail and queue it for the sink."""
     if not config.AUDIT_JSONL_PATH:
@@ -76,10 +85,15 @@ def record_audit(row: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         with _FILE_LOCK:
             _rotate(path)
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write(line + "\n")
+            if _HANDLE.fh is None:
+                _HANDLE.fh = path.open("a", encoding="utf-8")
+            _HANDLE.fh.write(line + "\n")
+            # flush() hands the bytes to the page cache (no fsync), so readers
+            # and the tail-following UI see the row immediately.
+            _HANDLE.fh.flush()
     except OSError:
         log.debug("cannot append to %s", config.AUDIT_JSONL_PATH, exc_info=True)
+        _HANDLE.fh = None
     if config.AUDIT_SINK:
         try:
             _audit_queue.put_nowait(row)

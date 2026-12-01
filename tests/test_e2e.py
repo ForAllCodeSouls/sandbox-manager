@@ -147,6 +147,12 @@ def main() -> None:
                 headers={**AUTH, "Content-Type": "application/octet-stream"}, content=payload)
     check("upload ok", r.status_code == 200 and r.json()["bytes"] == len(payload), r.text)
 
+    # the cap is enforced before the docker call, from the declared length
+    big = b"x" * (config.MAX_TRANSFER_BYTES + 1)
+    r = api.put(f"/api/sandboxes/{sid}/files", params={"path": "notes/big.bin"},
+                headers={**AUTH, "Content-Type": "application/octet-stream"}, content=big)
+    check("upload over the cap is 413", r.status_code == 413, r.text[:80])
+
     r = api.get(f"/api/sandboxes/{sid}/files", params={"path": "notes/hello.txt"}, headers=AUTH)
     check("download matches", r.status_code == 200 and r.content == payload)
 

@@ -88,6 +88,12 @@ async def lifespan(_app: FastAPI):
         raise RuntimeError("SANDBOX_API_KEY is empty; refusing to start an unauthenticated manager")
     await asyncio.to_thread(manager.startup)
     auth.bind_store(manager.store)
+    # One connection pool for the whole proxy, not one per request.
+    app.state.http = httpx.AsyncClient(
+        timeout=httpx.Timeout(config.PORT_PROXY_TIMEOUT, connect=10.0),
+        limits=httpx.Limits(max_connections=128, max_keepalive_connections=64),
+        follow_redirects=False,
+    )
     notify.start()
     await manager.start_gc()
     await manager.start_updater()
@@ -106,6 +112,7 @@ async def lifespan(_app: FastAPI):
         _redirect.stop()
         await manager.stop_updater()
         await manager.stop_gc()
+        await app.state.http.aclose()
 
 
 app = FastAPI(
@@ -622,7 +629,25 @@ async def upload_file(
     path: str = Query(..., description="Absolute (/workspace/...) or workspace-relative path"),
     mode: Optional[int] = Query(default=None, ge=0o000, le=0o777),
 ) -> dict:
-    body = await request.body()
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > config.MAX_TRANSFER_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"payload larger than {config.MAX_TRANSFER_BYTES} bytes",
+        )
+    # Read in chunks so a chunked (length-less) upload cannot balloon memory:
+    # the docker API still needs the whole tar in memory, so cap it early.
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > config.MAX_TRANSFER_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"payload larger than {config.MAX_TRANSFER_BYTES} bytes",
+            )
+        chunks.append(chunk)
+    body = b"".join(chunks)
     if not body:
         raise HTTPException(status_code=400, detail="empty body")
     written = await asyncio.to_thread(
@@ -1166,7 +1191,9 @@ async def port_proxy(sid: str, port: str, path: str, request: Request) -> Respon
 
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_HEADERS}
     body = await request.body()
-    client = httpx.AsyncClient(timeout=config.PORT_PROXY_TIMEOUT, follow_redirects=False)
+    client = getattr(request.app.state, "http", None) or httpx.AsyncClient(
+        timeout=config.PORT_PROXY_TIMEOUT
+    )
     try:
         upstream_request = client.build_request(
             request.method, target, headers=headers, content=body
@@ -1183,7 +1210,6 @@ async def port_proxy(sid: str, port: str, path: str, request: Request) -> Respon
 
     async def _close() -> None:
         await upstream.aclose()
-        await client.aclose()
 
     return StreamingResponse(
         upstream.aiter_raw(),
