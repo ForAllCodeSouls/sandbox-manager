@@ -84,6 +84,28 @@ services:
       SANDBOX_OIDC_SCOPE: "${SANDBOX_OIDC_SCOPE:-openid email profile}"
       SANDBOX_OIDC_GRANT_SCOPE: "${SANDBOX_OIDC_GRANT_SCOPE:-write}"
       SANDBOX_OIDC_ALLOWED_DOMAINS: "${SANDBOX_OIDC_ALLOWED_DOMAINS:-}"
+      # exec / transfer limits and timeouts
+      SANDBOX_MAX_OUTPUT_BYTES: "${SANDBOX_MAX_OUTPUT_BYTES:-400000}"
+      SANDBOX_MAX_TRANSFER_BYTES: "${SANDBOX_MAX_TRANSFER_BYTES:-33554432}"
+      SANDBOX_EXEC_DEFAULT_TIMEOUT: "${SANDBOX_EXEC_DEFAULT_TIMEOUT:-120}"
+      SANDBOX_EXEC_MAX_TIMEOUT: "${SANDBOX_EXEC_MAX_TIMEOUT:-1800}"
+      SANDBOX_PORT_PROXY_TIMEOUT: "${SANDBOX_PORT_PROXY_TIMEOUT:-30}"
+      SANDBOX_WEBHOOK_TIMEOUT: "${SANDBOX_WEBHOOK_TIMEOUT:-8}"
+      # side channels: everything lives under the /data volume
+      SANDBOX_AUDIT_JSONL: "${SANDBOX_AUDIT_JSONL:-/data/audit.jsonl}"
+      SANDBOX_AUDIT_JSONL_MAX_BYTES: "${SANDBOX_AUDIT_JSONL_MAX_BYTES:-33554432}"
+      SANDBOX_AUDIT_LIMIT: "${SANDBOX_AUDIT_LIMIT:-20000}"
+      SANDBOX_RECORD_DIR: "${SANDBOX_RECORD_DIR:-/data/recordings}"
+      SANDBOX_RECORD_MAX_BYTES: "${SANDBOX_RECORD_MAX_BYTES:-16777216}"
+      SANDBOX_BACKUP_DIR: "${SANDBOX_BACKUP_DIR:-/data/backups}"
+      # naming and plumbing
+      SANDBOX_NAME_PREFIX: "${SANDBOX_NAME_PREFIX:-sbx}"
+      SANDBOX_TERMINAL_SHELL: "${SANDBOX_TERMINAL_SHELL:-/bin/bash}"
+      SANDBOX_SSH_PORT: "${SANDBOX_SSH_PORT:-2222}"
+      SANDBOX_TLS_SELF_SIGNED: "${SANDBOX_TLS_SELF_SIGNED:-true}"
+      SANDBOX_SELF_CONTAINER: "${SANDBOX_SELF_CONTAINER:-}"
+      # extra templates as JSON, e.g. {"go":{"image":"golang:1.23","description":"Go toolchain"}}
+      SANDBOX_TEMPLATES: "${SANDBOX_TEMPLATES:-}"
     volumes:
       # the manager is the only component allowed to touch the docker engine
       - /var/run/docker.sock:/var/run/docker.sock:rw

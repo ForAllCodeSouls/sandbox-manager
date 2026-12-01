@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import re
+import json
 import io
 import logging
 import secrets
@@ -109,7 +111,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.4.1",
+    version="1.4.4",
     lifespan=lifespan,
 )
 
@@ -225,7 +227,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.4.3",
+        "version": "1.4.4",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -882,60 +884,125 @@ def render_compose() -> Response:
     return PlainTextResponse(text, media_type="application/x-yaml")
 
 
+_ENV_TO_ATTR = {
+    "SANDBOX_API_KEY": "API_KEY",
+    "DOCKER_HOST": "DOCKER_HOST",
+    "SANDBOX_DB_PATH": "DB_PATH",
+    "SANDBOX_LOG_LEVEL": "LOG_LEVEL",
+    "SANDBOX_IMAGE": "IMAGE",
+    "SANDBOX_NAME_PREFIX": "NAME_PREFIX",
+    "SANDBOX_NETWORK": "SHARED_NETWORK",
+    "SANDBOX_ISOLATED_NETWORK": "ISOLATED_NETWORK",
+    "SANDBOX_NETWORK_EXTERNAL": "NETWORK_EXTERNAL",
+    "SANDBOX_DEFAULT_TTL": "DEFAULT_TTL",
+    "SANDBOX_MAX_TTL": "MAX_TTL",
+    "SANDBOX_GC_INTERVAL": "GC_INTERVAL",
+    "SANDBOX_MAX_TOTAL": "MAX_TOTAL",
+    "SANDBOX_DEFAULT_CPUS": "DEFAULT_CPUS",
+    "SANDBOX_DEFAULT_MEMORY": "DEFAULT_MEMORY",
+    "SANDBOX_DEFAULT_PIDS": "DEFAULT_PIDS",
+    "SANDBOX_READ_ONLY": "READ_ONLY",
+    "SANDBOX_HARDEN_EGRESS": "HARDEN_EGRESS",
+    "SANDBOX_AUTO_UPDATE": "AUTO_UPDATE",
+    "SANDBOX_AUTO_UPDATE_RESTART": "AUTO_UPDATE_RESTART",
+    "SANDBOX_UPDATE_INTERVAL": "UPDATE_INTERVAL",
+    "SANDBOX_MANAGER_IMAGE": "MANAGER_IMAGE",
+    "SANDBOX_SELF_CONTAINER": "SELF_CONTAINER_ID",
+    "SANDBOX_SSH_ENABLED": "SSH_ENABLED",
+    "SANDBOX_SSH_PORT": "SSH_PORT",
+    "SANDBOX_SSH_BIND": "SSH_BIND",
+    "SANDBOX_SSH_HOST": "SSH_HOST",
+    "SANDBOX_MAX_OUTPUT_BYTES": "MAX_OUTPUT_BYTES",
+    "SANDBOX_MAX_TRANSFER_BYTES": "MAX_TRANSFER_BYTES",
+    "SANDBOX_EXEC_DEFAULT_TIMEOUT": "EXEC_DEFAULT_TIMEOUT",
+    "SANDBOX_EXEC_MAX_TIMEOUT": "EXEC_MAX_TIMEOUT",
+    "SANDBOX_TERMINAL_ENABLED": "TERMINAL_ENABLED",
+    "SANDBOX_TERMINAL_SHELL": "TERMINAL_SHELL",
+    "SANDBOX_SNAPSHOT_DIR": "SNAPSHOT_DIR",
+    "SANDBOX_SNAPSHOT_VOLUME": "SNAPSHOT_VOLUME",
+    "SANDBOX_SNAPSHOT_TTL": "SNAPSHOT_TTL",
+    "SANDBOX_SNAPSHOT_MAX_BYTES": "SNAPSHOT_MAX_BYTES",
+    "SANDBOX_S3_BUCKET": "S3_BUCKET",
+    "SANDBOX_S3_PREFIX": "S3_PREFIX",
+    "SANDBOX_S3_REGION": "S3_REGION",
+    "SANDBOX_S3_ENDPOINT": "S3_ENDPOINT",
+    "SANDBOX_S3_ACCESS_KEY": "S3_ACCESS_KEY",
+    "SANDBOX_S3_SECRET_KEY": "S3_SECRET_KEY",
+    "SANDBOX_TLS": "TLS_ENABLED",
+    "SANDBOX_TLS_CERT": "TLS_CERT",
+    "SANDBOX_TLS_KEY": "TLS_KEY",
+    "SANDBOX_TLS_SELF_SIGNED": "TLS_SELF_SIGNED",
+    "SANDBOX_TLS_HOSTS": "TLS_HOSTS",
+    "SANDBOX_PLAIN_PORT": "PLAIN_PORT",
+    "SANDBOX_METRICS_ENABLED": "METRICS_ENABLED",
+    "SANDBOX_AUDIT_ENABLED": "AUDIT_ENABLED",
+    "SANDBOX_AUDIT_LIMIT": "AUDIT_LIMIT",
+    "SANDBOX_KEY_MAX_SANDBOXES": "KEY_MAX_SANDBOXES",
+    "SANDBOX_KEY_MAX_TTL": "KEY_MAX_TTL",
+    "SANDBOX_KEY_RPM": "KEY_RPM",
+    "SANDBOX_IDLE_STOP": "IDLE_STOP",
+    "SANDBOX_IDLE_SECONDS": "IDLE_SECONDS",
+    "SANDBOX_IDLE_CHECK": "IDLE_CHECK",
+    "SANDBOX_KEEP_IMAGES": "KEEP_IMAGES",
+    "SANDBOX_DISK_WARN_PERCENT": "DISK_WARN_PERCENT",
+    "SANDBOX_COMPOSE_PATH": "COMPOSE_PATH",
+    "SANDBOX_NODE": "NODE_NAME",
+    "SANDBOX_PORT_PROXY": "PORT_PROXY_ENABLED",
+    "SANDBOX_PORT_PROXY_TIMEOUT": "PORT_PROXY_TIMEOUT",
+    "SANDBOX_SNAPSHOT_ON_DELETE": "SNAPSHOT_ON_DELETE",
+    "SANDBOX_SESSION_SECRET_PATH": "SESSION_SECRET_PATH",
+    "SANDBOX_AUDIT_JSONL": "AUDIT_JSONL_PATH",
+    "SANDBOX_AUDIT_JSONL_MAX_BYTES": "AUDIT_JSONL_MAX_BYTES",
+    "SANDBOX_AUDIT_SINK": "AUDIT_SINK",
+    "SANDBOX_ALERT_WEBHOOK": "ALERT_WEBHOOK",
+    "SANDBOX_WEBHOOK_TIMEOUT": "WEBHOOK_TIMEOUT",
+    "SANDBOX_RECORD_TERMINAL": "RECORD_ENABLED",
+    "SANDBOX_RECORD_DIR": "RECORD_DIR",
+    "SANDBOX_RECORD_MAX_BYTES": "RECORD_MAX_BYTES",
+    "SANDBOX_BACKUP_DIR": "BACKUP_DIR",
+    "SANDBOX_BACKUP_KEEP": "BACKUP_KEEP",
+    "SANDBOX_BACKUP_INTERVAL": "BACKUP_INTERVAL",
+    "SANDBOX_PORT_PROXY_WS": "PORT_PROXY_WS",
+    "SANDBOX_PORT_PROXY_RPM": "PORT_PROXY_RPM",
+    "SANDBOX_OIDC_ENABLED": "OIDC_ENABLED",
+    "SANDBOX_OIDC_ISSUER": "OIDC_ISSUER",
+    "SANDBOX_OIDC_CLIENT_ID": "OIDC_CLIENT_ID",
+    "SANDBOX_OIDC_CLIENT_SECRET": "OIDC_CLIENT_SECRET",
+    "SANDBOX_OIDC_REDIRECT_URI": "OIDC_REDIRECT_URI",
+    "SANDBOX_OIDC_SCOPE": "OIDC_SCOPE",
+    "SANDBOX_OIDC_GRANT_SCOPE": "OIDC_GRANT_SCOPE",
+    "SANDBOX_OIDC_ALLOWED_DOMAINS": "OIDC_ALLOWED_DOMAINS",
+}
+
+
+def _scalar(value) -> str:
+    """Raw text for substitution: the template already carries the YAML quoting."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    return str(value)
+
+
 def compose_text() -> str:
-    env_lines = [
-        f"      SANDBOX_API_KEY: {config.API_KEY}",
-        f"      SANDBOX_IMAGE: {config.IMAGE}",
-        f"      SANDBOX_DEFAULT_TTL: {config.DEFAULT_TTL}",
-        f"      SANDBOX_MAX_TTL: {config.MAX_TTL}",
-        f"      SANDBOX_MAX_TOTAL: {config.MAX_TOTAL}",
-        f"      SANDBOX_IDLE_STOP: {str(config.IDLE_STOP).lower()}",
-        f"      SANDBOX_IDLE_SECONDS: {config.IDLE_SECONDS}",
-        f"      SANDBOX_KEY_MAX_SANDBOXES: {config.KEY_MAX_SANDBOXES}",
-        f"      SANDBOX_KEY_MAX_TTL: {config.KEY_MAX_TTL}",
-        f"      SANDBOX_KEY_RPM: {config.KEY_RPM}",
-        f"      SANDBOX_SNAPSHOT_TTL: {config.SNAPSHOT_TTL}",
-        f"      SANDBOX_SNAPSHOT_ON_DELETE: {str(config.SNAPSHOT_ON_DELETE).lower()}",
-        f"      SANDBOX_SNAPSHOT_VOLUME: {config.SNAPSHOT_VOLUME}",
-        f"      SANDBOX_TERMINAL_ENABLED: {str(config.TERMINAL_ENABLED).lower()}",
-        f"      SANDBOX_PORT_PROXY: {str(config.PORT_PROXY_ENABLED).lower()}",
-        f"      SANDBOX_TLS: {str(config.TLS_ENABLED).lower()}",
-        f"      SANDBOX_PLAIN_PORT: {config.PLAIN_PORT}",
-        f"      SANDBOX_AUTO_UPDATE: {str(config.AUTO_UPDATE).lower()}",
-        f"      SANDBOX_AUTO_UPDATE_RESTART: {str(config.AUTO_UPDATE_RESTART).lower()}",
-        f"      SANDBOX_METRICS_ENABLED: {str(config.METRICS_ENABLED).lower()}",
-        f"      SANDBOX_AUDIT_ENABLED: {str(config.AUDIT_ENABLED).lower()}",
-        f"      SANDBOX_AUDIT_SINK: {config.AUDIT_SINK}",
-        f"      SANDBOX_ALERT_WEBHOOK: {config.ALERT_WEBHOOK}",
-        f"      SANDBOX_RECORD_TERMINAL: {str(config.RECORD_ENABLED).lower()}",
-        f"      SANDBOX_BACKUP_KEEP: {config.BACKUP_KEEP}",
-        f"      SANDBOX_BACKUP_INTERVAL: {config.BACKUP_INTERVAL}",
-        f"      SANDBOX_PORT_PROXY_WS: {str(config.PORT_PROXY_WS).lower()}",
-        f"      SANDBOX_PORT_PROXY_RPM: {config.PORT_PROXY_RPM}",
-        f"      SANDBOX_KEEP_IMAGES: {config.KEEP_IMAGES}",
-        f"      SANDBOX_OIDC_ENABLED: {str(config.OIDC_ENABLED).lower()}",
-        f"      SANDBOX_OIDC_ISSUER: {config.OIDC_ISSUER}",
-        f"      SANDBOX_OIDC_CLIENT_ID: {config.OIDC_CLIENT_ID}",
-        f"      SANDBOX_OIDC_GRANT_SCOPE: {config.OIDC_GRANT_SCOPE}",
-    ]
-    ports = ["      - \"55221:8000\""]
-    if config.TLS_ENABLED:
-        ports.append(f"      - \"{config.PLAIN_PORT}:{config.PLAIN_PORT}\"")
+    """Render the shipped docker-compose.yml with live values, so copying it undoes drift."""
+    template = (Path(__file__).with_name("compose.template.yaml")).read_text(encoding="utf-8")
+
+    def _sub(match: "re.Match") -> str:
+        name, op, default = match.group(1), match.group(2), match.group(3)
+        attr = _ENV_TO_ATTR.get(name)
+        value = _scalar(getattr(config, attr)) if attr and hasattr(config, attr) else ""
+        if value == "" and default is not None and op == "-":
+            return default
+        if value == "" and op == "?":
+            return ""
+        return value
+
+    text = re.sub(r"\$\{([A-Z0-9_]+)(?::([-?])([^}]*))?\}", _sub, template)
     return (
         "# Rendered by GET /api/compose from the running configuration.\n"
         "# Copy this over your stack's compose.yaml to undo drift, then `docker compose up -d`.\n"
-        "services:\n"
-        "  sandbox-manager:\n"
-        f"    image: {config.MANAGER_IMAGE}\n"
-        "    restart: unless-stopped\n"
-        "    environment:\n"
-        + "\n".join(env_lines)
-        + "\n    volumes:\n"
-        "      - /var/run/docker.sock:/var/run/docker.sock\n"
-        "      - sandbox-data:/data\n"
-        "    ports:\n"
-        + "\n".join(ports)
-        + "\nvolumes:\n  sandbox-data:\n"
+        + text
     )
 
 

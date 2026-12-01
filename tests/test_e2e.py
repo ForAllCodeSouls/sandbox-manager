@@ -12,6 +12,7 @@ plus the HTTP layer (auth, validation, raw body upload).
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -480,7 +481,15 @@ def main() -> None:
 
     r = api.get("/api/compose", headers=AUTH)
     check("compose is rendered from the running config",
-          r.status_code == 200 and "services:" in r.text and "sandbox-manager:" in r.text, r.text[:80])
+          r.status_code == 200 and "services:" in r.text and "  manager:" in r.text, r.text[:80])
+    import yaml as _yaml
+    rendered_env = _yaml.safe_load(r.text.split("\n", 2)[2])["services"]["manager"]["environment"]
+    shipped_env = _yaml.safe_load((root / "docker-compose.yml").read_text())["services"]["manager"]["environment"]
+    check("rendered compose covers every shipped env var",
+          set(shipped_env) - set(rendered_env) == set(), sorted(set(shipped_env) - set(rendered_env)))
+    check("rendered compose keeps the snapshot volume",
+          "sandbox-manager-snapshots:/data/snapshots" in r.text)
+    check("rendered compose keeps the plain-http port", ":8001:8001" in r.text)
     r = api.get("/api/maintenance", headers=AUTH)
     check("maintenance reports disk and idle policy",
           r.status_code == 200 and "disk" in r.json() and "idle_stop" in r.json(), r.text[:80])
