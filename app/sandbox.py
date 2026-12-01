@@ -516,6 +516,7 @@ class SandboxManager:
             raise SandboxError(f"cannot thaw sandbox: {scrub(exc)}", 500) from exc
         self._give_time_back(record, slep)
         self._note_activity(sid)
+        self._invalidate_status()
         return {"id": sid, "status": container.status, "changed": True}
 
     def _give_time_back(self, record: dict, slept_from: int) -> int:
