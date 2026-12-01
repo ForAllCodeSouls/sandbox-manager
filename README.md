@@ -231,6 +231,17 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | `SANDBOX_PLAIN_PORT` | `8001` | HTTP→HTTPS 跳转监听端口 |
 | `SANDBOX_METRICS_ENABLED` | `true` | `GET /metrics`（Prometheus 文本格式，免鉴权，建议防火墙收紧） |
 | `SANDBOX_AUDIT_ENABLED` | `true` | 每个 `/api/*` 调用都落 sqlite 审计（actor / path / status / 耗时，自动裁到 2 万行） |
+| `SANDBOX_KEY_MAX_SANDBOXES` / `SANDBOX_KEY_MAX_TTL` / `SANDBOX_KEY_RPM` | `0` | 新签 key 的默认配额：沙箱个数、TTL 上限、每分钟请求数；0 = 不限，签发时可用同名 JSON 字段覆盖 |
+| `SANDBOX_IDLE_STOP` | `true` | 长时间无 exec/文件/终端操作的沙箱原地 `stop`（卷保留），下次操作自动 `start` 并把这期间的时间补回 TTL |
+| `SANDBOX_IDLE_SECONDS` / `SANDBOX_IDLE_CHECK` | `1800` / `60` | 空闲判定阈值与扫描间隔（秒） |
+| `SANDBOX_KEEP_IMAGES` | `2` | 维护接口保留的运行时镜像 tag 数量提示 |
+| `SANDBOX_DISK_WARN_PERCENT` | `80` | `/data` 或 `/var/lib/docker` 超过该比例时 `GET /api/maintenance` 报 `disk_pressure` |
+| `SANDBOX_SNAPSHOT_TTL` | `0` | 快照保留秒数，0 = 永久；GC 每轮顺手清理过期归档 |
+| `SANDBOX_SNAPSHOT_ON_DELETE` | `false` | `true` = 销毁沙箱前自动打一个 `pre-delete-*` 快照 |
+| `SANDBOX_PORT_PROXY` | `true` | 开 `/p/{sandbox}/{port}/...` 反向代理，把沙箱内 Web 服务暴露到控制台同端口 |
+| `SANDBOX_NODE` | `local` | 节点名，出现在 `/api/info` 与维护报表里 |
+| `SANDBOX_COMPOSE_PATH` | `/data/compose.rendered.yaml` | `GET /api/compose` 生成的 compose 落盘位置，用于修漂移 |
+| `SANDBOX_SESSION_SECRET_PATH` | `/data/session.secret` | 控制台会话 cookie 的签名密钥，缺失时自动生成（0600） |
 | `SANDBOX_TEMPLATES` | 空 | JSON 覆盖模板表，默认 `base` / `python` / `node` |
 
 ### 3.1 多 key 与 scope
@@ -261,6 +272,20 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 
 ---
 
+### 3.3 配额、空闲停机、反代与维护
+
+**按 key 配额**：`POST /api/keys` 可带 `max_sandboxes`、`max_ttl`、`rpm`（0 = 不限）。沙箱按创建者的 key label 记账，超配额返回 `429`；`max_ttl` 会把请求里的 TTL 压到上限；`rpm` 是每 key 每分钟滑动窗口计数。
+
+**空闲停机**：`SANDBOX_IDLE_STOP=true` 时，GC 每 `SANDBOX_IDLE_CHECK` 秒扫一遍，把超过 `SANDBOX_IDLE_SECONDS` 没有 exec / 文件 / 终端活动的沙箱 `stop` 掉（卷和记录都留着，状态显示 `exited`）。下次 exec、读写文件或开终端时自动 `start`，并把睡过去的时间补回 `expires_at`，所以暂停不吃 TTL。开着终端不会被动停。
+
+**端口反代**：沙箱里跑 `python -m http.server 8080` 之后，直接访问 `/p/{id}/8080/`，不必在宿主上发布端口。反代只走 docker 网络内的容器 IP，鉴权照旧（Bearer 或会话 cookie）。
+
+**维护**：`GET /api/maintenance` 给出 `/data` 和 `/var/lib/docker` 的占用、镜像/卷体积和 `disk_pressure`；`POST /api/maintenance/prune` 删除 dangling 镜像与超过 `SANDBOX_SNAPSHOT_TTL` 的快照（支持 `dry_run`）。控制台右上角「维护」按钮就是这两个接口，顺带把渲染好的 compose 展示出来。
+
+**会话 cookie**：控制台保存 key 时会顺手 `POST /api/session` 换一枚 HttpOnly + SameSite=Lax 的 cookie（`SANDBOX_TLS=true` 时自动加 `Secure`），之后刷新页面即使 localStorage 被清也能用；key 被吊销时 cookie 一并失效。
+
+---
+
 ## 4. Web 控制台
 
 地址 `http://<host>:55221`。
@@ -275,6 +300,8 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 - **监控**：顶栏「监控」每 2 秒刷 `/api/host` + 每个沙箱的 `/api/sandboxes/{id}/stats`，CPU/内存进度条
 - **密钥**：顶栏「密钥」签发/吊销，选 `read` / `write` / `admin`
 - **快照**：卡片「快照」打点、列表、回滚（`confirm` 二次确认）、删除
+- **日志**：卡片「日志」看该容器最近 200 行 stdout/stderr（带 docker 时间戳）
+- **维护**：顶栏「维护」显示磁盘水位、悬空镜像/过期快照清理（支持试清理）和渲染好的 compose
 - **模板**：新建弹窗里选 `base` / `python` / `node`，直接拿到预装栈的镜像
 
 分享链路：卡片上点「分享」→ 生成 `http://<host>:55221/s/<token>` → 对方打开是同一套界面的**分享模式**，只能执行命令和读写文件，没有新建、没有删除、没有续期、看不到 SSH 私钥。重新生成会让旧链接立即失效，也可以单独撤销。
@@ -317,6 +344,14 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 | POST | `/api/sandboxes/{id}/terminal` | 领一张 60 秒一次性终端票据（`{"ticket","ws_path"}`，write scope） |
 | WS | `/ws/term/{id}?ticket=...` | 浏览器终端：二进制帧是按键，文本帧 `{"type":"resize","cols":..,"rows":..}` 改窗口；`?key=` 仍兼容脚本 |
 | GET | `/metrics` | Prometheus 指标（`sandbox_manager_requests_total` 等） |
+| GET | `/api/sandboxes/{id}/logs?tail=200` | 容器 stdout/stderr（带 docker 时间戳，`?since=` 可替代 tail） |
+| GET | `/api/maintenance` | 磁盘水位、镜像/卷占用、空闲停机与快照保留策略 |
+| POST | `/api/maintenance/prune` | `{"images":true,"snapshots":true,"dry_run":false}` 清悬空镜像 + 过期快照，返回释放字节 |
+| GET | `/api/audit/export?format=csv` | 审计导出（`since` / `until` / `actor` / `limit`，支持 `format=json`） |
+| POST/DELETE | `/api/session` | `{"key":"..."}` 换一枚 HttpOnly 会话 cookie / 退出登录（控制台不再把 key 留在 localStorage） |
+| GET | `/api/compose` | 按当前运行配置渲染 compose（落盘 `SANDBOX_COMPOSE_PATH`），用来修自更新后的漂移 |
+| GET | `/api/snapshots/{id}/diff?other=` | 快照与当前沙箱（或另一快照）相比的新增/删除文件 |
+| ANY | `/p/{id}/{port}/{path}` | 反代到沙箱内的 HTTP 服务，鉴权规则同 `/api/*`（cookie 也可） |
 
 ```bash
 export API=http://127.0.0.1:55221 KEY=<你的 key>
@@ -370,6 +405,19 @@ python3 scripts/sandboxctl.py put <id> ./app.py app.py
 python3 scripts/sandboxctl.py get <id> app.py ./back.py
 python3 scripts/sandboxctl.py ssh <id>
 python3 scripts/sandboxctl.py rm <id>
+```
+
+`cli/sbx` 是另一个更短的命令行（只需要 `requests`），覆盖新接口：
+
+```bash
+export SANDBOX_URL=http://<host>:55221 SANDBOX_API_KEY=<你的 key>
+./cli/sbx ls
+./cli/sbx new --name demo --ttl 2h
+./cli/sbx sh <id> 'uname -a'
+./cli/sbx logs <id> --tail 50
+./cli/sbx snap <id> --label before-refactor
+./cli/sbx prune --dry-run
+./cli/sbx compose > compose.yaml
 ```
 
 ### 6.3 SSH / scp / sftp

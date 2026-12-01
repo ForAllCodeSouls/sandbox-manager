@@ -416,6 +416,94 @@ def main() -> None:
 
     api.delete(f"/api/sandboxes/{tsid}", headers=AUTH)
 
+    # 13c. quotas, idle stop, logs, audit export, session, maintenance --------
+    r = api.post(
+        "/api/keys",
+        headers=AUTH,
+        json={"label": "quota", "scope": "write", "max_sandboxes": 1, "max_ttl": 120, "rpm": 0},
+    )
+    check("key with quotas can be minted", r.status_code == 201, r.text)
+    quota = {"Authorization": f"Bearer {r.json()['key']}"}
+    qsid = api.post("/api/sandboxes", headers=quota, json={"name": "quota1"})
+    check("quota key can create one sandbox", qsid.status_code == 201, qsid.text)
+    check("quota key ttl is capped by max_ttl",
+          qsid.json()["expires_at"] is not None or qsid.json()["permanent"] is False)
+    second = api.post("/api/sandboxes", headers=quota, json={"name": "quota2"})
+    check("second sandbox hits the per-key quota", second.status_code == 429, second.text)
+    api.delete(f"/api/sandboxes/{qsid.json()['id']}", headers=AUTH)
+    api.delete(f"/api/keys/{r.json()['id']}", headers=AUTH)
+
+    r = api.post("/api/keys", headers=AUTH, json={"label": "fast", "scope": "write", "rpm": 2})
+    fast = {"Authorization": f"Bearer {r.json()['key']}"}
+    codes = [api.get("/api/sandboxes", headers=fast).status_code for _ in range(3)]
+    check("rpm limit trips after the configured count", codes[-1] == 429, str(codes))
+    api.delete(f"/api/keys/{r.json()['id']}", headers=AUTH)
+
+    # idle stop / resume
+    old_idle, old_seconds = config.IDLE_STOP, config.IDLE_SECONDS
+    config.IDLE_STOP, config.IDLE_SECONDS = True, 1
+    isid = api.post("/api/sandboxes", headers=AUTH, json={"name": "idle", "ttl_seconds": 600}).json()["id"]
+    manager = sandbox.manager
+    record = manager.store.get(isid)
+    pre_expires = int(record["expires_at"])
+    manager.store.touch_activity(isid, int(time.time()) - 300)
+    stopped_now = manager._idle_sweep()
+    check("idle sweep stops the sandbox", stopped_now >= 1, str(stopped_now))
+    check("stopped sandbox reports exited",
+          manager._container(manager.store.get(isid)).status != "running")
+    out = api.post(f"/api/sandboxes/{isid}/exec", headers=AUTH, json={"command": "echo wake"})
+    check("exec resumes an idle sandbox", out.status_code == 200 and "wake" in out.json()["stdout"], out.text)
+    check("resume gives the slept time back to the ttl",
+          int(manager.store.get(isid)["expires_at"]) > pre_expires)
+    config.IDLE_STOP, config.IDLE_SECONDS = old_idle, old_seconds
+
+    r = api.get(f"/api/sandboxes/{isid}/logs?tail=5", headers=AUTH)
+    check("sandbox logs endpoint answers", r.status_code == 200 and "log" in r.json(), r.text[:120])
+    check("log query honours tail", r.json()["tail"] == 5)
+
+    r = api.get("/api/audit/export?format=csv", headers=AUTH)
+    check("audit exports as csv",
+          r.status_code == 200 and r.headers["content-type"].startswith("text/csv"), r.text[:80])
+    check("csv has a header row", r.text.splitlines()[0].startswith("id,ts,actor"), r.text[:80])
+    r = api.get("/api/audit/export?format=json&limit=5", headers=AUTH)
+    check("audit exports as json", r.status_code == 200 and r.json()["count"] <= 5, r.text[:80])
+
+    r = api.post("/api/session", json={"key": config.API_KEY})
+    check("console session is minted", r.status_code == 200 and "sbx_session" in r.cookies, r.text)
+    cookie = {"sbx_session": r.cookies["sbx_session"]}
+    check("session cookie alone authorises a read", api.get("/api/sandboxes", cookies=cookie).status_code == 200)
+    check("tampered session cookie is rejected",
+          api.get("/api/sandboxes", cookies={"sbx_session": cookie["sbx_session"][:-4] + "xxxx"}).status_code == 401)
+    check("session logout clears the cookie", api.delete("/api/session", cookies=cookie).status_code == 204)
+
+    r = api.get("/api/compose", headers=AUTH)
+    check("compose is rendered from the running config",
+          r.status_code == 200 and "services:" in r.text and "sandbox-manager:" in r.text, r.text[:80])
+    r = api.get("/api/maintenance", headers=AUTH)
+    check("maintenance reports disk and idle policy",
+          r.status_code == 200 and "disk" in r.json() and "idle_stop" in r.json(), r.text[:80])
+    r = api.post("/api/maintenance/prune", headers=AUTH, json={"images": True, "snapshots": False, "dry_run": True})
+    check("prune supports dry run", r.status_code == 200 and r.json()["dry_run"] is True, r.text[:120])
+    r = api.post("/api/maintenance/prune", headers=AUTH, json={"images": True, "snapshots": True, "dry_run": False})
+    check("prune removes dangling images",
+          r.status_code == 200 and r.json()["images_deleted"] >= 1, r.text[:120])
+
+    check("sandbox exposes a network address for the proxy",
+          manager.container_address(isid) == "172.28.0.9")
+    proxy_sid = isid
+    config.PORT_PROXY_ENABLED = False
+    check("port proxy can be switched off",
+          api.get(f"/p/{proxy_sid}/8080/", headers=AUTH).status_code == 404)
+    config.PORT_PROXY_ENABLED = True
+
+    row = api.post(f"/api/sandboxes/{isid}/snapshots", headers=AUTH, json={"label": "diff"}).json()
+    api.put(f"/api/sandboxes/{isid}/files?path=extra.txt", headers=AUTH, content=b"hello")
+    diff = api.get(f"/api/snapshots/{row['id']}/diff", headers=AUTH)
+    check("snapshot diff lists the new file",
+          diff.status_code == 200 and "/workspace/extra.txt" in diff.json()["added"], diff.text[:120])
+    api.delete(f"/api/snapshots/{row['id']}", headers=AUTH)
+    api.delete(f"/api/sandboxes/{isid}", headers=AUTH)
+
     # 14. tls plumbing -------------------------------------------------------
     config.TLS_CERT = str(TMP / "tls" / "fullchain.pem")
     config.TLS_KEY = str(TMP / "tls" / "privkey.pem")

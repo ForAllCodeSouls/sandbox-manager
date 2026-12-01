@@ -15,7 +15,10 @@ TLS, delete). A key with ``write`` implies ``read``; ``admin`` implies both.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
+import os
 import secrets
 import threading
 import time
@@ -28,6 +31,9 @@ from . import config
 
 SCOPES = ("read", "write", "admin")
 _RANK = {"read": 1, "write": 2, "admin": 3}
+
+SESSION_COOKIE = "sbx_session"
+SESSION_TTL = 12 * 3600
 
 
 def scope_allows(have: str, need: str) -> bool:
@@ -48,8 +54,11 @@ def mint_key() -> tuple[str, str, str]:
 class Principal:
     label: str
     scope: str
-    source: str  # "env" | "key"
+    source: str  # "env" | "key" | "ticket" | "session"
     key_id: Optional[str] = None
+    max_sandboxes: Optional[int] = None
+    max_ttl: Optional[int] = None
+    rpm: Optional[int] = None
 
 
 ENV_PRINCIPAL = Principal(label="bootstrap", scope="admin", source="env")
@@ -58,6 +67,9 @@ _FAILS: dict[str, list[float]] = {}
 _FAIL_LOCK = threading.Lock()
 _WINDOW = 60.0
 _MAX_FAILS = 10
+
+_CALLS: dict[str, list[float]] = {}
+_CALL_LOCK = threading.Lock()
 
 
 def _client_ip(request: Request) -> str:
@@ -85,6 +97,36 @@ def _token(request: Request) -> str:
     return request.headers.get("x-api-key", "").strip()
 
 
+def _principal_from_row(row: dict) -> Principal:
+    return Principal(
+        label=row["label"],
+        scope=row["scope"],
+        source="key",
+        key_id=row["id"],
+        max_sandboxes=row.get("max_sandboxes") or None,
+        max_ttl=row.get("max_ttl") or None,
+        rpm=row.get("rpm") or None,
+    )
+
+
+def _rate_limit(who: Principal) -> None:
+    """Sliding one-minute window per principal, only when the key sets `rpm`."""
+    if not who.rpm:
+        return
+    ident = who.key_id or who.label
+    now = time.time()
+    with _CALL_LOCK:
+        hits = [t for t in _CALLS.get(ident, []) if now - t < 60.0]
+        if len(hits) >= int(who.rpm):
+            _CALLS[ident] = hits
+            raise HTTPException(
+                status_code=429,
+                detail=f"rate limit reached ({who.rpm} requests per minute for '{who.label}')",
+            )
+        hits.append(now)
+        _CALLS[ident] = hits
+
+
 def resolve(request: Request) -> Optional[Principal]:
     """Who is calling, or None when the key is unknown."""
     token = _token(request)
@@ -104,7 +146,7 @@ def resolve(request: Request) -> Optional[Principal]:
     if not secrets.compare_digest(row["hash"], hash_key(token)):
         return None
     store.touch_key(row["id"], int(time.time()))
-    return Principal(label=row["label"], scope=row["scope"], source="key", key_id=row["id"])
+    return _principal_from_row(row)
 
 
 def authenticate_token(token: str) -> Optional[Principal]:
@@ -121,7 +163,86 @@ def authenticate_token(token: str) -> Optional[Principal]:
     if row is None or not secrets.compare_digest(row["hash"], hash_key(token)):
         return None
     store.touch_key(row["id"], int(time.time()))
-    return Principal(label=row["label"], scope=row["scope"], source="key", key_id=row["id"])
+    return _principal_from_row(row)
+
+
+# ---------------------------------------------------------------- console session
+# The browser console should not keep the raw API key in localStorage forever:
+# POST /api/session trades a valid key for a signed HttpOnly cookie.
+
+_SECRET_LOCK = threading.Lock()
+_SECRET_CACHE: list[bytes] = []
+
+
+def _session_secret() -> bytes:
+    with _SECRET_LOCK:
+        if _SECRET_CACHE:
+            return _SECRET_CACHE[0]
+        path = config.SESSION_SECRET_PATH
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read().strip()
+        except OSError:
+            data = b""
+        if len(data) < 32:
+            data = base64.urlsafe_b64encode(secrets.token_bytes(32)).strip()
+            try:
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                with open(path, "wb") as handle:
+                    handle.write(data)
+                os.chmod(path, 0o600)
+            except OSError:
+                pass  # read-only data dir: fall back to an in-memory secret
+        _SECRET_CACHE.append(data)
+        return data
+
+
+def _sign(payload: str) -> str:
+    digest = hmac.new(_session_secret(), payload.encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
+def issue_session(who: Principal) -> tuple[str, int]:
+    expires = int(time.time()) + SESSION_TTL
+    payload = "|".join([who.label, who.scope, who.key_id or "", str(expires), who.source])
+    token = base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=") + "." + _sign(payload)
+    return token, SESSION_TTL
+
+
+def read_session(token: str) -> Optional[Principal]:
+    token = (token or "").strip()
+    if "." not in token:
+        return None
+    body, signature = token.rsplit(".", 1)
+    try:
+        padded = body + "=" * (-len(body) % 4)
+        payload = base64.urlsafe_b64decode(padded.encode()).decode()
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not hmac.compare_digest(_sign(payload), signature):
+        return None
+    parts = payload.split("|")
+    if len(parts) != 5:
+        return None
+    label, scope, key_id, expires, source = parts
+    try:
+        if int(expires) < int(time.time()):
+            return None
+    except ValueError:
+        return None
+    # The session must not outlive the key it was minted from.
+    if key_id:
+        store = _store()
+        row = store.key_by_id(key_id)
+        if row is None or row.get("revoked_at"):
+            return None
+        principal = _principal_from_row(row)
+        principal.source = "session"
+        return principal
+    if source == "env":
+        principal = Principal(label=label, scope=scope, source="session")
+        return principal
+    return None
 
 
 _STORE_HOLDER: list = []
@@ -138,11 +259,18 @@ def _store():
 
 def principal(request: Request) -> Principal:
     """Dependency: any valid key (``read`` is the floor)."""
-    who = getattr(request.state, "principal", None) or resolve(request)
+    who = getattr(request.state, "principal", None)
+    if who is None:
+        who = resolve(request)
+    if who is None:
+        cookie = request.cookies.get(SESSION_COOKIE)
+        if cookie:
+            who = read_session(cookie)
     if who is None:
         _throttle(_client_ip(request))
         raise HTTPException(status_code=401, detail="invalid or missing API key")
     request.state.principal = who
+    _rate_limit(who)
     return who
 
 

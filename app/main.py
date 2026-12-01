@@ -8,6 +8,8 @@ can exist at once and rotation is a two-step dance instead of a restart.
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import logging
 import secrets
 import time
@@ -15,6 +17,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
+import httpx
 from fastapi import (
     Depends,
     FastAPI,
@@ -26,8 +29,9 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from . import auth, config, logbuf, metrics, terminal, tlsutil
 from .auth import (
@@ -43,9 +47,11 @@ from .models import (
     ExecRequest,
     ExecResult,
     KeyCreateRequest,
+    PruneRequest,
     RenewRequest,
     SandboxInfo,
     SandboxPublic,
+    SessionRequest,
     SnapshotRequest,
     SshInfo,
     TLSRequest,
@@ -95,7 +101,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.2.0",
+    version="1.3.0",
     lifespan=lifespan,
 )
 
@@ -208,8 +214,15 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.2.0",
-        "caller": {"label": who.label, "scope": who.scope},
+        "version": "1.3.0",
+        "node": config.NODE_NAME,
+        "caller": {
+            "label": who.label,
+            "scope": who.scope,
+            "max_sandboxes": who.max_sandboxes,
+            "max_ttl": who.max_ttl,
+            "rpm": who.rpm,
+        },
         "endpoints": {
             "POST /api/sandboxes": "create a throw-away sandbox (returns ssh private key once)",
             "GET /api/templates": "image presets available to create",
@@ -240,6 +253,15 @@ def api_info(request: Request) -> dict:
             "POST /api/tls": "generate a self-signed pair",
             "POST /api/sandboxes/{id}/terminal": "mint a 60s single-use websocket ticket",
             "/ws/term/{id}?ticket=": "interactive terminal over websocket (ticket or ?key=)",
+            "GET /api/sandboxes/{id}/logs": "container stdout/stderr (?tail=200 or ?since=)",
+            "GET /api/maintenance": "disk pressure, idle policy, snapshot retention",
+            "POST /api/maintenance/prune": "dangling images + expired snapshots (dry_run supported)",
+            "GET /api/audit/export": "audit trail as csv/json (?since=&until=&actor=)",
+            "POST /api/session": "trade a key for a HttpOnly console cookie",
+            "DELETE /api/session": "drop that cookie",
+            "GET /api/compose": "rendered compose file matching this build",
+            "GET /api/snapshots/{id}/diff": "added/removed files vs live or another snapshot",
+            "/p/{id}/{port}/": "http proxy to a service inside the sandbox",
         },
         "workspace": "/workspace",
         "tls": tel,
@@ -296,6 +318,9 @@ def list_keys() -> dict:
             "scope": row["scope"],
             "created_at": row["created_at"],
             "last_used_at": row["last_used_at"],
+            "max_sandboxes": row.get("max_sandboxes"),
+            "max_ttl": row.get("max_ttl"),
+            "rpm": row.get("rpm"),
             "bootstrap": False,
         }
         for row in rows
@@ -309,6 +334,9 @@ def list_keys() -> dict:
             "scope": "admin",
             "created_at": None,
             "last_used_at": None,
+            "max_sandboxes": None,
+            "max_ttl": None,
+            "rpm": None,
             "bootstrap": True,
         },
     )
@@ -319,6 +347,9 @@ def list_keys() -> dict:
 def create_key(req: KeyCreateRequest) -> dict:
     raw, digest, prefix = auth.mint_key()
     key_id = secrets.token_hex(8)
+    max_sandboxes = req.max_sandboxes if req.max_sandboxes is not None else config.KEY_MAX_SANDBOXES
+    max_ttl = req.max_ttl if req.max_ttl is not None else config.KEY_MAX_TTL
+    rpm = req.rpm if req.rpm is not None else config.KEY_RPM
     manager.store.insert_key(
         {
             "id": key_id,
@@ -327,6 +358,9 @@ def create_key(req: KeyCreateRequest) -> dict:
             "prefix": prefix,
             "scope": req.scope,
             "created_at": int(time.time()),
+            "max_sandboxes": max_sandboxes or None,
+            "max_ttl": max_ttl or None,
+            "rpm": rpm or None,
         }
     )
     log.info("issued API key '%s' (scope=%s)", req.label, req.scope)
@@ -335,6 +369,9 @@ def create_key(req: KeyCreateRequest) -> dict:
         "label": req.label,
         "scope": req.scope,
         "prefix": prefix,
+        "max_sandboxes": max_sandboxes or None,
+        "max_ttl": max_ttl or None,
+        "rpm": rpm or None,
         "key": raw,  # shown exactly once, never retrievable again
     }
 
@@ -390,9 +427,13 @@ def list_sandboxes(request: Request) -> list[SandboxInfo]:
     return [_rehost(info, request) for info in manager.list()]
 
 
-@app.post("/api/sandboxes", status_code=201, dependencies=[Depends(require_write)])
-def create_sandbox(req: CreateSandboxRequest, request: Request) -> dict:
-    info, private_key = manager.create(req)
+@app.post("/api/sandboxes", status_code=201)
+def create_sandbox(
+    req: CreateSandboxRequest,
+    request: Request,
+    who: Principal = Depends(require_write),
+) -> dict:
+    info, private_key = manager.create(req, principal=who)
     metrics.inc("sandbox_manager_sandboxes_created_total")
     payload = _rehost(info, request).model_dump()
     if payload.get("ssh") and private_key:
@@ -559,6 +600,162 @@ def delete_snapshot(snap_id: str) -> Response:
     return Response(status_code=204)
 
 
+@app.get("/api/snapshots/{snap_id}/diff", dependencies=[Depends(require_read)])
+def snapshot_diff(snap_id: str, other: Optional[str] = None) -> dict:
+    """Files added/removed since (or between) snapshots."""
+    return manager.snapshot_diff(snap_id, other)
+
+
+# --------------------------------------------------------------------- sandbox logs
+
+
+@app.get("/api/sandboxes/{sid}/logs", dependencies=[Depends(require_read)])
+def sandbox_logs(
+    sid: str,
+    tail: int = Query(default=200, ge=1, le=5000),
+    since: Optional[int] = Query(default=None, description="unix seconds; overrides tail"),
+) -> dict:
+    return manager.logs(sid, tail=tail, since=since)
+
+
+# --------------------------------------------------------------------- maintenance
+
+
+@app.get("/api/maintenance", dependencies=[Depends(require_read)])
+def maintenance_report() -> dict:
+    return {
+        "disk": manager.disk_report(),
+        "idle_stop": {"enabled": config.IDLE_STOP, "seconds": config.IDLE_SECONDS},
+        "snapshot_ttl": config.SNAPSHOT_TTL,
+        "keep_images": config.KEEP_IMAGES,
+    }
+
+
+@app.post("/api/maintenance/prune", dependencies=[Depends(require_admin)])
+def maintenance_prune(req: PruneRequest) -> dict:
+    return manager.prune(
+        images=req.images, snapshots_too=req.snapshots, dry_run=req.dry_run
+    )
+
+
+# --------------------------------------------------------------------- audit export
+
+
+@app.get("/api/audit/export", dependencies=[Depends(require_admin)])
+def audit_export(
+    format: str = Query(default="csv", pattern="^(csv|json)$"),
+    since: Optional[int] = None,
+    until: Optional[int] = None,
+    actor: Optional[str] = None,
+    limit: int = Query(default=50000, ge=1, le=100000),
+) -> Response:
+    rows = manager.store.audit_range(since=since, until=until, actor=actor, limit=limit)
+    if format == "json":
+        return JSONResponse({"items": rows, "count": len(rows)})
+    buffer = io.StringIO()
+    fields = ["id", "ts", "actor", "scope", "ip", "method", "path", "status", "ms"]
+    writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(row)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    return Response(
+        content=buffer.getvalue(),
+        media_type="text/csv",
+        headers={"content-disposition": f'attachment; filename="audit-{stamp}.csv"'},
+    )
+
+
+# --------------------------------------------------------------------- console session
+
+
+@app.post("/api/session")
+def open_session(req: SessionRequest, response: Response) -> dict:
+    """Trade an API key for a signed HttpOnly cookie (console never stores keys)."""
+    who = authenticate_token(req.key)
+    if who is None:
+        raise HTTPException(status_code=401, detail="invalid API key")
+    token, ttl = auth.issue_session(who)
+    response.set_cookie(
+        auth.SESSION_COOKIE,
+        token,
+        max_age=ttl,
+        httponly=True,
+        samesite="lax",
+        secure=config.TLS_ENABLED,
+        path="/",
+    )
+    return {"ok": True, "label": who.label, "scope": who.scope, "ttl": ttl}
+
+
+@app.delete("/api/session", status_code=204)
+def close_session(response: Response) -> Response:
+    response.delete_cookie(auth.SESSION_COOKIE, path="/")
+    response.status_code = 204
+    return response
+
+
+# --------------------------------------------------------------------- rendered compose
+
+
+@app.get("/api/compose", dependencies=[Depends(require_admin)])
+def render_compose() -> Response:
+    """A compose file that matches the running build, for drift repair."""
+    text = compose_text()
+    path = Path(config.COMPOSE_PATH)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        log.debug("cannot write %s: %s", path, exc)
+    return PlainTextResponse(text, media_type="application/x-yaml")
+
+
+def compose_text() -> str:
+    env_lines = [
+        f"      SANDBOX_API_KEY: {config.API_KEY}",
+        f"      SANDBOX_IMAGE: {config.IMAGE}",
+        f"      SANDBOX_DEFAULT_TTL: {config.DEFAULT_TTL}",
+        f"      SANDBOX_MAX_TTL: {config.MAX_TTL}",
+        f"      SANDBOX_MAX_TOTAL: {config.MAX_TOTAL}",
+        f"      SANDBOX_IDLE_STOP: {str(config.IDLE_STOP).lower()}",
+        f"      SANDBOX_IDLE_SECONDS: {config.IDLE_SECONDS}",
+        f"      SANDBOX_KEY_MAX_SANDBOXES: {config.KEY_MAX_SANDBOXES}",
+        f"      SANDBOX_KEY_MAX_TTL: {config.KEY_MAX_TTL}",
+        f"      SANDBOX_KEY_RPM: {config.KEY_RPM}",
+        f"      SANDBOX_SNAPSHOT_TTL: {config.SNAPSHOT_TTL}",
+        f"      SANDBOX_SNAPSHOT_ON_DELETE: {str(config.SNAPSHOT_ON_DELETE).lower()}",
+        f"      SANDBOX_SNAPSHOT_VOLUME: {config.SNAPSHOT_VOLUME}",
+        f"      SANDBOX_TERMINAL_ENABLED: {str(config.TERMINAL_ENABLED).lower()}",
+        f"      SANDBOX_PORT_PROXY: {str(config.PORT_PROXY_ENABLED).lower()}",
+        f"      SANDBOX_TLS: {str(config.TLS_ENABLED).lower()}",
+        f"      SANDBOX_PLAIN_PORT: {config.PLAIN_PORT}",
+        f"      SANDBOX_AUTO_UPDATE: {str(config.AUTO_UPDATE).lower()}",
+        f"      SANDBOX_AUTO_UPDATE_RESTART: {str(config.AUTO_UPDATE_RESTART).lower()}",
+        f"      SANDBOX_METRICS_ENABLED: {str(config.METRICS_ENABLED).lower()}",
+        f"      SANDBOX_AUDIT_ENABLED: {str(config.AUDIT_ENABLED).lower()}",
+    ]
+    ports = ["      - \"55221:8000\""]
+    if config.TLS_ENABLED:
+        ports.append(f"      - \"{config.PLAIN_PORT}:{config.PLAIN_PORT}\"")
+    return (
+        "# Rendered by GET /api/compose from the running configuration.\n"
+        "# Copy this over your stack's compose.yaml to undo drift, then `docker compose up -d`.\n"
+        "services:\n"
+        "  sandbox-manager:\n"
+        f"    image: {config.MANAGER_IMAGE}\n"
+        "    restart: unless-stopped\n"
+        "    environment:\n"
+        + "\n".join(env_lines)
+        + "\n    volumes:\n"
+        "      - /var/run/docker.sock:/var/run/docker.sock\n"
+        "      - sandbox-data:/data\n"
+        "    ports:\n"
+        + "\n".join(ports)
+        + "\nvolumes:\n  sandbox-data:\n"
+    )
+
+
 # --------------------------------------------------------------------- TLS
 
 
@@ -594,6 +791,80 @@ def tls_generate(req: TLSRequest) -> dict:
 
 
 # --------------------------------------------------------------------- terminal
+
+
+# --------------------------------------------------------------------- port proxy
+
+_HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+    "host",
+}
+
+
+@app.api_route(
+    "/p/{sid}/{port}/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+    include_in_schema=False,
+)
+async def port_proxy(sid: str, port: str, path: str, request: Request) -> Response:
+    """Forward http to a service listening inside the sandbox.
+
+    A sandbox runs `python -m http.server 8080` and reach it at
+    `/p/{id}/8080/...` — no host port is published, so nothing leaks outside the
+    docker network and the same key rules apply.
+    """
+    if not config.PORT_PROXY_ENABLED:
+        raise HTTPException(status_code=404, detail="port proxy disabled")
+    who = await asyncio.to_thread(auth.principal, request)  # any valid key, incl. cookie
+    request.state.principal = who
+    if not scope_allows(who.scope, "read"):
+        raise HTTPException(status_code=403, detail="needs 'read' scope")
+    try:
+        port_num = int(port)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="port must be a number")
+    if not 1 <= port_num <= 65535:
+        raise HTTPException(status_code=400, detail="port out of range")
+
+    container_ip = await asyncio.to_thread(manager.container_address, sid)
+    target = f"http://{container_ip}:{port_num}/{path}"
+    if request.url.query:
+        target += "?" + request.url.query
+
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_HEADERS}
+    body = await request.body()
+    client = httpx.AsyncClient(timeout=config.PORT_PROXY_TIMEOUT, follow_redirects=False)
+    try:
+        upstream_request = client.build_request(
+            request.method, target, headers=headers, content=body
+        )
+        upstream = await client.send(upstream_request, stream=True)
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise SandboxError(f"cannot reach port {port_num} inside the sandbox: {exc}", 502) from exc
+
+    out_headers = {
+        k.lower(): v for k, v in upstream.headers.items() if k.lower() not in _HOP_HEADERS
+    }
+    out_headers["cache-control"] = "no-store"
+
+    async def _close() -> None:
+        await upstream.aclose()
+        await client.aclose()
+
+    return StreamingResponse(
+        upstream.aiter_raw(),
+        status_code=upstream.status_code,
+        headers=out_headers,
+        background=BackgroundTask(_close),
+    )
 
 
 @app.websocket("/ws/term/{sid}")

@@ -18,8 +18,10 @@ import os
 import posixpath
 import re
 import secrets
+import shutil
 import socket
 import tarfile
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -141,6 +143,42 @@ def _clean_label_key(key: str) -> str:
     return _sanitize(key)[:40] or "label"
 
 
+def _snapshot_name(name: str) -> Optional[str]:
+    """Map a tar member (`work/app.py`) to the path inside the sandbox."""
+    if name.startswith("work/"):
+        return "/workspace/" + name[5:].rstrip("/")
+    if name.startswith("home/"):
+        return "/home/sandbox/" + name[5:].rstrip("/")
+    return None
+
+
+def _tar_members(path: str) -> set[str]:
+    result: set[str] = set()
+    if not path or not os.path.exists(path):
+        return result
+    try:
+        with tarfile.open(path, "r:*") as tar:
+            for member in tar.getmembers():
+                if not member.isfile():
+                    continue
+                mapped = _snapshot_name(member.name)
+                if mapped:
+                    result.add(mapped)
+    except (tarfile.TarError, OSError) as exc:
+        log.warning("cannot list snapshot %s: %s", path, exc)
+    return result
+
+
+def _live_members(manager: "SandboxManager", container) -> set[str]:
+    try:
+        output = container.exec_run(
+            ["find", "/workspace", "/home/sandbox", "-type", "f"], user="root"
+        ).output.decode("utf-8", "replace")
+    except (APIError, DockerException):
+        return set()
+    return {line.strip() for line in output.splitlines() if line.strip().startswith("/")}
+
+
 class SandboxManager:
     def __init__(self) -> None:
         self._client: Optional[docker.DockerClient] = None
@@ -149,6 +187,9 @@ class SandboxManager:
         self._cwd: dict[str, str] = {}
         self._egress_ready = False
         self._update_task: Optional[asyncio.Task] = None
+        self._terminals: dict[str, int] = {}
+        self._term_lock = threading.Lock()
+        self._prune_lock = threading.Lock()
 
     # ---------------------------------------------------------------- infra
 
@@ -294,9 +335,105 @@ class SandboxManager:
         if output:
             self._egress_ready = True
 
+    # ---------------------------------------------------------------- activity
+
+    def _note_activity(self, sid: str) -> None:
+        try:
+            self.store.touch_activity(sid, int(time.time()))
+        except Exception:  # noqa: BLE001 - bookkeeping must never fail a request
+            log.debug("activity bookkeeping failed for %s", sid)
+
+    def _term_open(self, sid: str) -> None:
+        with self._term_lock:
+            self._terminals[sid] = self._terminals.get(sid, 0) + 1
+
+    def _term_close(self, sid: str) -> None:
+        with self._term_lock:
+            left = self._terminals.get(sid, 1) - 1
+            if left > 0:
+                self._terminals[sid] = left
+            else:
+                self._terminals.pop(sid, None)
+
+    def _has_terminal(self, sid: str) -> bool:
+        with self._term_lock:
+            return self._terminals.get(sid, 0) > 0
+
+    def ensure_running(self, record: dict):
+        """Start a sandbox that was stopped for idleness and give its TTL back.
+
+        TTL accounting: while a sandbox sleeps, the clock inside `expires_at`
+        keeps ticking, which would silently burn the user's budget. On wake we
+        add the slept interval back, so a 1h sandbox stopped after 10 minutes
+        still has its full remaining hour.
+        """
+        try:
+            container = self.client.containers.get(record["container_id"])
+        except NotFound as exc:
+            raise SandboxError(
+                f"container for sandbox {record['id']} no longer exists", 404
+            ) from exc
+        except DockerException as exc:
+            raise SandboxError(f"cannot reach container: {scrub(exc)}", 500) from exc
+
+        if container.status == "running":
+            return container
+
+        sid = record["id"]
+        slep = int(record.get("idle_stopped_at") or 0)
+        try:
+            container.start()
+            container.reload()
+        except (APIError, DockerException) as exc:
+            raise SandboxError(f"cannot resume sandbox: {scrub(exc)}", 500) from exc
+
+        self.store.mark_idle_stopped(sid, None)
+        record["idle_stopped_at"] = None
+        if slep:
+            now = int(time.time())
+            slept = max(0, now - slep)
+            expires_at = int(record["expires_at"])
+            if expires_at > 0:
+                new_expires = expires_at + slept
+                self.store.update_expires(sid, new_expires)
+                record["expires_at"] = new_expires
+            log.info("sandbox %s resumed after %ds idle", sid, slept)
+        self._note_activity(sid)
+        return container
+
+    def _idle_sweep(self) -> int:
+        """Stop sandboxes that nobody touched for IDLE_SECONDS."""
+        if not config.IDLE_STOP or config.IDLE_SECONDS <= 0:
+            return 0
+        now = int(time.time())
+        stopped = 0
+        for record in self.store.list():
+            sid = record["id"]
+            if record.get("idle_stopped_at") or self._has_terminal(sid):
+                continue
+            last = int(record.get("last_activity") or record["created_at"] or 0)
+            if now - last < config.IDLE_SECONDS:
+                continue
+            try:
+                container = self.client.containers.get(record["container_id"])
+                if container.status != "running":
+                    continue
+                container.stop(timeout=10)
+            except NotFound:
+                continue
+            except DockerException as exc:
+                log.warning("idle stop failed for %s: %s", sid, scrub(exc))
+                continue
+            self.store.mark_idle_stopped(sid, now)
+            stopped += 1
+            log.info("stopped idle sandbox %s (%ds without activity)", sid, now - last)
+        return stopped
+
     # ---------------------------------------------------------------- create
 
-    def create(self, req: CreateSandboxRequest) -> tuple[SandboxInfo, Optional[str]]:
+    def create(
+        self, req: CreateSandboxRequest, principal: Optional[object] = None
+    ) -> tuple[SandboxInfo, Optional[str]]:
         template_name, image = self._template(req.template)
         self._ensure_image(pull=True, ref=image)
 
@@ -307,12 +444,27 @@ class SandboxManager:
         if req.network == "none" and req.ssh:
             raise SandboxError("ssh requires network=default (network=none disables networking)", 400)
 
+        owner = getattr(principal, "label", None) or req.requested_by
+        max_sandboxes = getattr(principal, "max_sandboxes", None)
+        if max_sandboxes and owner and self.store.count_by_owner(owner) >= int(max_sandboxes):
+            raise SandboxError(
+                f"key '{owner}' already owns {max_sandboxes} sandboxes (its quota); "
+                "delete one or raise the quota",
+                429,
+            )
+
         if req.ttl_seconds is None:
             ttl = config.DEFAULT_TTL
         elif req.ttl_seconds == 0:
             ttl = 0  # 0 = keep it until deleted by hand
         else:
             ttl = max(60, min(int(req.ttl_seconds), config.MAX_TTL))
+        key_ttl = getattr(principal, "max_ttl", None)
+        if key_ttl:
+            if ttl == 0:
+                ttl = int(key_ttl)
+            else:
+                ttl = min(ttl, int(key_ttl))
         now = int(time.time())
         expires_at = 0 if ttl == 0 else now + ttl
         sid = uuid.uuid4().hex[:12]
@@ -433,6 +585,8 @@ class SandboxManager:
             "pids_limit": req.pids_limit,
             "image": image,
             "template": template_name,
+            "owner": owner,
+            "last_activity": now,
         }
         self.store.insert(record)
 
@@ -570,7 +724,8 @@ class SandboxManager:
 
     def exec_command(self, sid: str, command: str, timeout: int, workdir: Optional[str]) -> dict:
         record = self._must_get(sid)
-        container = self._container(record)
+        container = self.ensure_running(record)
+        self._note_activity(sid)
         base = self._resolve(workdir) if workdir else self._cwd_for(sid)
         timeout = max(1, min(int(timeout), config.EXEC_MAX_TIMEOUT))
 
@@ -688,7 +843,8 @@ class SandboxManager:
 
     def read_file(self, sid: str, path: str) -> bytes:
         record = self._must_get(sid)
-        container = self._container(record)
+        container = self.ensure_running(record)
+        self._note_activity(sid)
         full = self._resolve(path)
         try:
             stream, _stat = container.get_archive(full)
@@ -711,7 +867,8 @@ class SandboxManager:
 
     def write_file(self, sid: str, path: str, data: bytes, mode: int = 0o644) -> str:
         record = self._must_get(sid)
-        container = self._container(record)
+        container = self.ensure_running(record)
+        self._note_activity(sid)
         full = self._resolve(path)
         parent = posixpath.dirname(full)
         base = posixpath.basename(full)
@@ -846,6 +1003,12 @@ class SandboxManager:
         record = self.store.get(sid)
         if record is None:
             raise SandboxError(f"sandbox {sid} not found", 404)
+        if config.SNAPSHOT_ON_DELETE:
+            try:
+                self.snapshot_create(sid, f"pre-delete-{int(time.time())}")
+                log.info("pre-delete snapshot stored for %s", sid)
+            except Exception as exc:  # noqa: BLE001 - deleting must still work
+                log.warning("pre-delete snapshot failed for %s: %s", sid, exc)
         self._teardown(record)
         self.store.delete(sid)
 
@@ -899,7 +1062,23 @@ class SandboxManager:
                 pass
             except Exception:
                 log.exception("reap failed for %s", record["id"])
+        self._prune_snapshots()
         return removed
+
+    def _prune_snapshots(self) -> int:
+        """Drop snapshot archives older than SNAPSHOT_TTL (0 = keep forever)."""
+        if config.SNAPSHOT_TTL <= 0:
+            return 0
+        cutoff = int(time.time()) - int(config.SNAPSHOT_TTL)
+        dropped = 0
+        for row in self.store.snapshots_before(cutoff):
+            try:
+                snapshots.delete(row)
+                self.store.drop_snapshot(row["id"])
+                dropped += 1
+            except Exception:  # noqa: BLE001
+                log.exception("snapshot expiry failed for %s", row["id"])
+        return dropped
 
     async def start_gc(self) -> None:
         if self._gc_task is not None:
@@ -917,9 +1096,14 @@ class SandboxManager:
         self._gc_task = None
 
     async def _gc_loop(self) -> None:
+        last_idle = 0.0
         while True:
             try:
                 await asyncio.to_thread(self.collect_garbage)
+                now = time.time()
+                if now - last_idle >= config.IDLE_CHECK:
+                    await asyncio.to_thread(self._idle_sweep)
+                    last_idle = now
             except Exception:
                 log.exception("gc iteration failed")
             await asyncio.sleep(config.GC_INTERVAL)
@@ -1157,7 +1341,8 @@ class SandboxManager:
 
     def open_terminal(self, sid: str, cols: int = 100, rows: int = 30) -> terminal.PtySession:
         record = self._must_get(sid)
-        self._container(record)
+        self.ensure_running(record)
+        self._note_activity(sid)
         session = terminal.PtySession(
             self.client.api,
             record["container_id"],
@@ -1168,9 +1353,163 @@ class SandboxManager:
             rows=rows,
         )
         session.open()
+        self._term_open(sid)
+        session.on_close = lambda: self._term_close(sid)
         return session
 
-    # ---------------------------------------------------------------- helpers
+    # ---------------------------------------------------------------- logs / maintenance
+
+    def logs(self, sid: str, tail: int = 200, since: Optional[int] = None) -> dict:
+        """Container stdout/stderr, for "why did my job die" questions."""
+        record = self._must_get(sid)
+        container = self._container(record)
+        tail = max(1, min(int(tail), 5000))
+        kwargs: dict = {"timestamps": True, "stdout": True, "stderr": True}
+        if since:
+            kwargs["since"] = int(since)
+        else:
+            kwargs["tail"] = tail
+        try:
+            raw = container.logs(**kwargs)
+        except (APIError, DockerException) as exc:
+            raise SandboxError(f"logs unavailable: {scrub(exc)}", 500) from exc
+        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        clipped = len(text) > config.MAX_OUTPUT_BYTES
+        if clipped:
+            text = text[-config.MAX_OUTPUT_BYTES:]
+        lines = text.splitlines()
+        if since is None:
+            lines = lines[-tail:]
+        return {
+            "id": sid,
+            "status": container.status,
+            "tail": tail,
+            "lines": len(lines),
+            "truncated": clipped,
+            "log": "\n".join(lines),
+        }
+
+    def disk_report(self) -> dict:
+        """Where the bytes went: our data dir, snapshots, docker's own usage."""
+        report: dict = {"node": config.NODE_NAME}
+        for label, path in (("data", "/data"), ("docker", "/var/lib/docker")):
+            try:
+                usage = shutil.disk_usage(path)
+                report[f"{label}_total_bytes"] = usage.total
+                report[f"{label}_used_bytes"] = usage.used
+                report[f"{label}_free_bytes"] = usage.free
+                report[f"{label}_used_percent"] = (
+                    round(usage.used / usage.total * 100, 1) if usage.total else None
+                )
+            except OSError:
+                continue
+        try:
+            df = self.client.df()
+        except DockerException:
+            df = {}
+        images = sum(int(item.get("Size") or 0) for item in df.get("Images") or [])
+        volumes = 0
+        for item in df.get("Volumes") or []:
+            usage = (item.get("UsageData") or {}).get("Size")
+            volumes += int(usage or 0)
+        report["docker_images_bytes"] = images
+        report["docker_volumes_bytes"] = volumes
+        try:
+            report["images_count"] = len(self.client.images.list())
+            report["volumes_count"] = len(self.client.volumes.list())
+        except DockerException:
+            pass
+        warn = any(
+            (report.get(f"{label}_used_percent") or 0) >= config.DISK_WARN_PERCENT
+            for label in ("data", "docker")
+        )
+        report["disk_pressure"] = warn
+        report["warn_percent"] = config.DISK_WARN_PERCENT
+        return report
+
+    def prune(self, images: bool = True, snapshots_too: bool = False, dry_run: bool = False) -> dict:
+        """Delete dangling images and (optionally) expired snapshots."""
+        with self._prune_lock:
+            before = self.disk_report()
+            deleted_images = 0
+            freed = 0
+            removed_tags: list[str] = []
+            if images:
+                if dry_run:
+                    try:
+                        candidates = self.client.images.list(filters={"dangling": True})
+                    except DockerException:
+                        candidates = []
+                    deleted_images = len(candidates)
+                else:
+                    try:
+                        result = self.client.images.prune(filters={"dangling": True})
+                        deleted_images = len(result.get("ImagesDeleted") or [])
+                        freed = int(result.get("SpaceReclaimed") or 0)
+                    except DockerException as exc:
+                        log.warning("image prune failed: %s", scrub(exc))
+            if snapshots_too:
+                try:
+                    removed_tags.append(f"snapshots:{self._prune_snapshots()}")
+                except Exception:  # noqa: BLE001
+                    log.exception("snapshot prune failed")
+            after = self.disk_report()
+            return {
+                "dry_run": dry_run,
+                "images_deleted": deleted_images,
+                "space_reclaimed_bytes": freed,
+                "snapshots_removed": removed_tags,
+                "disk_before": before,
+                "disk_after": after,
+            }
+
+    # ---------------------------------------------------------------- port proxy target
+
+    def container_address(self, sid: str) -> str:
+        """Docker-network IP of a sandbox, for forwarding http into it."""
+        record = self._must_get(sid)
+        container = self._container(record)
+        try:
+            attrs = container.attrs or {}
+        except (APIError, DockerException) as exc:
+            raise SandboxError(f"cannot inspect sandbox: {scrub(exc)}", 500) from exc
+        networks = (attrs.get("NetworkSettings") or {}).get("Networks") or {}
+        for entry in networks.values():
+            ip = (entry or {}).get("IPAddress")
+            if ip:
+                return ip
+        raise SandboxError(
+            "sandbox has no docker-network address (network=none cannot be proxied)", 400
+        )
+
+    # ---------------------------------------------------------------- snapshots extra
+
+    def snapshot_diff(self, snap_id: str, other_id: Optional[str] = None) -> dict:
+        """Added/removed files between a snapshot and the live sandbox (or two snaps)."""
+        snap = self.store.get_snapshot(snap_id)
+        if snap is None:
+            raise SandboxError(f"snapshot {snap_id} not found", 404)
+        base = _tar_members(snap["path"])
+        if other_id:
+            other = self.store.get_snapshot(other_id)
+            if other is None:
+                raise SandboxError(f"snapshot {other_id} not found", 404)
+            compare = _tar_members(other["path"])
+        else:
+            record = self._must_get(snap["sandbox_id"])
+            container = self._container(record)
+            compare = _live_members(self, container)
+        added = sorted(compare - base)
+        removed = sorted(base - compare)
+        return {
+            "snapshot": snap_id,
+            "compared_with": other_id or "live",
+            "added": added[:500],
+            "removed": removed[:500],
+            "added_total": len(added),
+            "removed_total": len(removed),
+        }
+
 
     def _container(self, record: dict):
         try:

@@ -59,6 +59,23 @@ services:
       # observability
       SANDBOX_METRICS_ENABLED: "${SANDBOX_METRICS_ENABLED:-true}"
       SANDBOX_AUDIT_ENABLED: "${SANDBOX_AUDIT_ENABLED:-true}"
+      # per-key quotas and request rate limit (0 = no cap)
+      SANDBOX_KEY_MAX_SANDBOXES: "${SANDBOX_KEY_MAX_SANDBOXES:-0}"
+      SANDBOX_KEY_MAX_TTL: "${SANDBOX_KEY_MAX_TTL:-0}"
+      SANDBOX_KEY_RPM: "${SANDBOX_KEY_RPM:-0}"
+      # idle sandboxes are stopped in place and resumed on the next command
+      SANDBOX_IDLE_STOP: "${SANDBOX_IDLE_STOP:-true}"
+      SANDBOX_IDLE_SECONDS: "${SANDBOX_IDLE_SECONDS:-1800}"
+      SANDBOX_IDLE_CHECK: "${SANDBOX_IDLE_CHECK:-60}"
+      # maintenance / port proxy / snapshot policy
+      SANDBOX_KEEP_IMAGES: "${SANDBOX_KEEP_IMAGES:-2}"
+      SANDBOX_DISK_WARN_PERCENT: "${SANDBOX_DISK_WARN_PERCENT:-80}"
+      SANDBOX_SNAPSHOT_TTL: "${SANDBOX_SNAPSHOT_TTL:-0}"
+      SANDBOX_SNAPSHOT_ON_DELETE: "${SANDBOX_SNAPSHOT_ON_DELETE:-false}"
+      SANDBOX_PORT_PROXY: "${SANDBOX_PORT_PROXY:-true}"
+      SANDBOX_NODE: "${SANDBOX_NODE:-local}"
+      SANDBOX_COMPOSE_PATH: "${SANDBOX_COMPOSE_PATH:-/data/compose.rendered.yaml}"
+      SANDBOX_SESSION_SECRET_PATH: "${SANDBOX_SESSION_SECRET_PATH:-/data/session.secret}"
     volumes:
       # the manager is the only component allowed to touch the docker engine
       - /var/run/docker.sock:/var/run/docker.sock:rw

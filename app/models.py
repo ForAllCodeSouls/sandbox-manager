@@ -41,6 +41,25 @@ class KeyCreateRequest(BaseModel):
     scope: Literal["read", "write", "admin"] = Field(
         default="write", description="read = inspect, write = everything a sandbox needs"
     )
+    max_sandboxes: Optional[int] = Field(
+        default=None, ge=0, le=1000, description="How many sandboxes this key may own (0/None = no cap)."
+    )
+    max_ttl: Optional[int] = Field(
+        default=None, ge=0, le=7 * 24 * 3600, description="Hard ceiling on ttl_seconds (0/None = no cap)."
+    )
+    rpm: Optional[int] = Field(
+        default=None, ge=0, le=100000, description="Requests per minute allowed for this key."
+    )
+
+
+class SessionRequest(BaseModel):
+    key: str = Field(min_length=8, max_length=200, description="A valid API key; traded for a cookie.")
+
+
+class PruneRequest(BaseModel):
+    images: bool = True
+    snapshots: bool = False
+    dry_run: bool = False
 
 
 class SnapshotRequest(BaseModel):

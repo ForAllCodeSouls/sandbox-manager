@@ -2,5 +2,7 @@ fastapi>=0.115,<0.116
 uvicorn[standard]>=0.32,<0.35
 docker>=7.1,<8
 cryptography>=42,<46
+# http client for the /p/{sandbox}/{port}/ proxy
+httpx>=0.27,<0.29
 # optional but useful: uploads snapshots to S3 when SANDBOX_S3_BUCKET is set
 boto3>=1.34,<2

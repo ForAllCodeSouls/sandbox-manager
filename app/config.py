@@ -161,3 +161,37 @@ PLAIN_PORT = _int("SANDBOX_PLAIN_PORT", 8001)  # http -> https redirect listener
 # --- observability -----------------------------------------------------------
 METRICS_ENABLED = _bool("SANDBOX_METRICS_ENABLED", True)
 AUDIT_ENABLED = _bool("SANDBOX_AUDIT_ENABLED", True)
+AUDIT_LIMIT = _int("SANDBOX_AUDIT_LIMIT", 20000)  # rows kept in sqlite
+
+# --- per-key quotas ----------------------------------------------------------
+# Defaults for newly minted keys; a key can also carry its own values, and 0
+# always means "no limit" (the global MAX_TOTAL still applies).
+KEY_MAX_SANDBOXES = _int("SANDBOX_KEY_MAX_SANDBOXES", 0)
+KEY_MAX_TTL = _int("SANDBOX_KEY_MAX_TTL", 0)  # seconds
+KEY_RPM = _int("SANDBOX_KEY_RPM", 0)  # requests per minute
+
+# --- idle stop / resume ------------------------------------------------------
+# A sandbox that sees no exec/file/terminal traffic for IDLE_SECONDS is
+# stopped in place; the next exec or terminal starts it again and its TTL is
+# pushed back by the time it slept, so pausing never eats the user's budget.
+IDLE_STOP = _bool("SANDBOX_IDLE_STOP", True)
+IDLE_SECONDS = _int("SANDBOX_IDLE_SECONDS", 1800)
+IDLE_CHECK = _int("SANDBOX_IDLE_CHECK", 60)
+
+# --- maintenance -------------------------------------------------------------
+# How many runtime image tags (ghcr.io/.../sandbox-runtime:*) to keep around.
+KEEP_IMAGES = _int("SANDBOX_KEEP_IMAGES", 2)
+DISK_WARN_PERCENT = _int("SANDBOX_DISK_WARN_PERCENT", 80)
+COMPOSE_PATH = _str("SANDBOX_COMPOSE_PATH", "/data/compose.rendered.yaml")
+NODE_NAME = _str("SANDBOX_NODE", "local")
+
+# --- port proxy --------------------------------------------------------------
+# `/p/{sandbox}/{port}/...` forwards http to a service inside the sandbox.
+PORT_PROXY_ENABLED = _bool("SANDBOX_PORT_PROXY", True)
+PORT_PROXY_TIMEOUT = _int("SANDBOX_PORT_PROXY_TIMEOUT", 30)
+
+# --- snapshots (policy) ------------------------------------------------------
+SNAPSHOT_ON_DELETE = _bool("SANDBOX_SNAPSHOT_ON_DELETE", False)
+
+# --- console session cookie --------------------------------------------------
+SESSION_SECRET_PATH = _str("SANDBOX_SESSION_SECRET_PATH", "/data/session.secret")

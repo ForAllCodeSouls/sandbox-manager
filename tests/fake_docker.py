@@ -124,8 +124,13 @@ class FakeContainer:
         self.name = config.get("name") or f"fake_{self.id[:8]}"
         self.labels = dict(config.get("labels") or {})
         self.status = "created"
-        self.attrs = {"Id": self.id, "Name": self.name, "State": {"Status": "created"},
-                      "Config": {"Labels": self.labels}}
+        self.attrs = {
+            "Id": self.id,
+            "Name": self.name,
+            "State": {"Status": "created"},
+            "Config": {"Labels": self.labels},
+            "NetworkSettings": {"Networks": {"sandbox-net": {"IPAddress": "172.28.0.9"}}},
+        }
         self._config = config
         self._env = dict(config.get("environment") or {})
         self._read_only = bool(config.get("read_only"))
@@ -174,8 +179,12 @@ class FakeContainer:
     def wait(self, timeout: int | None = None) -> dict:
         return {"StatusCode": self._exit_code}
 
-    def logs(self) -> bytes:
-        return self.logs_text
+    def logs(self, tail=None, timestamps=False, stdout=True, stderr=True, since=None) -> bytes:
+        text = self.logs_text or b"fake log line\n"
+        if tail:
+            lines = text.decode("utf-8", "replace").splitlines()[-int(tail):]
+            text = ("\n".join(lines) + "\n").encode()
+        return text
 
     def reload(self) -> None:
         self.attrs["State"]["Status"] = self.status
@@ -331,6 +340,7 @@ class FakeDockerClient:
             pull=self._pull_image,
             list=lambda **_: [FakeImage(image, self.local_digest)],
             get_registry_data=self._get_registry_data,
+            prune=self._prune_images,
         )
         self.containers = SimpleNamespace(
             create=self._create_container,
@@ -372,6 +382,18 @@ class FakeDockerClient:
         # unchanged tag keeps the local digest as it is.
         self.local_digest = self.remote_digest
         return FakeImage(name, self.local_digest)
+
+    def _prune_images(self, filters=None) -> dict:
+        self.prune_count = getattr(self, "prune_count", 0) + 1
+        return {"ImagesDeleted": [{"Deleted": "sha256:dead"}], "SpaceReclaimed": 1024 * 1024}
+
+    def df(self) -> dict:
+        return {
+            "Images": [{"Size": 512 * 1024 * 1024}],
+            "Volumes": [{"UsageData": {"Size": 32 * 1024 * 1024}}],
+            "Containers": [],
+            "BuildCache": [],
+        }
 
     def _get_image(self, name: str) -> FakeImage:
         if name != self.image:

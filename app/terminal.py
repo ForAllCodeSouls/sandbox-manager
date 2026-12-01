@@ -76,6 +76,7 @@ class PtySession:
         self.exec_id: Optional[str] = None
         self._sock = None
         self._closed = threading.Event()
+        self.on_close = None  # optional callable, fired once when the session ends
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -138,6 +139,7 @@ class PtySession:
         return self._closed.is_set()
 
     def close(self) -> None:
+        already = self._closed.is_set()
         self._closed.set()
         sock = self._sock
         self._sock = None
@@ -146,6 +148,13 @@ class PtySession:
                 sock.close()
             except Exception:  # noqa: BLE001
                 pass
+        callback = self.on_close
+        if callback is not None and not already:
+            self.on_close = None
+            try:
+                callback()
+            except Exception:  # noqa: BLE001 - bookkeeping only
+                log.debug("terminal on_close callback failed", exc_info=True)
         self._sock_closed()
 
     def _sock_closed(self) -> None:

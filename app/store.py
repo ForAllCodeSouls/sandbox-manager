@@ -25,7 +25,12 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     labels_json     TEXT,
     cpus            REAL NOT NULL,
     memory          TEXT NOT NULL,
-    pids_limit      INTEGER NOT NULL
+    pids_limit      INTEGER NOT NULL,
+    image           TEXT,
+    template        TEXT,
+    owner           TEXT,                  -- principal label that created it
+    last_activity   INTEGER,               -- last exec/file/terminal touch
+    idle_stopped_at INTEGER                -- when we stopped it for being idle
 );
 CREATE INDEX IF NOT EXISTS idx_expires ON sandboxes(expires_at);
 
@@ -37,7 +42,10 @@ CREATE TABLE IF NOT EXISTS api_keys (
     scope        TEXT NOT NULL,            -- read | write | admin
     created_at   INTEGER NOT NULL,
     last_used_at INTEGER,
-    revoked_at   INTEGER
+    revoked_at   INTEGER,
+    max_sandboxes INTEGER,                 -- NULL / 0 = no per-key cap
+    max_ttl      INTEGER,                  -- seconds; NULL / 0 = no cap
+    rpm          INTEGER                   -- requests per minute; NULL / 0 = no cap
 );
 
 CREATE TABLE IF NOT EXISTS audit (
@@ -91,6 +99,16 @@ class Store:
             self._conn.execute("ALTER TABLE sandboxes ADD COLUMN image TEXT")
         if "template" not in columns:
             self._conn.execute("ALTER TABLE sandboxes ADD COLUMN template TEXT")
+        if "owner" not in columns:
+            self._conn.execute("ALTER TABLE sandboxes ADD COLUMN owner TEXT")
+        if "last_activity" not in columns:
+            self._conn.execute("ALTER TABLE sandboxes ADD COLUMN last_activity INTEGER")
+        if "idle_stopped_at" not in columns:
+            self._conn.execute("ALTER TABLE sandboxes ADD COLUMN idle_stopped_at INTEGER")
+        key_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(api_keys)")}
+        for column in ("max_sandboxes", "max_ttl", "rpm"):
+            if column not in key_columns:
+                self._conn.execute(f"ALTER TABLE api_keys ADD COLUMN {column} INTEGER")
         self._conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_share_token ON sandboxes(share_token)"
         )
@@ -105,8 +123,8 @@ class Store:
                     id, name, container_id, home_volume, work_volume, network_name,
                     created_at, expires_at, ssh_port, ssh_public_key, ssh_private_key,
                     share_token, requested_by, labels_json, cpus, memory, pids_limit,
-                    image, template
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    image, template, owner, last_activity
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["id"],
@@ -128,6 +146,8 @@ class Store:
                     int(record["pids_limit"]),
                     record.get("image"),
                     record.get("template"),
+                    record.get("owner"),
+                    int(record.get("last_activity") or record["created_at"]),
                 ),
             )
             self._conn.commit()
@@ -192,13 +212,34 @@ class Store:
             row = self._conn.execute("SELECT COUNT(*) AS n FROM sandboxes").fetchone()
         return int(row["n"])
 
+    def count_by_owner(self, owner: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM sandboxes WHERE owner = ?", (owner,)
+            ).fetchone()
+        return int(row["n"])
+
+    def touch_activity(self, sandbox_id: str, when: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sandboxes SET last_activity = ? WHERE id = ?", (int(when), sandbox_id)
+            )
+            self._conn.commit()
+
+    def mark_idle_stopped(self, sandbox_id: str, when: Optional[int]) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sandboxes SET idle_stopped_at = ? WHERE id = ?", (when, sandbox_id)
+            )
+            self._conn.commit()
+
     # -- api keys -----------------------------------------------------------
 
     def insert_key(self, record: dict) -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT INTO api_keys (id, label, hash, prefix, scope, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO api_keys (id, label, hash, prefix, scope, created_at, "
+                "max_sandboxes, max_ttl, rpm) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     record["id"],
                     record["label"],
@@ -206,6 +247,9 @@ class Store:
                     record["prefix"],
                     record["scope"],
                     int(record["created_at"]),
+                    record.get("max_sandboxes"),
+                    record.get("max_ttl"),
+                    record.get("rpm"),
                 ),
             )
             self._conn.commit()
@@ -224,6 +268,11 @@ class Store:
             row = self._conn.execute(
                 "SELECT * FROM api_keys WHERE hash = ? AND revoked_at IS NULL", (key_hash,)
             ).fetchone()
+        return dict(row) if row else None
+
+    def key_by_id(self, key_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM api_keys WHERE id = ?", (key_id,)).fetchone()
         return dict(row) if row else None
 
     def touch_key(self, key_id: str, when: int) -> None:
@@ -278,6 +327,31 @@ class Store:
             rows = self._conn.execute(query, args).fetchall()
         return [dict(r) for r in rows]
 
+    def audit_range(
+        self,
+        since: Optional[int] = None,
+        until: Optional[int] = None,
+        actor: Optional[str] = None,
+        limit: int = 50000,
+    ) -> list[dict]:
+        """Ascending slice of the audit table, for CSV export."""
+        query = "SELECT * FROM audit WHERE 1=1"
+        args: list = []
+        if since:
+            query += " AND ts >= ?"
+            args.append(int(since))
+        if until:
+            query += " AND ts <= ?"
+            args.append(int(until))
+        if actor:
+            query += " AND actor = ?"
+            args.append(actor)
+        query += " ORDER BY id LIMIT ?"
+        args.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(query, tuple(args)).fetchall()
+        return [dict(r) for r in rows]
+
     # -- snapshots ----------------------------------------------------------
 
     def add_snapshot(self, row: dict) -> None:
@@ -312,6 +386,13 @@ class Store:
         with self._lock:
             row = self._conn.execute("SELECT * FROM snapshots WHERE id = ?", (snap_id,)).fetchone()
         return dict(row) if row else None
+
+    def snapshots_before(self, cutoff: int) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM snapshots WHERE created_at < ? ORDER BY created_at", (int(cutoff),)
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def drop_snapshot(self, snap_id: str) -> None:
         with self._lock:

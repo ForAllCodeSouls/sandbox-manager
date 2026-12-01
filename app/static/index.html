@@ -339,6 +339,7 @@
     <span id="connState" class="pill"><i class="dot"></i><span>未连接</span></span>
     <button id="btnStats" class="ghost" title="实时资源占用">监控</button>
     <button id="btnKeys" class="ghost" title="签发 / 吊销 API Key">密钥</button>
+    <button id="btnMaint" class="ghost" title="磁盘 / 清理 / 渲染 compose">维护</button>
     <button id="btnUpdate" class="ghost" title="检查并拉取新版本镜像">更新</button>
     <button id="btnLogs" class="ghost">日志</button>
     <button id="btnKey" class="ghost">API Key</button>
@@ -516,6 +517,36 @@
   </div>
 </div>
 
+<!-- ================= sandbox logs modal ================= -->
+<div class="overlay" id="ovSbxLogs">
+  <div class="modal wide" style="width:min(900px,96vw)">
+    <div class="modal-head"><h2>容器日志</h2><span class="sub" id="sbxLogsSub"></span><button class="close" data-close>×</button></div>
+    <div class="modal-body">
+      <pre id="sbxLogsOut" style="margin:0;font-family:var(--mono);font-size:12px;line-height:1.55;color:var(--muted);white-space:pre-wrap;max-height:min(64vh,560px);overflow:auto"></pre>
+      <div class="hint" style="margin-top:10px">来自 docker 的 stdout/stderr，带时间戳。只保留最后 200 行。</div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= maintenance modal ================= -->
+<div class="overlay" id="ovMaint">
+  <div class="modal wide" style="width:min(820px,96vw)">
+    <div class="modal-head"><h2>维护</h2><span class="sub" id="maintSub"></span><button class="close" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="stat-table" id="maintTable"></div>
+      <div class="row" style="margin-top:12px">
+        <button id="btnPruneDry" class="ghost">试清理（只看）</button>
+        <button id="btnPruneNow" class="primary">清理悬空镜像 + 过期快照</button>
+      </div>
+      <div class="hint" style="margin-top:10px" id="pruneOut"></div>
+      <div class="field" style="margin-top:16px">
+        <label>渲染的 compose（与当前构建一致，用于修复漂移）</label>
+        <pre id="composeOut" style="margin:0;font-family:var(--mono);font-size:11.5px;color:var(--muted);white-space:pre-wrap;max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:10px"></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- ================= snapshots modal ================= -->
 <div class="overlay" id="ovSnaps">
   <div class="modal wide" style="width:min(720px,96vw)">
@@ -688,7 +719,7 @@
     else if (body !== undefined) { headers["Content-Type"] = "application/octet-stream"; payload = body; }
     let res;
     try {
-      res = await fetch(path, { method, headers, body: payload });
+      res = await fetch(path, { method, headers, body: payload, credentials: "same-origin" });
     } catch (err) {
       throw new ApiError("无法连接 manager：" + err.message, 0);
     }
@@ -805,6 +836,9 @@
       const snap = el("button", "", "快照");
       snap.onclick = () => openSnaps(item);
       actions.appendChild(snap);
+      const logs = el("button", "", "日志");
+      logs.onclick = () => openSbxLogs(item);
+      actions.appendChild(logs);
       const share = el("button", "", "分享");
       share.onclick = () => openShare(item);
       actions.appendChild(share);
@@ -1074,6 +1108,66 @@
     } catch (err) { toast(err.message, "err"); }
     finally { btn.disabled = false; btn.textContent = "立即创建快照"; }
   };
+
+  /* ------------------------------------------------------------ sandbox logs */
+  async function openSbxLogs(item) {
+    $("sbxLogsSub").textContent = item.name;
+    $("sbxLogsOut").textContent = "加载中…";
+    open("ovSbxLogs");
+    try {
+      const res = await api("/api/sandboxes/" + item.id + "/logs?tail=200");
+      const text = res.log || "";
+      $("sbxLogsOut").textContent = text || "（容器还没有输出）";
+      $("sbxLogsSub").textContent = item.name + " · " + (res.status || "?") + " · " + (res.lines || 0) + " 行";
+      $("sbxLogsOut").scrollTop = $("sbxLogsOut").scrollHeight;
+    } catch (err) {
+      $("sbxLogsOut").textContent = "读取失败：" + err.message;
+    }
+  }
+
+  /* ------------------------------------------------------------ maintenance */
+  async function loadMaint() {
+    const table = $("maintTable");
+    try {
+      const res = await api("/api/maintenance");
+      const d = res.disk || {};
+      table.innerHTML = "";
+      const rows = [
+        ["磁盘（/data）", d.data_used_percent != null ? d.data_used_percent + "% · 剩 " + fmtBytes(d.data_free_bytes) : "—"],
+        ["磁盘（docker）", d.docker_used_percent != null ? d.docker_used_percent + "% · 剩 " + fmtBytes(d.docker_free_bytes) : "—"],
+        ["镜像层占用", fmtBytes(d.docker_images_bytes || 0) + " · " + (d.images_count || 0) + " 个镜像"],
+        ["卷占用", fmtBytes(d.docker_volumes_bytes || 0) + " · " + (d.volumes_count || 0) + " 个卷"],
+        ["空闲停机", res.idle_stop && res.idle_stop.enabled ? "开启 · " + Math.round((res.idle_stop.seconds || 0) / 60) + " 分钟无活动则停" : "关闭"],
+        ["快照保留", res.snapshot_ttl ? Math.round(res.snapshot_ttl / 3600) + " 小时后清理" : "永久保留"],
+      ];
+      rows.forEach(([k, v]) => {
+        const tr = el("tr");
+        tr.appendChild(el("td", "name", k));
+        tr.appendChild(el("td", "", v));
+        table.appendChild(tr);
+      });
+      $("maintSub").textContent = d.disk_pressure ? "磁盘接近警戒线" : "节点 " + (d.node || "local");
+      if (d.disk_pressure) toast("磁盘占用超过 " + d.warn_percent + "%，建议清理", "err");
+      const compose = await api("/api/compose", { raw: true });
+      $("composeOut").textContent = await compose.text();
+    } catch (err) {
+      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+    }
+  }
+
+  async function runPrune(dry) {
+    if (!dry && !confirm("清理悬空镜像和过期快照？运行中的容器不受影响。")) return;
+    $("pruneOut").textContent = "处理中…";
+    try {
+      const res = await api("/api/maintenance/prune", { method: "POST", json: { images: true, snapshots: true, dry_run: dry } });
+      $("pruneOut").textContent = (dry ? "可清理 " : "已删除 ") + res.images_deleted + " 个镜像，释放 " + fmtBytes(res.space_reclaimed_bytes || 0) + (res.snapshots_removed && res.snapshots_removed.length ? " · " + res.snapshots_removed.join(", ") : "");
+      await loadMaint();
+    } catch (err) { $("pruneOut").textContent = "失败：" + err.message; }
+  }
+
+  $("btnMaint").onclick = () => { open("ovMaint"); loadMaint(); };
+  $("btnPruneDry").onclick = () => runPrune(true);
+  $("btnPruneNow").onclick = () => runPrune(false);
 
   /* ------------------------------------------------------------ stats */
   let statsTimer = null;
@@ -1522,6 +1616,11 @@
   $("keySave").onclick = async () => {
     state.apiKey = $("keyInput").value.trim();
     localStorage.setItem("sbx_key", state.apiKey);
+    // Trade the key for a signed cookie as well: the console keeps working
+    // after localStorage is cleared, and the raw key stays out of JS on reload.
+    if (state.apiKey) {
+      try { await api("/api/session", { method: "POST", json: { key: state.apiKey } }); } catch (e) { /* cookie is a bonus */ }
+    }
     close("ovKey");
     await loadList();
     await loadTemplates();
