@@ -17,6 +17,7 @@ import random
 import shutil
 import subprocess
 import tarfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,11 +28,14 @@ class FakeImage:
     def __init__(self, name: str, digest: str = "sha256:" + "0" * 64) -> None:
         self.name = name
         self.id = digest
+        self.tags = [name]
         repo = name.split("@", 1)[0].rsplit(":", 1)[0]
         self.attrs = {
             "RepoTags": [name],
             "Id": digest,
             "RepoDigests": [f"{repo}@{digest}"],
+            "Created": int(time.time()) - 3600,
+            "Size": 512 * 1024 * 1024,
         }
 
 
