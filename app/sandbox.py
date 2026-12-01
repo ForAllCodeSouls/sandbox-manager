@@ -972,11 +972,13 @@ class SandboxManager:
             "print(json.dumps({'path':p,'items':out},ensure_ascii=False))\n"
         )
         try:
-            code, output = container.exec_run(
+            result = container.exec_run(
                 ["python3", "-c", script, full], user="sandbox", workdir="/workspace"
             )
         except (APIError, DockerException) as exc:
             raise SandboxError(f"cannot list {full}: {scrub(exc)}", 400) from exc
+        code = int(getattr(result, "exit_code", 0))
+        output = getattr(result, "output", b"")
         if code != 0:
             text = output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output)
             if "No such file" in text or "NotADirectoryError" in text:
