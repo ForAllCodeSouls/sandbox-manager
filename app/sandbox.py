@@ -1583,8 +1583,22 @@ class SandboxManager:
             "log": "\n".join(lines),
         }
 
-    def disk_report(self) -> dict:
-        """Where the bytes went: our data dir, snapshots, docker's own usage."""
+    def disk_report(self, cache: bool = True) -> dict:
+        """Where the bytes went: our data dir, snapshots, docker's own usage.
+
+        `docker df` + image listing is an expensive call for the daemon, and the
+        console polls it, so the answer is memoised for a few seconds unless the
+        caller explicitly wants a fresh read (prune does).
+        """
+        if cache:
+            cached = getattr(self, "_disk_cache", None)
+            if cached and time.monotonic() - cached[0] < 15:
+                return dict(cached[1])
+        report = self._disk_report_uncached()
+        self._disk_cache = (time.monotonic(), dict(report))
+        return report
+
+    def _disk_report_uncached(self) -> dict:
         report: dict = {"node": config.NODE_NAME}
         for label, path in (("data", "/data"), ("docker", "/var/lib/docker")):
             try:
@@ -1653,7 +1667,7 @@ class SandboxManager:
     def prune(self, images: bool = True, snapshots_too: bool = False, dry_run: bool = False) -> dict:
         """Delete dangling images, stale runtime tags and expired snapshots."""
         with self._prune_lock:
-            before = self.disk_report()
+            before = self.disk_report(cache=False)
             deleted_images = 0
             freed = 0
             notes: list[str] = []
@@ -1685,7 +1699,7 @@ class SandboxManager:
                     notes.append(f"snapshots:{self._prune_snapshots()}")
                 except Exception:  # noqa: BLE001
                     log.exception("snapshot prune failed")
-            after = self.disk_report()
+            after = self.disk_report(cache=False)
             return {
                 "dry_run": dry_run,
                 "images_deleted": deleted_images,

@@ -1160,6 +1160,7 @@
   /* ------------------------------------------------------------ maintenance */
   async function loadMaint() {
     const table = $("maintTable");
+    table.textContent = "加载中（docker df 需要几秒）…";
     try {
       const res = await api("/api/maintenance");
       const d = res.disk || {};

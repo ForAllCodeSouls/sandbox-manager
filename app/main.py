@@ -225,7 +225,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.4.2",
+        "version": "1.4.3",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
