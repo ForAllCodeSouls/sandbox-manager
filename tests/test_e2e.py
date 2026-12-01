@@ -451,10 +451,12 @@ def main() -> None:
     check("idle sweep stops the sandbox", stopped_now >= 1, str(stopped_now))
     check("stopped sandbox reports exited",
           manager._container(manager.store.get(isid)).status != "running")
+    # Pretend it slept 100s before waking, so the TTL credit is observable.
+    manager.store.mark_idle_stopped(isid, int(time.time()) - 100)
     out = api.post(f"/api/sandboxes/{isid}/exec", headers=AUTH, json={"command": "echo wake"})
     check("exec resumes an idle sandbox", out.status_code == 200 and "wake" in out.json()["stdout"], out.text)
     check("resume gives the slept time back to the ttl",
-          int(manager.store.get(isid)["expires_at"]) > pre_expires)
+          int(manager.store.get(isid)["expires_at"]) >= pre_expires + 100)
     config.IDLE_STOP, config.IDLE_SECONDS = old_idle, old_seconds
 
     r = api.get(f"/api/sandboxes/{isid}/logs?tail=5", headers=AUTH)
