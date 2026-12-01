@@ -241,6 +241,23 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | `SANDBOX_PORT_PROXY` | `true` | 开 `/p/{sandbox}/{port}/...` 反向代理，把沙箱内 Web 服务暴露到控制台同端口 |
 | `SANDBOX_NODE` | `local` | 节点名，出现在 `/api/info` 与维护报表里 |
 | `SANDBOX_COMPOSE_PATH` | `/data/compose.rendered.yaml` | `GET /api/compose` 生成的 compose 落盘位置，用于修漂移 |
+| `SANDBOX_AUDIT_JSONL` | `/data/audit.jsonl` | 审计 JSONL 落盘位置，32 MiB 滚动 |
+| `SANDBOX_AUDIT_SINK` | 空 | 审计批量外发地址（POST `{"items":[...]}`） |
+| `SANDBOX_ALERT_WEBHOOK` | 空 | 告警推送地址（磁盘/停机/过期/冻结） |
+| `SANDBOX_RECORD_TERMINAL` | `true` | 每个浏览器终端落一个 asciinema `.cast` |
+| `SANDBOX_RECORD_DIR` | `/data/recordings` | 录制目录 |
+| `SANDBOX_BACKUP_DIR` | `/data/backups` | sqlite `VACUUM INTO` 备份目录 |
+| `SANDBOX_BACKUP_KEEP` | `7` | 保留的备份份数 |
+| `SANDBOX_BACKUP_INTERVAL` | `86400` | 自动备份间隔秒，0 关闭 |
+| `SANDBOX_PORT_PROXY_WS` | `true` | 反代是否透传 websocket |
+| `SANDBOX_PORT_PROXY_RPM` | `0` | 每 沙箱+端口 每分钟请求预算 |
+| `SANDBOX_OIDC_ENABLED` | `false` | 是否启用 OIDC 登录 |
+| `SANDBOX_OIDC_ISSUER` | 空 | provider issuer（`https://...`） |
+| `SANDBOX_OIDC_CLIENT_ID` | 空 | OIDC client id |
+| `SANDBOX_OIDC_CLIENT_SECRET` | 空 | OIDC client secret |
+| `SANDBOX_OIDC_REDIRECT_URI` | `/api/oidc/callback` | 回调地址（必须与 provider 一致） |
+| `SANDBOX_OIDC_GRANT_SCOPE` | `write` | 登录用户拿到的 scope |
+| `SANDBOX_OIDC_ALLOWED_DOMAINS` | 空 | 允许的邮箱域，逗号分隔 |
 | `SANDBOX_SESSION_SECRET_PATH` | `/data/session.secret` | 控制台会话 cookie 的签名密钥，缺失时自动生成（0600） |
 | `SANDBOX_TEMPLATES` | 空 | JSON 覆盖模板表，默认 `base` / `python` / `node` |
 
@@ -283,6 +300,26 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 **维护**：`GET /api/maintenance` 给出 `/data` 和 `/var/lib/docker` 的占用、镜像/卷体积和 `disk_pressure`；`POST /api/maintenance/prune` 删除 dangling 镜像与超过 `SANDBOX_SNAPSHOT_TTL` 的快照（支持 `dry_run`）。控制台右上角「维护」按钮就是这两个接口，顺带把渲染好的 compose 展示出来。
 
 **会话 cookie**：控制台保存 key 时会顺手 `POST /api/session` 换一枚 HttpOnly + SameSite=Lax 的 cookie（`SANDBOX_TLS=true` 时自动加 `Secure`），之后刷新页面即使 localStorage 被清也能用；key 被吊销时 cookie 一并失效。
+
+### 3.4 审计外发、告警、录制与备份（1.4.0 新增）
+
+**审计三路**：除了 sqlite（`/api/audit`）之外，每次 API 调用还会追加到 `SANDBOX_AUDIT_JSONL`（默认 `/data/audit.jsonl`，32 MiB 滚动 `.1`–`.4`），并可选批量 `POST {"items":[...]}` 到 `SANDBOX_AUDIT_SINK`（Splunk/Loki/自建 collector 都吃这个格式）。队列满或对端挂掉只会丢日志，不会拖慢请求。
+
+**告警 webhook**：`SANDBOX_ALERT_WEBHOOK` 配了就推单个 JSON 对象，事件有 `disk_pressure`、`sandbox_idle_stopped`、`sandbox_expired`、`sandbox_frozen`；同名事件 30 分钟内只发一次，避免刷屏。
+
+**终端录制**：每次浏览器 PTY 落一个 asciinema v2 的 `.cast` 到 `SANDBOX_RECORD_DIR`，`GET /api/recordings` 列表、`GET /api/recordings/{name}` 下载，`asciinema play xxx.cast` 就能回放。单个文件超过 `SANDBOX_RECORD_MAX_BYTES` 后停止写入。
+
+**冻结 / 解冻**：`POST /api/sandboxes/{id}/freeze` 走 `docker pause`（CPU 停、内存留），比停机更省恢复时间；冻结时间同样计入 TTL 补偿，`/thaw` 或任意 exec 会自动解冻。
+
+**文件断点续传**：`GET .../files?path=` 支持 `Range: bytes=a-b`（返回 206 + `Content-Range`），`?list=true` 返回 JSON 目录列表（名称/类型/大小/mtime），控制台可以直接做文件浏览器。
+
+**数据库备份**：GC 每 `SANDBOX_BACKUP_INTERVAL` 秒做一次 `VACUUM INTO`，落 `SANDBOX_BACKUP_DIR`，只留最新 `SANDBOX_BACKUP_KEEP` 份；也可以 `POST /api/maintenance/backup` 手动触发，`GET /api/maintenance/backups` 看列表。
+
+**镜像 GC 真的会删**：`SANDBOX_KEEP_IMAGES` 以前只是文档，现在 `prune` 会按 `created` 排序，保留每个 runtime 仓库最新的 N 个 tag，剩下的 `images.remove` 掉（`dry_run` 会先列出 `stale_image_tags`）。
+
+**Websocket 反代**：`/p/{id}/{port}/...` 同时支持 `ws://`——沙箱里跑 Jupyter / code-server 这类页面能直接用，帧双向透传，子协议沿用上游。`SANDBOX_PORT_PROXY_RPM` 可给每个 沙箱+端口 加每分钟预算。
+
+**OIDC 单点登录（可选）**：配 `SANDBOX_OIDC_ENABLED/ISSUER/CLIENT_ID/CLIENT_SECRET` 之后访问 `/api/oidc/login` 走标准 code + PKCE，ID token 在这里用 JWKS 验 RS256 签名、iss/aud/exp/nonce，签发和 API key 同一枚会话 cookie（`SANDBOX_OIDC_GRANT_SCOPE` 默认 `write`，`SANDBOX_OIDC_ALLOWED_DOMAINS` 可限定邮箱域）。key 登录仍然保留，bootstrap key 仍是 admin。
 
 ---
 
@@ -352,6 +389,13 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 | GET | `/api/compose` | 按当前运行配置渲染 compose（落盘 `SANDBOX_COMPOSE_PATH`），用来修自更新后的漂移 |
 | GET | `/api/snapshots/{id}/diff?other=` | 快照与当前沙箱（或另一快照）相比的新增/删除文件 |
 | ANY | `/p/{id}/{port}/{path}` | 反代到沙箱内的 HTTP 服务，鉴权规则同 `/api/*`（cookie 也可） |
+| WS | `/p/{id}/{port}/{path}` | 同一路径的 websocket 透传（Jupyter / code-server 用） |
+| POST | `/api/sandboxes/{id}/freeze` | `docker pause`：CPU 停、内存留、TTL 冻结 |
+| POST | `/api/sandboxes/{id}/thaw` | 解冻并把冻结的时间补回 TTL |
+| GET | `/api/sandboxes/{id}/files?list=true` | 目录列表（名称/类型/字节/mtime） |
+| GET | `/api/recordings` | 终端录制列表；`GET /api/recordings/{name}` 下载 `.cast` |
+| POST | `/api/maintenance/backup` | 立刻 `VACUUM INTO` 一份 sqlite；`GET /api/maintenance/backups` 列表 |
+| GET | `/api/oidc/login` · `/api/oidc/callback` · `/api/oidc/status` | OIDC 登录（配了才可用，签发同一枚会话 cookie） |
 
 ```bash
 export API=http://127.0.0.1:55221 KEY=<你的 key>

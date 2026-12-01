@@ -12,6 +12,7 @@ import csv
 import io
 import logging
 import secrets
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -29,11 +30,17 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import auth, config, logbuf, metrics, terminal, tlsutil
+from . import auth, config, logbuf, metrics, notify, oidc, terminal, tlsutil
 from .auth import (
     Principal,
     authenticate_token,
@@ -79,6 +86,7 @@ async def lifespan(_app: FastAPI):
         raise RuntimeError("SANDBOX_API_KEY is empty; refusing to start an unauthenticated manager")
     await asyncio.to_thread(manager.startup)
     auth.bind_store(manager.store)
+    notify.start()
     await manager.start_gc()
     await manager.start_updater()
     if config.TLS_ENABLED:
@@ -101,7 +109,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.3.0",
+    version="1.4.0",
     lifespan=lifespan,
 )
 
@@ -124,21 +132,24 @@ async def audit_and_metrics(request: Request, call_next):
             metrics.inc("sandbox_manager_auth_failures_total")
         if config.AUDIT_ENABLED:
             who = getattr(request.state, "principal", None)
+            row = {
+                "ts": int(started),
+                "actor": who.label if who else "anonymous",
+                "scope": who.scope if who else "",
+                "ip": auth._client_ip(request),
+                "method": request.method,
+                "path": path,
+                "status": response.status_code,
+                "ms": elapsed_ms,
+            }
             try:
-                manager.store.audit(
-                    {
-                        "ts": int(started),
-                        "actor": who.label if who else "anonymous",
-                        "scope": who.scope if who else "",
-                        "ip": auth._client_ip(request),
-                        "method": request.method,
-                        "path": path,
-                        "status": response.status_code,
-                        "ms": elapsed_ms,
-                    }
-                )
+                manager.store.audit(row)
             except Exception:  # noqa: BLE001 - auditing must never break a request
                 log.debug("audit insert failed", exc_info=True)
+            try:
+                notify.record_audit(row)
+            except Exception:  # noqa: BLE001
+                log.debug("audit side channel failed", exc_info=True)
     return response
 
 
@@ -214,7 +225,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.3.0",
+        "version": "1.4.0",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -254,14 +265,23 @@ def api_info(request: Request) -> dict:
             "POST /api/sandboxes/{id}/terminal": "mint a 60s single-use websocket ticket",
             "/ws/term/{id}?ticket=": "interactive terminal over websocket (ticket or ?key=)",
             "GET /api/sandboxes/{id}/logs": "container stdout/stderr (?tail=200 or ?since=)",
-            "GET /api/maintenance": "disk pressure, idle policy, snapshot retention",
-            "POST /api/maintenance/prune": "dangling images + expired snapshots (dry_run supported)",
+            "POST /api/sandboxes/{id}/freeze": "docker pause: cpu off, memory kept, TTL frozen",
+            "POST /api/sandboxes/{id}/thaw": "unpause and give the frozen time back",
+            "GET /api/recordings": "asciinema .cast files written by the browser terminal",
+            "GET /api/recordings/{name}": "download one cast file",
+            "GET /api/maintenance": "disk pressure, idle policy, backups, side channels",
+            "POST /api/maintenance/prune": "dangling images + stale runtime tags (dry_run supported)",
+            "POST /api/maintenance/backup": "VACUUM INTO a sqlite copy, old ones rotated",
+            "GET /api/maintenance/backups": "list the sqlite copies",
             "GET /api/audit/export": "audit trail as csv/json (?since=&until=&actor=)",
             "POST /api/session": "trade a key for a HttpOnly console cookie",
             "DELETE /api/session": "drop that cookie",
+            "GET /api/oidc/login": "start the OIDC code flow (when configured)",
+            "GET /api/oidc/callback": "provider redirect target; sets the session cookie",
             "GET /api/compose": "rendered compose file matching this build",
             "GET /api/snapshots/{id}/diff": "added/removed files vs live or another snapshot",
             "/p/{id}/{port}/": "http proxy to a service inside the sandbox",
+            "/p/{id}/{port}/ (ws)": "websocket proxy to a service inside the sandbox",
         },
         "workspace": "/workspace",
         "tls": tel,
@@ -497,10 +517,40 @@ def mint_terminal_ticket(sid: str, principal: Principal = Depends(require_write)
 @app.get("/api/sandboxes/{sid}/files", dependencies=[Depends(require_read)])
 def download_file(
     sid: str,
+    request: Request,
     path: str = Query(..., description="Absolute (/workspace/...) or workspace-relative path"),
+    listing: bool = Query(default=False, alias="list", description="return a JSON directory listing"),
 ) -> Response:
+    if listing:
+        return JSONResponse(manager.list_dir(sid, path))
+
+    range_header = request.headers.get("range", "")
+    if range_header.startswith("bytes=") and "-" in range_header:
+        spec = range_header[len("bytes="):].split(",")[0].strip()
+        start_text, end_text = spec.split("-", 1)
+        try:
+            start = int(start_text or 0)
+            end = int(end_text) if end_text else None
+        except ValueError:
+            raise HTTPException(status_code=416, detail="malformed Range header")
+        chunk, total = manager.read_file_range(sid, path, start, end)
+        last = (end if end is not None else total - 1)
+        last = min(last, total - 1)
+        headers = {
+            "content-range": f"bytes {start}-{last}/{total}",
+            "accept-ranges": "bytes",
+            "content-length": str(len(chunk)),
+        }
+        return Response(
+            content=chunk, status_code=206, media_type="application/octet-stream", headers=headers
+        )
+
     data = manager.read_file(sid, path)
-    return Response(content=data, media_type="application/octet-stream")
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"accept-ranges": "bytes", "content-length": str(len(data))},
+    )
 
 
 @app.put("/api/sandboxes/{sid}/files", dependencies=[Depends(require_write)])
@@ -609,6 +659,17 @@ def snapshot_diff(snap_id: str, other: Optional[str] = None) -> dict:
 # --------------------------------------------------------------------- sandbox logs
 
 
+@app.post("/api/sandboxes/{sid}/freeze", dependencies=[Depends(require_write)])
+def freeze_sandbox(sid: str) -> dict:
+    """`docker pause`: cpu stops, memory stays, TTL clock is frozen too."""
+    return manager.freeze(sid)
+
+
+@app.post("/api/sandboxes/{sid}/thaw", dependencies=[Depends(require_write)])
+def thaw_sandbox(sid: str) -> dict:
+    return manager.thaw(sid)
+
+
 @app.get("/api/sandboxes/{sid}/logs", dependencies=[Depends(require_read)])
 def sandbox_logs(
     sid: str,
@@ -628,7 +689,41 @@ def maintenance_report() -> dict:
         "idle_stop": {"enabled": config.IDLE_STOP, "seconds": config.IDLE_SECONDS},
         "snapshot_ttl": config.SNAPSHOT_TTL,
         "keep_images": config.KEEP_IMAGES,
+        "backups": {
+            "enabled": config.BACKUP_INTERVAL > 0,
+            "interval_seconds": config.BACKUP_INTERVAL,
+            "keep": config.BACKUP_KEEP,
+            "dir": config.BACKUP_DIR,
+            "items": manager.backups(),
+        },
+        "recordings": {
+            "enabled": config.RECORD_ENABLED,
+            "dir": config.RECORD_DIR,
+            "count": len(manager.recordings()),
+        },
+        "side_channels": notify.sink_state(),
+        "proxy": {
+            "enabled": config.PORT_PROXY_ENABLED,
+            "websocket": config.PORT_PROXY_WS,
+            "rpm": config.PORT_PROXY_RPM,
+        },
+        "oidc": {
+            "enabled": oidc.enabled(),
+            "issuer": config.OIDC_ISSUER or None,
+            "grant_scope": config.OIDC_GRANT_SCOPE,
+        },
     }
+
+
+@app.post("/api/maintenance/backup", dependencies=[Depends(require_admin)])
+def maintenance_backup() -> dict:
+    return manager.backup_db()
+
+
+@app.get("/api/maintenance/backups", dependencies=[Depends(require_admin)])
+def maintenance_backups() -> dict:
+    items = manager.backups()
+    return {"items": items, "count": len(items), "dir": config.BACKUP_DIR}
 
 
 @app.post("/api/maintenance/prune", dependencies=[Depends(require_admin)])
@@ -636,6 +731,21 @@ def maintenance_prune(req: PruneRequest) -> dict:
     return manager.prune(
         images=req.images, snapshots_too=req.snapshots, dry_run=req.dry_run
     )
+
+
+# --------------------------------------------------------------------- recordings
+
+
+@app.get("/api/recordings", dependencies=[Depends(require_admin)])
+def list_recordings(sid: Optional[str] = None) -> dict:
+    items = manager.recordings(sid)
+    return {"items": items, "count": len(items)}
+
+
+@app.get("/api/recordings/{name}", dependencies=[Depends(require_admin)])
+def download_recording(name: str) -> FileResponse:
+    path = manager.recording_path(name)
+    return FileResponse(path, media_type="application/x-asciicast", filename=path.name)
 
 
 # --------------------------------------------------------------------- audit export
@@ -664,6 +774,56 @@ def audit_export(
         media_type="text/csv",
         headers={"content-disposition": f'attachment; filename="audit-{stamp}.csv"'},
     )
+
+
+# --------------------------------------------------------------------- OIDC
+
+
+@app.get("/api/oidc/status", include_in_schema=False)
+def oidc_status() -> dict:
+    return {"enabled": oidc.enabled(), "login": "/api/oidc/login"}
+
+
+@app.get("/api/oidc/login", include_in_schema=False)
+def oidc_login(back: str = "/") -> Response:
+    if not oidc.enabled():
+        raise HTTPException(status_code=404, detail="OIDC is not configured")
+    try:
+        target = oidc.start(back)
+    except Exception as exc:  # noqa: BLE001 - provider unreachable
+        raise HTTPException(status_code=502, detail=f"OIDC discovery failed: {scrub(exc)}") from exc
+    return RedirectResponse(target, status_code=302)
+
+
+@app.get("/api/oidc/callback", include_in_schema=False)
+def oidc_callback(
+    code: str = Query(...), state: str = Query(...), error: Optional[str] = None
+) -> Response:
+    if not oidc.enabled():
+        raise HTTPException(status_code=404, detail="OIDC is not configured")
+    if error:
+        raise HTTPException(status_code=401, detail=f"provider returned {error}")
+    try:
+        fields, back = oidc.finish(code, state)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"token exchange failed: {scrub(exc)}") from exc
+    principal = Principal(label=fields["label"], scope=fields["scope"], source="oidc")
+    token, ttl = auth.issue_session(principal)
+    target = back if back.startswith("/") else "/"
+    response = RedirectResponse(target, status_code=302)
+    response.set_cookie(
+        auth.SESSION_COOKIE,
+        token,
+        max_age=ttl,
+        httponly=True,
+        samesite="lax",
+        secure=config.TLS_ENABLED,
+        path="/",
+    )
+    log.info("oidc login: %s (%s)", fields["label"], fields.get("subject"))
+    return response
 
 
 # --------------------------------------------------------------------- console session
@@ -734,6 +894,18 @@ def compose_text() -> str:
         f"      SANDBOX_AUTO_UPDATE_RESTART: {str(config.AUTO_UPDATE_RESTART).lower()}",
         f"      SANDBOX_METRICS_ENABLED: {str(config.METRICS_ENABLED).lower()}",
         f"      SANDBOX_AUDIT_ENABLED: {str(config.AUDIT_ENABLED).lower()}",
+        f"      SANDBOX_AUDIT_SINK: {config.AUDIT_SINK}",
+        f"      SANDBOX_ALERT_WEBHOOK: {config.ALERT_WEBHOOK}",
+        f"      SANDBOX_RECORD_TERMINAL: {str(config.RECORD_ENABLED).lower()}",
+        f"      SANDBOX_BACKUP_KEEP: {config.BACKUP_KEEP}",
+        f"      SANDBOX_BACKUP_INTERVAL: {config.BACKUP_INTERVAL}",
+        f"      SANDBOX_PORT_PROXY_WS: {str(config.PORT_PROXY_WS).lower()}",
+        f"      SANDBOX_PORT_PROXY_RPM: {config.PORT_PROXY_RPM}",
+        f"      SANDBOX_KEEP_IMAGES: {config.KEEP_IMAGES}",
+        f"      SANDBOX_OIDC_ENABLED: {str(config.OIDC_ENABLED).lower()}",
+        f"      SANDBOX_OIDC_ISSUER: {config.OIDC_ISSUER}",
+        f"      SANDBOX_OIDC_CLIENT_ID: {config.OIDC_CLIENT_ID}",
+        f"      SANDBOX_OIDC_GRANT_SCOPE: {config.OIDC_GRANT_SCOPE}",
     ]
     ports = ["      - \"55221:8000\""]
     if config.TLS_ENABLED:
@@ -807,6 +979,27 @@ _HOP_HEADERS = {
     "host",
 }
 
+_PROXY_HITS: dict[str, list[float]] = {}
+_PROXY_LOCK = threading.Lock()
+
+
+def _proxy_budget(sid: str, port: int) -> None:
+    """Per sandbox+port request budget, off by default (SANDBOX_PORT_PROXY_RPM=0)."""
+    if config.PORT_PROXY_RPM <= 0:
+        return
+    key = f"{sid}:{port}"
+    now = time.time()
+    with _PROXY_LOCK:
+        hits = [t for t in _PROXY_HITS.get(key, []) if now - t < 60.0]
+        if len(hits) >= config.PORT_PROXY_RPM:
+            _PROXY_HITS[key] = hits
+            raise HTTPException(
+                status_code=429,
+                detail=f"port proxy budget reached ({config.PORT_PROXY_RPM}/min for {key})",
+            )
+        hits.append(now)
+        _PROXY_HITS[key] = hits
+
 
 @app.api_route(
     "/p/{sid}/{port}/{path:path}",
@@ -834,6 +1027,7 @@ async def port_proxy(sid: str, port: str, path: str, request: Request) -> Respon
         raise HTTPException(status_code=400, detail="port out of range")
 
     container_ip = await asyncio.to_thread(manager.container_address, sid)
+    _proxy_budget(sid, port_num)
     target = f"http://{container_ip}:{port_num}/{path}"
     if request.url.query:
         target += "?" + request.url.query
@@ -865,6 +1059,90 @@ async def port_proxy(sid: str, port: str, path: str, request: Request) -> Respon
         headers=out_headers,
         background=BackgroundTask(_close),
     )
+
+
+@app.websocket("/p/{sid}/{port}/{path:path}")
+async def port_proxy_ws(websocket: WebSocket, sid: str, port: str, path: str) -> None:
+    """Websocket passthrough, so Jupyter / code-server inside a sandbox work.
+
+    The proxy speaks ws:// to the container and bridges frames both ways. Only
+    one sandbox can be addressed at a time, and the same key rules apply.
+    """
+    if not (config.PORT_PROXY_ENABLED and config.PORT_PROXY_WS):
+        await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="websocket proxy disabled")
+        return
+    who = authenticate_token(websocket.query_params.get("key", ""))
+    if who is None:
+        cookie = websocket.cookies.get(auth.SESSION_COOKIE)
+        who = auth.read_session(cookie) if cookie else None
+    if who is None or not scope_allows(who.scope, "read"):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="bad key")
+        return
+    try:
+        port_num = int(port)
+    except ValueError:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="bad port")
+        return
+    if not 1 <= port_num <= 65535:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="bad port")
+        return
+
+    import websockets
+
+    container_ip = await asyncio.to_thread(manager.container_address, sid)
+    target = f"ws://{container_ip}:{port_num}/{path}"
+    raw_query = websocket.url.query
+    if raw_query:
+        kept = "&".join(p for p in raw_query.split("&") if not p.startswith("key="))
+        if kept:
+            target += "?" + kept
+    subprotocols = websocket.headers.get("sec-websocket-protocol")
+    try:
+        upstream = await websockets.connect(
+            target,
+            open_timeout=10,
+            max_size=None,
+            subprotocols=[s.strip() for s in subprotocols.split(",")] if subprotocols else None,
+        )
+    except Exception as exc:  # noqa: BLE001 - report it to the browser, then close
+        await websocket.accept()
+        await websocket.send_text(f"proxy: cannot reach port {port_num}: {scrub(exc)}")
+        await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
+        return
+
+    await websocket.accept(subprotocol=upstream.subprotocol)
+
+    async def browser_to_upstream() -> None:
+        while True:
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
+            if message.get("bytes"):
+                await upstream.send(message["bytes"])
+            elif message.get("text") is not None:
+                await upstream.send(message["text"])
+
+    async def upstream_to_browser() -> None:
+        async for frame in upstream:
+            if isinstance(frame, bytes):
+                await websocket.send_bytes(frame)
+            else:
+                await websocket.send_text(frame)
+
+    tasks = [asyncio.create_task(browser_to_upstream()), asyncio.create_task(upstream_to_browser())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        try:
+            await upstream.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await websocket.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 @app.websocket("/ws/term/{sid}")

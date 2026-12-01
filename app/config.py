@@ -195,3 +195,37 @@ SNAPSHOT_ON_DELETE = _bool("SANDBOX_SNAPSHOT_ON_DELETE", False)
 
 # --- console session cookie --------------------------------------------------
 SESSION_SECRET_PATH = _str("SANDBOX_SESSION_SECRET_PATH", "/data/session.secret")
+
+# --- audit trail: JSONL file + optional external sink -------------------------
+# The sqlite trail is what /api/audit reads; the JSONL file is what survives a
+# database loss, and AUDIT_SINK ships the same rows to an external collector.
+AUDIT_JSONL_PATH = _str("SANDBOX_AUDIT_JSONL", "/data/audit.jsonl")
+AUDIT_JSONL_MAX_BYTES = _int("SANDBOX_AUDIT_JSONL_MAX_BYTES", 32 * 1024 * 1024)
+AUDIT_SINK = _str("SANDBOX_AUDIT_SINK")  # POST {"items": [...]} per batch
+ALERT_WEBHOOK = _str("SANDBOX_ALERT_WEBHOOK")  # POST one JSON object per event
+WEBHOOK_TIMEOUT = _int("SANDBOX_WEBHOOK_TIMEOUT", 8)
+
+# --- terminal recording (asciinema v2 cast files) -----------------------------
+RECORD_ENABLED = _bool("SANDBOX_RECORD_TERMINAL", True)
+RECORD_DIR = _str("SANDBOX_RECORD_DIR", "/data/recordings")
+RECORD_MAX_BYTES = _int("SANDBOX_RECORD_MAX_BYTES", 16 * 1024 * 1024)
+
+# --- sqlite backups ----------------------------------------------------------
+BACKUP_DIR = _str("SANDBOX_BACKUP_DIR", "/data/backups")
+BACKUP_KEEP = _int("SANDBOX_BACKUP_KEEP", 7)
+BACKUP_INTERVAL = _int("SANDBOX_BACKUP_INTERVAL", 86400)  # 0 disables the timer
+
+# --- port proxy extras -------------------------------------------------------
+PORT_PROXY_WS = _bool("SANDBOX_PORT_PROXY_WS", True)  # websocket passthrough
+PORT_PROXY_RPM = _int("SANDBOX_PORT_PROXY_RPM", 0)  # per sandbox+port, 0 = off
+
+# --- OIDC single sign-on (optional; keys still work) -------------------------
+OIDC_ENABLED = _bool("SANDBOX_OIDC_ENABLED", False)
+OIDC_ISSUER = _str("SANDBOX_OIDC_ISSUER")  # https://id.example.com
+OIDC_CLIENT_ID = _str("SANDBOX_OIDC_CLIENT_ID")
+OIDC_CLIENT_SECRET = _str("SANDBOX_OIDC_CLIENT_SECRET")
+OIDC_REDIRECT_URI = _str("SANDBOX_OIDC_REDIRECT_URI")  # .../api/oidc/callback
+OIDC_SCOPE = _str("SANDBOX_OIDC_SCOPE", "openid email profile")
+# What a logged-in user may do; the bootstrap API key stays 'admin'.
+OIDC_GRANT_SCOPE = _str("SANDBOX_OIDC_GRANT_SCOPE", "write")
+OIDC_ALLOWED_DOMAINS = _str("SANDBOX_OIDC_ALLOWED_DOMAINS")  # comma separated, empty = any

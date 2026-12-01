@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 import docker
@@ -32,7 +33,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 
-from . import auth, config, harden, snapshots, terminal, update
+from . import auth, config, harden, notify, snapshots, terminal, update
 from .models import CreateSandboxRequest, SandboxInfo, SandboxPublic, SshInfo
 from .store import Store
 
@@ -400,7 +401,10 @@ class SandboxManager:
         sid = record["id"]
         slep = int(record.get("idle_stopped_at") or 0)
         try:
-            container.start()
+            if getattr(container, "status", "") == "paused":
+                container.unpause()
+            else:
+                container.start()
             container.reload()
         except (APIError, DockerException) as exc:
             raise SandboxError(f"cannot resume sandbox: {scrub(exc)}", 500) from exc
@@ -445,7 +449,59 @@ class SandboxManager:
             self.store.mark_idle_stopped(sid, now)
             stopped += 1
             log.info("stopped idle sandbox %s (%ds without activity)", sid, now - last)
+            notify.alert("sandbox_idle_stopped", sandbox=sid, idle_seconds=now - last)
         return stopped
+
+    # ---------------------------------------------------------------- freeze / thaw
+
+    def freeze(self, sid: str) -> dict:
+        """`docker pause`: memory stays, cpu stops. Cheap way to park a sandbox.
+
+        The pause timestamp doubles as `idle_stopped_at`, so thawing gives the
+        frozen time back to the TTL exactly like an idle stop does.
+        """
+        record = self._must_get(sid)
+        container = self._container(record)
+        if container.status == "paused":
+            return {"id": sid, "status": "paused", "changed": False}
+        try:
+            container.pause()
+            container.reload()
+        except (APIError, DockerException) as exc:
+            raise SandboxError(f"cannot freeze sandbox: {scrub(exc)}", 500) from exc
+        self.store.mark_idle_stopped(sid, int(time.time()))
+        notify.alert("sandbox_frozen", sandbox=sid, actor="api")
+        return {"id": sid, "status": container.status, "changed": True}
+
+    def thaw(self, sid: str) -> dict:
+        record = self._must_get(sid)
+        container = self._container(record)
+        if container.status != "paused":
+            return {"id": sid, "status": container.status, "changed": False}
+        slep = int(record.get("idle_stopped_at") or 0)
+        try:
+            container.unpause()
+            container.reload()
+        except (APIError, DockerException) as exc:
+            raise SandboxError(f"cannot thaw sandbox: {scrub(exc)}", 500) from exc
+        self._give_time_back(record, slep)
+        self._note_activity(sid)
+        return {"id": sid, "status": container.status, "changed": True}
+
+    def _give_time_back(self, record: dict, slept_from: int) -> int:
+        """Push `expires_at` forward by the time a sandbox spent asleep."""
+        sid = record["id"]
+        self.store.mark_idle_stopped(sid, None)
+        record["idle_stopped_at"] = None
+        if not slept_from:
+            return 0
+        slept = max(0, int(time.time()) - int(slept_from))
+        expires_at = int(record["expires_at"] or 0)
+        if expires_at > 0:
+            new_expires = expires_at + slept
+            self.store.update_expires(sid, new_expires)
+            record["expires_at"] = new_expires
+        return slept
 
     # ---------------------------------------------------------------- create
 
@@ -883,6 +939,57 @@ class SandboxManager:
                 raise SandboxError("path is not a regular file", 400)
             return handle.read()
 
+    def read_file_range(self, sid: str, path: str, start: int = 0, end: Optional[int] = None) -> tuple[bytes, int]:
+        """(slice, total_size) — the whole file is read, then sliced.
+
+        Docker's archive API has no offset, so this keeps one code path; the
+        transfer cap still applies, which keeps range requests honest.
+        """
+        data = self.read_file(sid, path)
+        total = len(data)
+        start = max(0, min(int(start), total))
+        stop = total if end is None else max(start, min(int(end) + 1, total))
+        return data[start:stop], total
+
+    def list_dir(self, sid: str, path: str = "/workspace") -> dict:
+        """Directory listing straight from inside the sandbox."""
+        record = self._must_get(sid)
+        container = self.ensure_running(record)
+        self._note_activity(sid)
+        full = self._resolve(path)
+        script = (
+            "import json,os,sys\n"
+            "p=sys.argv[1]\n"
+            "out=[]\n"
+            "with os.scandir(p) as it:\n"
+            "    for e in it:\n"
+            "        try:\n"
+            "            st=e.stat(follow_symlinks=False)\n"
+            "            out.append({'name':e.name,'type':'dir' if e.is_dir(follow_symlinks=False) else ('link' if e.is_symlink() else 'file'),'bytes':st.st_size,'mtime':int(st.st_mtime)})\n"
+            "        except OSError:\n"
+            "            out.append({'name':e.name,'type':'file','bytes':0,'mtime':0})\n"
+            "out.sort(key=lambda x:(x['type']!='dir',x['name'].lower()))\n"
+            "print(json.dumps({'path':p,'items':out},ensure_ascii=False))\n"
+        )
+        try:
+            code, output = container.exec_run(
+                ["python3", "-c", script, full], user="sandbox", workdir="/workspace"
+            )
+        except (APIError, DockerException) as exc:
+            raise SandboxError(f"cannot list {full}: {scrub(exc)}", 400) from exc
+        if code != 0:
+            text = output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output)
+            if "No such file" in text or "NotADirectoryError" in text:
+                raise SandboxError(f"no such directory: {full}", 404)
+            raise SandboxError(f"cannot list {full}: {text.strip()[:200]}", 400)
+        text = output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output)
+        try:
+            listing = json.loads(text.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise SandboxError(f"unexpected listing output from {full}", 500)
+        return listing
+
+
     def write_file(self, sid: str, path: str, data: bytes, mode: int = 0o644) -> str:
         record = self._must_get(sid)
         container = self.ensure_running(record)
@@ -1076,6 +1183,7 @@ class SandboxManager:
                 self._teardown(record)
                 self.store.delete(record["id"])
                 removed += 1
+                notify.alert("sandbox_expired", sandbox=record["id"], name=record.get("name"))
             except SandboxError:
                 pass
             except Exception:
@@ -1115,6 +1223,8 @@ class SandboxManager:
 
     async def _gc_loop(self) -> None:
         last_idle = 0.0
+        last_backup = 0.0
+        last_disk = 0.0
         while True:
             try:
                 await asyncio.to_thread(self.collect_garbage)
@@ -1122,6 +1232,24 @@ class SandboxManager:
                 if now - last_idle >= config.IDLE_CHECK:
                     await asyncio.to_thread(self._idle_sweep)
                     last_idle = now
+                if config.DISK_WARN_PERCENT > 0 and now - last_disk >= 300:
+                    report = await asyncio.to_thread(self.disk_report)
+                    if report.get("disk_pressure"):
+                        notify.alert(
+                            "disk_pressure",
+                            data_percent=report.get("data_used_percent"),
+                            docker_percent=report.get("docker_used_percent"),
+                            images=report.get("images_count"),
+                            volumes=report.get("volumes_count"),
+                        )
+                    last_disk = now
+                if config.BACKUP_INTERVAL > 0 and now - last_backup >= config.BACKUP_INTERVAL:
+                    try:
+                        await asyncio.to_thread(self.backup_db)
+                        log.info("database backup written to %s", config.BACKUP_DIR)
+                    except Exception:  # noqa: BLE001 - never kill the loop
+                        log.exception("scheduled backup failed")
+                    last_backup = now
             except Exception:
                 log.exception("gc iteration failed")
             await asyncio.sleep(config.GC_INTERVAL)
@@ -1361,6 +1489,17 @@ class SandboxManager:
         record = self._must_get(sid)
         self.ensure_running(record)
         self._note_activity(sid)
+        recorder = None
+        if config.RECORD_ENABLED and config.RECORD_DIR:
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            name = f"{sid}-{stamp}-{secrets.token_hex(3)}.cast"
+            recorder = terminal.CastRecorder(
+                os.path.join(config.RECORD_DIR, name),
+                title=f"{sid} terminal",
+                cols=cols,
+                rows=rows,
+                max_bytes=config.RECORD_MAX_BYTES,
+            )
         session = terminal.PtySession(
             self.client.api,
             record["container_id"],
@@ -1369,11 +1508,46 @@ class SandboxManager:
             workdir=self._cwd_for(sid),
             cols=cols,
             rows=rows,
+            recorder=recorder,
         )
         session.open()
         self._term_open(sid)
         session.on_close = lambda: self._term_close(sid)
         return session
+
+    def recordings(self, sid: Optional[str] = None) -> list[dict]:
+        """Cast files written by the browser terminal."""
+        root = Path(config.RECORD_DIR)
+        if not root.is_dir():
+            return []
+        items: list[dict] = []
+        for entry in sorted(root.glob("*.cast"), key=lambda p: p.stat().st_mtime, reverse=True):
+            name = entry.name
+            if sid and not name.startswith(sid + "-"):
+                continue
+            try:
+                stat = entry.stat()
+            except OSError:
+                continue
+            items.append(
+                {
+                    "name": name,
+                    "sandbox": name.split("-")[0],
+                    "bytes": stat.st_size,
+                    "created_at": int(stat.st_mtime),
+                    "download": f"/api/recordings/{name}",
+                }
+            )
+        return items[:200]
+
+    def recording_path(self, name: str) -> Path:
+        safe = os.path.basename(name)
+        if not safe.endswith(".cast"):
+            raise SandboxError("not a recording", 400)
+        path = Path(config.RECORD_DIR) / safe
+        if not path.is_file():
+            raise SandboxError(f"recording {safe} not found", 404)
+        return path
 
     # ---------------------------------------------------------------- logs / maintenance
 
@@ -1445,20 +1619,51 @@ class SandboxManager:
         report["warn_percent"] = config.DISK_WARN_PERCENT
         return report
 
+    def _runtime_tag_candidates(self) -> list[str]:
+        """Runtime image tags beyond the KEEP_IMAGES newest ones.
+
+        `SANDBOX_KEEP_IMAGES` used to be documentation only; now the oldest tags
+        of the base repo (sandbox-runtime, sandbox-runtime-python, ...) are real
+        deletions once a newer build has been pulled a few times.
+        """
+        if config.KEEP_IMAGES < 0:
+            return []
+        repo = config.IMAGE.rsplit(":", 1)[0] if ":" in config.IMAGE.rsplit("/", 1)[-1] else None
+        if not repo:
+            return []
+        try:
+            images = self.client.images.list(name=repo)
+        except DockerException:
+            return []
+        if config.KEEP_IMAGES == 0:
+            return []
+        per_repo: dict[str, list[tuple[int, str]]] = {}
+        for image in images:
+            created = int((image.attrs or {}).get("Created") or 0)
+            for tag in image.tags or []:
+                per_repo.setdefault(tag.rsplit(":", 1)[0], []).append((created, tag))
+        stale: list[str] = []
+        for tags in per_repo.values():
+            tags.sort(reverse=True)
+            stale.extend(tag for _, tag in tags[config.KEEP_IMAGES:])
+        return stale
+
     def prune(self, images: bool = True, snapshots_too: bool = False, dry_run: bool = False) -> dict:
-        """Delete dangling images and (optionally) expired snapshots."""
+        """Delete dangling images, stale runtime tags and expired snapshots."""
         with self._prune_lock:
             before = self.disk_report()
             deleted_images = 0
             freed = 0
-            removed_tags: list[str] = []
+            notes: list[str] = []
+            stale_tags: list[str] = []
             if images:
+                stale_tags = self._runtime_tag_candidates()
                 if dry_run:
                     try:
                         candidates = self.client.images.list(filters={"dangling": True})
                     except DockerException:
                         candidates = []
-                    deleted_images = len(candidates)
+                    deleted_images = len(candidates) + len(stale_tags)
                 else:
                     try:
                         result = self.client.images.prune(filters={"dangling": True})
@@ -1466,9 +1671,16 @@ class SandboxManager:
                         freed = int(result.get("SpaceReclaimed") or 0)
                     except DockerException as exc:
                         log.warning("image prune failed: %s", scrub(exc))
+                    for tag in stale_tags:
+                        try:
+                            self.client.images.remove(tag, force=False, noprune=True)
+                            deleted_images += 1
+                        except (NotFound, DockerException) as exc:
+                            log.debug("cannot drop image tag %s: %s", tag, scrub(exc))
+                notes.append(f"stale_tags:{len(stale_tags)}")
             if snapshots_too:
                 try:
-                    removed_tags.append(f"snapshots:{self._prune_snapshots()}")
+                    notes.append(f"snapshots:{self._prune_snapshots()}")
                 except Exception:  # noqa: BLE001
                     log.exception("snapshot prune failed")
             after = self.disk_report()
@@ -1476,10 +1688,64 @@ class SandboxManager:
                 "dry_run": dry_run,
                 "images_deleted": deleted_images,
                 "space_reclaimed_bytes": freed,
-                "snapshots_removed": removed_tags,
+                "stale_image_tags": stale_tags,
+                "snapshots_removed": notes,
                 "disk_before": before,
                 "disk_after": after,
             }
+
+    # ---------------------------------------------------------------- sqlite backups
+
+    def backup_db(self) -> dict:
+        """`VACUUM INTO` a consistent copy of the database, keep BACKUP_KEEP of them."""
+        target_dir = Path(config.BACKUP_DIR)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        target = target_dir / f"sandbox-{stamp}.db"
+        source = getattr(self.store, "_path", None) or config.DB_PATH
+        try:
+            self.store.backup_to(str(target))
+        except Exception as exc:  # noqa: BLE001
+            raise SandboxError(f"backup failed: {scrub(exc)}", 500) from exc
+        removed = self._prune_backups()
+        return {
+            "path": str(target),
+            "bytes": target.stat().st_size if target.exists() else 0,
+            "source": source,
+            "pruned": removed,
+            "keep": config.BACKUP_KEEP,
+        }
+
+    def _prune_backups(self) -> list[str]:
+        if config.BACKUP_KEEP <= 0:
+            return []
+        target_dir = Path(config.BACKUP_DIR)
+        if not target_dir.is_dir():
+            return []
+        files = sorted(target_dir.glob("sandbox-*.db"), key=lambda p: p.name, reverse=True)
+        removed: list[str] = []
+        for entry in files[config.BACKUP_KEEP:]:
+            try:
+                entry.unlink()
+                removed.append(entry.name)
+            except OSError:
+                log.debug("cannot delete old backup %s", entry)
+        return removed
+
+    def backups(self) -> list[dict]:
+        target_dir = Path(config.BACKUP_DIR)
+        if not target_dir.is_dir():
+            return []
+        items = []
+        for entry in sorted(target_dir.glob("sandbox-*.db"), key=lambda p: p.name, reverse=True):
+            try:
+                stat = entry.stat()
+            except OSError:
+                continue
+            items.append(
+                {"name": entry.name, "bytes": stat.st_size, "created_at": int(stat.st_mtime)}
+            )
+        return items
 
     # ---------------------------------------------------------------- port proxy target
 

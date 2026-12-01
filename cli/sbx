@@ -170,6 +170,23 @@ def cmd_prune(args) -> None:
     )
 
 
+def cmd_freeze(args) -> None:
+    action = "thaw" if args.thaw else "freeze"
+    print(call("POST", f"/api/sandboxes/{args.id}/{action}"))
+
+
+def cmd_backup(_args) -> None:
+    result = call("POST", "/api/maintenance/backup")
+    print(f"{result['path']} ({result['bytes']} bytes), pruned: {result['pruned']}")
+
+
+def cmd_recordings(args) -> None:
+    result = call("GET", "/api/recordings" + (f"?sid={args.sid}" if args.sid else ""))
+    for item in result["items"]:
+        print(f"{item['name']}  {item['bytes']}B  {item['download']}")
+    print(f"{result['count']} recordings")
+
+
 def cmd_compose(_args) -> None:
     print(call("GET", "/api/compose"), end="")
 
@@ -239,6 +256,18 @@ def main() -> None:
     rm = sub.add_parser("rm", help="destroy a sandbox")
     rm.add_argument("id")
     rm.set_defaults(func=cmd_rm)
+
+    freeze = sub.add_parser("freeze", help="docker pause / unpause a sandbox")
+    freeze.add_argument("id")
+    freeze.add_argument("--thaw", action="store_true", help="unpause instead")
+    freeze.set_defaults(func=cmd_freeze)
+
+    sub.add_parser("backup", help="snapshot the sqlite database now").set_defaults(
+        func=cmd_backup
+    )
+    rec = sub.add_parser("recordings", help="list terminal recordings")
+    rec.add_argument("--sid", default="")
+    rec.set_defaults(func=cmd_recordings)
 
     args = parser.parse_args()
     args.func(args)

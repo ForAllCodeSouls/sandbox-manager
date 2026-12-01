@@ -67,6 +67,23 @@ services:
       SANDBOX_NODE: "${SANDBOX_NODE:-local}"
       SANDBOX_COMPOSE_PATH: "${SANDBOX_COMPOSE_PATH:-/data/compose.rendered.yaml}"
       SANDBOX_SESSION_SECRET_PATH: "${SANDBOX_SESSION_SECRET_PATH:-/data/session.secret}"
+      # side channels: audit jsonl/sink, alert webhook, terminal casts, backups
+      SANDBOX_AUDIT_SINK: "${SANDBOX_AUDIT_SINK:-}"
+      SANDBOX_ALERT_WEBHOOK: "${SANDBOX_ALERT_WEBHOOK:-}"
+      SANDBOX_RECORD_TERMINAL: "${SANDBOX_RECORD_TERMINAL:-true}"
+      SANDBOX_BACKUP_KEEP: "${SANDBOX_BACKUP_KEEP:-7}"
+      SANDBOX_BACKUP_INTERVAL: "${SANDBOX_BACKUP_INTERVAL:-86400}"
+      SANDBOX_PORT_PROXY_WS: "${SANDBOX_PORT_PROXY_WS:-true}"
+      SANDBOX_PORT_PROXY_RPM: "${SANDBOX_PORT_PROXY_RPM:-0}"
+      # optional OIDC single sign-on; API keys keep working
+      SANDBOX_OIDC_ENABLED: "${SANDBOX_OIDC_ENABLED:-false}"
+      SANDBOX_OIDC_ISSUER: "${SANDBOX_OIDC_ISSUER:-}"
+      SANDBOX_OIDC_CLIENT_ID: "${SANDBOX_OIDC_CLIENT_ID:-}"
+      SANDBOX_OIDC_CLIENT_SECRET: "${SANDBOX_OIDC_CLIENT_SECRET:-}"
+      SANDBOX_OIDC_REDIRECT_URI: "${SANDBOX_OIDC_REDIRECT_URI:-}"
+      SANDBOX_OIDC_SCOPE: "${SANDBOX_OIDC_SCOPE:-openid email profile}"
+      SANDBOX_OIDC_GRANT_SCOPE: "${SANDBOX_OIDC_GRANT_SCOPE:-write}"
+      SANDBOX_OIDC_ALLOWED_DOMAINS: "${SANDBOX_OIDC_ALLOWED_DOMAINS:-}"
     volumes:
       # the manager is the only component allowed to touch the docker engine
       - /var/run/docker.sock:/var/run/docker.sock:rw

@@ -81,6 +81,7 @@ class Store:
         directory = os.path.dirname(path) or "."
         os.makedirs(directory, exist_ok=True)
         self._lock = threading.RLock()
+        self._path = path
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -292,6 +293,17 @@ class Store:
         return cur.rowcount > 0
 
     # -- audit --------------------------------------------------------------
+
+    def backup_to(self, destination: str) -> str:
+        """Consistent online copy via `VACUUM INTO` (no need to stop the manager)."""
+        with self._lock:
+            self._conn.commit()
+            try:
+                os.unlink(destination)
+            except OSError:
+                pass
+            self._conn.execute("VACUUM INTO ?", (destination,))
+        return destination
 
     def audit(self, row: dict) -> None:
         with self._lock:

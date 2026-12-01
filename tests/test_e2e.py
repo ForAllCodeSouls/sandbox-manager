@@ -506,6 +506,66 @@ def main() -> None:
     api.delete(f"/api/snapshots/{row['id']}", headers=AUTH)
     api.delete(f"/api/sandboxes/{isid}", headers=AUTH)
 
+    # 13d. audit side channels, freeze/thaw, ranges, backups, recordings ------
+    config.AUDIT_JSONL_PATH = str(TMP / "audit.jsonl")
+    config.BACKUP_DIR = str(TMP / "backups")
+    config.RECORD_DIR = str(TMP / "recordings")
+    api.get("/api/sandboxes", headers=AUTH)
+    trail = Path(config.AUDIT_JSONL_PATH)
+    check("audit trail is written as jsonl", trail.exists() and trail.read_text().strip() != "")
+    check("jsonl rows carry actor and path", '"method"' in trail.read_text().splitlines()[0])
+
+    fsid = api.post("/api/sandboxes", headers=AUTH, json={"name": "freeze"}).json()["id"]
+    r = api.post(f"/api/sandboxes/{fsid}/freeze", headers=AUTH)
+    check("freeze pauses the sandbox", r.status_code == 200 and r.json()["changed"] is True, r.text)
+    check("frozen sandbox reports paused",
+          manager._container(manager.store.get(fsid)).status == "paused")
+    r = api.post(f"/api/sandboxes/{fsid}/exec", headers=AUTH, json={"command": "echo thaw"})
+    check("exec thaws a paused sandbox", r.status_code == 200 and "thaw" in r.json()["stdout"], r.text)
+    api.post(f"/api/sandboxes/{fsid}/freeze", headers=AUTH)
+    r = api.post(f"/api/sandboxes/{fsid}/thaw", headers=AUTH)
+    check("thaw endpoint unpauses", r.status_code == 200 and r.json()["changed"] is True, r.text)
+
+    api.put(f"/api/sandboxes/{fsid}/files?path=ten.txt", headers=AUTH, content=b"0123456789")
+    r = api.get(
+        f"/api/sandboxes/{fsid}/files?path=ten.txt",
+        headers={**AUTH, "Range": "bytes=2-5"},
+    )
+    check("file download honours Range", r.status_code == 206 and r.content == b"2345", r.text[:60])
+    check("range response advertises the total",
+          f"/10" in r.headers.get("content-range", ""), r.headers.get("content-range", ""))
+    r = api.get(f"/api/sandboxes/{fsid}/files?path=/workspace&list=true", headers=AUTH)
+    check("directory listing returns entries",
+          r.status_code == 200 and any(i["name"] == "ten.txt" for i in r.json()["items"]), r.text[:120])
+
+    r = api.post("/api/maintenance/backup", headers=AUTH)
+    check("database backup is written", r.status_code == 200 and os.path.exists(r.json()["path"]), r.text[:120])
+    r = api.get("/api/maintenance/backups", headers=AUTH)
+    check("backups are listed", r.status_code == 200 and r.json()["count"] >= 1, r.text[:80])
+
+    cast = Path(config.RECORD_DIR)
+    cast.mkdir(parents=True, exist_ok=True)
+    (cast / f"{fsid}-test.cast").write_text('{"version":2}\n[0.1,"o","hi"]\n', encoding="utf-8")
+    r = api.get("/api/recordings", headers=AUTH)
+    check("recordings are listed",
+          r.status_code == 200 and r.json()["count"] >= 1, r.text[:80])
+    r = api.get(f"/api/recordings/{fsid}-test.cast", headers=AUTH)
+    check("a recording can be downloaded", r.status_code == 200 and b'"version":2' in r.content)
+
+    r = api.post("/api/maintenance/prune", headers=AUTH,
+                 json={"images": True, "snapshots": False, "dry_run": True})
+    check("prune reports stale runtime tags",
+          r.status_code == 200 and "stale_image_tags" in r.json(), r.text[:120])
+    r = api.get("/api/maintenance", headers=AUTH)
+    check("maintenance exposes backups and side channels",
+          "backups" in r.json() and "side_channels" in r.json(), r.text[:80])
+    r = api.get("/api/oidc/status")
+    check("oidc status is public and reports disabled by default",
+          r.status_code == 200 and r.json()["enabled"] is False, r.text)
+    check("oidc login is 404 when not configured",
+          api.get("/api/oidc/login").status_code == 404)
+    api.delete(f"/api/sandboxes/{fsid}", headers=AUTH)
+
     # 14. tls plumbing -------------------------------------------------------
     config.TLS_CERT = str(TMP / "tls" / "fullchain.pem")
     config.TLS_KEY = str(TMP / "tls" / "privkey.pem")

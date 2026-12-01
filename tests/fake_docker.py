@@ -181,6 +181,16 @@ class FakeContainer:
         self.status = "exited"
         self.attrs["State"]["Status"] = "exited"
 
+    def pause(self) -> None:
+        self.status = "paused"
+        self.attrs["State"]["Status"] = "paused"
+        self.attrs["State"]["Paused"] = True
+
+    def unpause(self) -> None:
+        self.status = "running"
+        self.attrs["State"]["Status"] = "running"
+        self.attrs["State"]["Paused"] = False
+
     def wait(self, timeout: int | None = None) -> dict:
         return {"StatusCode": self._exit_code}
 
@@ -346,6 +356,7 @@ class FakeDockerClient:
             list=lambda **_: [FakeImage(image, self.local_digest)],
             get_registry_data=self._get_registry_data,
             prune=self._prune_images,
+            remove=self._remove_image,
         )
         self.containers = SimpleNamespace(
             create=self._create_container,
@@ -391,6 +402,13 @@ class FakeDockerClient:
     def _prune_images(self, filters=None) -> dict:
         self.prune_count = getattr(self, "prune_count", 0) + 1
         return {"ImagesDeleted": [{"Deleted": "sha256:dead"}], "SpaceReclaimed": 1024 * 1024}
+
+    def _remove_image(self, name: str, force: bool = False, noprune: bool = False) -> None:
+        # Only the manager's own extra tags are droppable; the runtime tag stays.
+        if name == self.image:
+            raise APIError("conflict: image is in use by a container")
+        self.removed_tags = getattr(self, "removed_tags", [])
+        self.removed_tags.append(name)
 
     def df(self) -> dict:
         return {

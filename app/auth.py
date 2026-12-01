@@ -239,7 +239,9 @@ def read_session(token: str) -> Optional[Principal]:
         principal = _principal_from_row(row)
         principal.source = "session"
         return principal
-    if source == "env":
+    if source in ("env", "oidc"):
+        # 'env' is the bootstrap key; 'oidc' is a signed-in user whose identity
+        # already lives inside the signed cookie, so no store lookup is needed.
         principal = Principal(label=label, scope=scope, source="session")
         return principal
     return None

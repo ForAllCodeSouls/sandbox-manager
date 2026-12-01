@@ -13,7 +13,9 @@ threads and forward bytes to the websocket, and any resize goes back through
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import secrets
 import socket
 import threading
@@ -53,6 +55,91 @@ def consume_ticket(token: str, sandbox_id: str) -> Optional[str]:
 
 
 
+class CastRecorder:
+    """Writes an asciinema v2 `.cast` file while a terminal is open.
+
+    Format is one JSON header line then `[offset, "o"|"i", text]` lines, which
+    `asciinema play` and `agg` both understand, so a session can be replayed
+    after something went wrong. Any I/O problem disables the recorder instead of
+    breaking the terminal.
+    """
+
+    def __init__(self, path: str, title: str, cols: int, rows: int, max_bytes: int = 0) -> None:
+        self.path = path
+        self.title = title
+        self.cols = max(20, int(cols))
+        self.rows = max(5, int(rows))
+        self.max_bytes = int(max_bytes)
+        self._start = time.time()
+        self._handle = None
+        self._lock = threading.Lock()
+        self._bytes = 0
+        self._broken = False
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            self._handle = open(path, "w", encoding="utf-8")
+            self._emit(
+                {
+                    "version": 2,
+                    "width": self.cols,
+                    "height": self.rows,
+                    "timestamp": int(self._start),
+                    "env": {"TERM": "xterm-256color", "SHELL": "/bin/bash"},
+                    "title": title,
+                }
+            )
+        except OSError as exc:
+            log.warning("cannot start terminal recording %s: %s", path, exc)
+            self._broken = True
+            self._handle = None
+
+    def _emit(self, payload: object) -> None:
+        if self._handle is None:
+            return
+        line = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+        self._handle.write(line)
+        self._handle.flush()
+        self._bytes += len(line)
+
+    def _frame(self, kind: str, data: object) -> None:
+        if self._broken or self._handle is None:
+            return
+        if isinstance(data, bytes):
+            text = data.decode("utf-8", "replace")
+        else:
+            text = str(data)
+        if not text:
+            return
+        try:
+            with self._lock:
+                if self.max_bytes and self._bytes >= self.max_bytes:
+                    return
+                self._emit([round(time.time() - self._start, 3), kind, text])
+        except (OSError, ValueError):
+            log.debug("terminal recording failed, disabling it", exc_info=True)
+            self._broken = True
+
+    def output(self, data: bytes) -> None:
+        self._frame("o", data)
+
+    def input(self, data: bytes) -> None:
+        self._frame("i", data)
+
+    def resize(self, cols: int, rows: int) -> None:
+        self.cols, self.rows = max(20, int(cols)), max(5, int(rows))
+
+    def close(self) -> None:
+        with self._lock:
+            handle = self._handle
+            self._handle = None
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+            self._broken = True
+
+
 class PtySession:
     """One `docker exec` tty, wrapped for a websocket."""
 
@@ -65,6 +152,7 @@ class PtySession:
         workdir: str = "/workspace",
         cols: int = 100,
         rows: int = 30,
+        recorder: Optional[CastRecorder] = None,
     ) -> None:
         self._api = api
         self._container_id = container_id
@@ -77,6 +165,7 @@ class PtySession:
         self._sock = None
         self._closed = threading.Event()
         self.on_close = None  # optional callable, fired once when the session ends
+        self.recorder = recorder
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -114,6 +203,8 @@ class PtySession:
             return b""
         if not data:
             self._closed.set()
+        elif data and self.recorder is not None:
+            self.recorder.output(data)
         return data or b""
 
     def write(self, data: bytes) -> None:
@@ -124,9 +215,14 @@ class PtySession:
             raw.sendall(data)
         except OSError:
             self._closed.set()
+            return
+        if self.recorder is not None:
+            self.recorder.input(data)
 
     def resize(self, cols: int, rows: int) -> None:
         self._cols, self._rows = max(20, int(cols)), max(5, int(rows))
+        if self.recorder is not None:
+            self.recorder.resize(self._cols, self._rows)
         if not self.exec_id:
             return
         try:
@@ -155,6 +251,11 @@ class PtySession:
                 callback()
             except Exception:  # noqa: BLE001 - bookkeeping only
                 log.debug("terminal on_close callback failed", exc_info=True)
+        if self.recorder is not None:
+            try:
+                self.recorder.close()
+            except Exception:  # noqa: BLE001
+                log.debug("closing the recording failed", exc_info=True)
         self._sock_closed()
 
     def _sock_closed(self) -> None:
