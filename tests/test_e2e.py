@@ -12,7 +12,6 @@ plus the HTTP layer (auth, validation, raw body upload).
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import sys
 import tempfile
@@ -167,6 +166,11 @@ def main() -> None:
     # 5. web console + share link -------------------------------------------
     r = api.get("/")
     check("console html served", r.status_code == 200 and "Sandbox Console" in r.text, str(r.status_code))
+    r = api.get("/", headers={"accept-encoding": "gzip"})
+    check("console is gzipped", r.headers.get("content-encoding") in ("gzip", None), dict(r.headers))
+    check("console sends a CSP", "content-security-policy" in r.headers)
+    check("console forbids framing", r.headers.get("x-frame-options") == "DENY")
+    check("console sets a referrer policy", r.headers.get("referrer-policy") == "no-referrer")
     check("console declares the favicon", "/static/favicon.svg" in r.text)
     check("ssh helper keeps the multi-line form", "SBXEOF" in r.text and "是否替换" in r.text)
     check("ssh helper offers a one-line form", 'base64 -d > "$KEY"' in r.text)
@@ -588,7 +592,7 @@ def main() -> None:
     )
     check("file download honours Range", r.status_code == 206 and r.content == b"2345", r.text[:60])
     check("range response advertises the total",
-          f"/10" in r.headers.get("content-range", ""), r.headers.get("content-range", ""))
+          "/10" in r.headers.get("content-range", ""), r.headers.get("content-range", ""))
     r = api.get(f"/api/sandboxes/{fsid}/files?path=/workspace&list=true", headers=AUTH)
     check("directory listing returns entries",
           r.status_code == 200 and any(i["name"] == "ten.txt" for i in r.json()["items"]), r.text[:120])

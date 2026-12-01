@@ -29,6 +29,13 @@ jobs:
           python-version: "3.12"
       - name: Install deps
         run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Lint
+        run: ruff check app tests
+
+      - name: Dependency audit (informational)
+        continue-on-error: true
+        run: pip-audit -r requirements.txt
+
       - name: End-to-end test (fake docker engine)
         env:
           SANDBOX_API_KEY: test-key

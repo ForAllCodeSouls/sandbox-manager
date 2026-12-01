@@ -1,1 +1,3 @@
-httpx>=0.27  # only needed for fastapi.testclient in tests/
+httpx>=0.28  # only needed for fastapi.testclient in tests/
+ruff>=0.8
+pip-audit>=2.7

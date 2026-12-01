@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import csv
 import re
-import json
 import io
 import logging
 import secrets
@@ -32,6 +31,8 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from starlette.middleware.gzip import GZipMiddleware
+
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -119,7 +120,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.4.6",
+    version="1.5.0",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -127,6 +128,9 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+# 84 KB console + JSON listings compress well; cheap on the manager's CPU.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 @app.exception_handler(SandboxError)
@@ -179,6 +183,17 @@ async def static_cache(request: Request, call_next):
     """
     response = await call_next(request)
     path = request.url.path
+    # Defence in depth for the console, which is same-origin only: no framing,
+    # no referrer leakage, and no third-party script/style origins.
+    response.headers.setdefault("x-frame-options", "DENY")
+    response.headers.setdefault("referrer-policy", "no-referrer")
+    response.headers.setdefault("x-content-type-options", "nosniff")
+    response.headers.setdefault(
+        "content-security-policy",
+        "default-src 'self'; img-src 'self' data:; "
+        "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+        "connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'",
+    )
     if path.startswith("/static/"):
         if path.startswith("/static/vendor/"):
             response.headers.setdefault("cache-control", "public, max-age=31536000, immutable")
@@ -289,7 +304,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.4.6",
+        "version": "1.5.0",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,

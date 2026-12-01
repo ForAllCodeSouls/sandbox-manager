@@ -1,0 +1,12 @@
+target-version = "py312"
+line-length = 120
+
+[lint]
+# Start strict about real bugs (undefined names, dead imports, bad comparisons)
+# and stay quiet about formatting so the existing tree passes today.
+select = ["F", "E9", "B"]
+ignore = ["B008", "B904"]
+
+[lint.per-file-ignores]
+# The fake engine raises its own APIError-shaped exception before importing docker.
+"tests/fake_docker.py" = ["F821"]
