@@ -36,6 +36,9 @@ API_KEY = _str("SANDBOX_API_KEY")
 DOCKER_HOST = _str("DOCKER_HOST", "unix:///var/run/docker.sock")
 DB_PATH = _str("SANDBOX_DB_PATH", "/data/sandbox.db")
 LOG_LEVEL = _str("SANDBOX_LOG_LEVEL", "INFO").upper()
+# Only these peers may set X-Forwarded-For; otherwise we take the socket address.
+# Comma separated CIDRs or plain IPs, e.g. "10.0.0.0/8,172.16.0.0/12".
+TRUSTED_PROXIES = _str("SANDBOX_TRUSTED_PROXIES")
 
 # --- sandbox defaults -------------------------------------------------------
 

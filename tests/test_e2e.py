@@ -206,6 +206,7 @@ def main() -> None:
     r = api.post(f"/api/sandboxes/{sid}/share", headers=AUTH)
     check("share link issued", r.status_code == 200 and r.json()["url"].endswith("/s/" + r.json()["token"]), r.text)
     token = r.json()["token"]
+    check("share link carries a deadline", r.json()["expires_at"] - int(time.time()) > 60 * 60, r.text)
 
     r = api.get(f"/api/share/{token}")
     check("share info is public", r.status_code == 200 and r.json()["name"] == info["name"])
@@ -224,6 +225,19 @@ def main() -> None:
 
     r = api.get(f"/s/{token}")
     check("share page served", r.status_code == 200 and "Sandbox Console" in r.text)
+
+    r = api.post(f"/api/sandboxes/{sid}/share?ttl_seconds=0&scope=read", headers=AUTH)
+    ro = r.json()["token"]
+    check("read-only share has no deadline", r.json()["expires_at"] is None and r.json()["scope"] == "read", r.text)
+    check("read-only share serves info", api.get(f"/api/share/{ro}").status_code == 200)
+    check("read-only share cannot exec",
+          api.post(f"/api/share/{ro}/exec", json={"command": "echo no", "timeout": 10}).status_code == 403)
+    check("read-only share cannot upload",
+          api.put(f"/api/share/{ro}/files", params={"path": "nope.txt"}, content=b"x").status_code == 403)
+    r = api.post(f"/api/sandboxes/{sid}/share?ttl_seconds=1", headers=AUTH)
+    short = r.json()["token"]
+    check("expired share is rejected once the clock passes it",
+          (time.sleep(2.2) or api.get(f"/api/share/{short}").status_code == 410))
 
     r = api.delete(f"/api/sandboxes/{sid}/share", headers=AUTH)
     check("share revoked", r.status_code == 204)
@@ -397,6 +411,18 @@ def main() -> None:
           api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": "deadbeef"}).status_code == 404)
     r = api.get(f"/api/snapshots/{snap_id}/download", headers=AUTH)
     check("snapshot downloads", r.status_code == 200 and len(r.content) > 0)
+    r = api.post(f"/api/sandboxes/{msid}/snapshots?async=true", headers=AUTH, json={"label": "async"})
+    check("async snapshot answers 202 with a job", r.status_code == 202 and bool(r.json().get("job_id")), r.text)
+    job = None
+    for _ in range(60):
+        job = api.get(f"/api/jobs/{r.json()['job_id']}", headers=AUTH).json()
+        if job["state"] in ("done", "failed"):
+            break
+        time.sleep(0.5)
+    check("async snapshot job finishes", job and job["state"] == "done" and job["result"]["size_bytes"] > 0, str(job))
+    check("jobs are listable", api.get("/api/jobs", headers=AUTH).json()["count"] >= 1)
+    check("unknown job is 404", api.get("/api/jobs/nope", headers=AUTH).status_code == 404)
+    api.delete(f"/api/snapshots/{job['result']['id']}", headers=AUTH)
     check("snapshot delete works", api.delete(f"/api/snapshots/{snap_id}", headers=AUTH).status_code == 204)
     check("snapshot list is empty again",
           api.get(f"/api/sandboxes/{msid}/snapshots", headers=AUTH).json()["count"] == 0)
@@ -569,6 +595,8 @@ def main() -> None:
 
     r = api.post("/api/maintenance/backup", headers=AUTH)
     check("database backup is written", r.status_code == 200 and os.path.exists(r.json()["path"]), r.text[:120])
+    r = api.post("/api/maintenance/backup?full=true", headers=AUTH)
+    check("full backup writes a tarball", r.status_code == 200 and r.json().get("full") and r.json()["bytes"] > 0, r.text)
     r = api.get("/api/maintenance/backups", headers=AUTH)
     check("backups are listed", r.status_code == 200 and r.json()["count"] >= 1, r.text[:80])
 

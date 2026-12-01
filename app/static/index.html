@@ -1073,6 +1073,22 @@
     setTimeout(sendSize, 120);
   }
 
+  /* ------------------------------------------------------------ jobs */
+
+  async function runJob(url, reload, body) {
+    const submitted = await api(url, { method: "POST", json: body || {} });
+    const jobId = submitted.job_id;
+    if (!jobId) return submitted;
+    const t0 = Date.now();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const job = await api("/api/jobs/" + jobId);
+      if (job.state === "done") { toast("完成（" + Math.round((Date.now() - t0) / 1000) + " 秒）", "ok"); if (reload) await loadSnaps(); return job.result; }
+      if (job.state === "failed") { toast("失败：" + job.error, "err"); throw new Error(job.error); }
+      if (Date.now() - t0 > 900000) throw new Error("任务超时");
+    }
+  }
+
   /* ------------------------------------------------------------ snapshots */
   const snaps = { item: null };
 
@@ -1109,7 +1125,8 @@
           if (!confirm("恢复会用该快照覆盖当前 /workspace 和 /home/sandbox，容器会被重启。继续？")) return;
           restore.disabled = true;
           try {
-            await api("/api/sandboxes/" + snaps.item.id + "/restore", { method: "POST", json: { snapshot_id: row.id } });
+            const job = await runJob("/api/sandboxes/" + snaps.item.id + "/restore?async=true", null,
+                                     { snapshot_id: row.id });
             toast("已恢复到该快照", "ok");
             await loadList(true);
           } catch (err) { toast(err.message, "err"); }
@@ -1134,7 +1151,7 @@
     btn.disabled = true;
     btn.textContent = "打包中…";
     try {
-      const row = await api("/api/sandboxes/" + snaps.item.id + "/snapshots", { method: "POST", json: {} });
+      const row = await runJob("/api/sandboxes/" + snaps.item.id + "/snapshots?async=true", "snapshots");
       toast("快照 " + row.id + " 已完成（" + fmtBytes(row.size_bytes) + "）", "ok");
       await loadSnaps();
     } catch (err) { toast(err.message, "err"); }

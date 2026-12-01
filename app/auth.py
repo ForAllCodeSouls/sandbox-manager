@@ -72,11 +72,35 @@ _CALLS: dict[str, list[float]] = {}
 _CALL_LOCK = threading.Lock()
 
 
+def _peer_trusted(peer: str) -> bool:
+    """True when the TCP peer is listed in SANDBOX_TRUSTED_PROXIES."""
+    if not config.TRUSTED_PROXIES or not peer:
+        return False
+    import ipaddress
+
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    for entry in config.TRUSTED_PROXIES.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            if address in ipaddress.ip_network(entry, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _client_ip(request: Request) -> str:
+    peer = request.client.host if request.client else ""
     forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if forwarded:
+    # An untrusted peer must not be able to pick its own rate-limit bucket.
+    if forwarded and _peer_trusted(peer):
         return forwarded
-    return request.client.host if request.client else "?"
+    return peer or "?"
 
 
 def _throttle(ip: str) -> None:

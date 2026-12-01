@@ -441,6 +441,8 @@ class SandboxManager:
             sid = record["id"]
             if record.get("idle_stopped_at") or self._has_terminal(sid):
                 continue
+            if record.get("ssh_port") and self._has_ssh_session(record):
+                continue
             last = int(record.get("last_activity") or record["created_at"] or 0)
             if now - last < config.IDLE_SECONDS:
                 continue
@@ -459,6 +461,25 @@ class SandboxManager:
             log.info("stopped idle sandbox %s (%ds without activity)", sid, now - last)
             notify.alert("sandbox_idle_stopped", sandbox=sid, idle_seconds=now - last)
         return stopped
+
+    def _has_ssh_session(self, record: dict) -> bool:
+        """True when something is connected to the in-container sshd.
+
+        /proc/net/tcp is the only interface guaranteed in a minimal image; port
+        22 is 0x0016 and 01 means ESTABLISHED.
+        """
+        script = (
+            "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | "
+            "awk 'NR>1 && $2 ~ /:0016$/ && $4==\"01\" {print; exit}'"
+        )
+        try:
+            result = self.client.containers.get(record["container_id"]).exec_run(
+                ["sh", "-c", script], user="root"
+            )
+        except (NotFound, DockerException, APIError):
+            return False
+        output = getattr(result, "output", b"") or b""
+        return bool(output.strip())
 
     # ---------------------------------------------------------------- freeze / thaw
 
@@ -1137,20 +1158,37 @@ class SandboxManager:
             )
         return key
 
-    def rotate_share(self, sid: str) -> str:
-        self._must_get(sid)
+    def rotate_share(self, sid: str, ttl_seconds: int = 86400, scope: str = "exec") -> dict:
+        """Mint a share link. A link without a deadline is a leaked shell."""
+        record = self._must_get(sid)
         token = secrets.token_urlsafe(24)
-        self.store.update_share_token(sid, token)
-        return token
+        ttl = int(ttl_seconds or 0)
+        expires_at = int(time.time()) + ttl if ttl > 0 else None
+        if scope not in ("read", "exec"):
+            raise SandboxError("share scope must be 'read' or 'exec'", 400)
+        self.store.update_share_token(sid, token, expires_at, scope)
+        return {
+            "token": token,
+            "expires_at": expires_at,
+            "scope": scope,
+            "url": f"/s/{token}",
+            "sandbox": record["id"],
+        }
 
     def revoke_share(self, sid: str) -> None:
         self._must_get(sid)
         self.store.update_share_token(sid, None)
 
-    def find_by_share(self, token: str) -> dict:
+    def find_by_share(self, token: str, need: str = "read") -> dict:
         record = self.store.get_by_share_token(token)
         if record is None:
             raise SandboxError("share link is invalid or has been revoked", 404)
+        expires_at = record.get("share_expires_at")
+        if expires_at and int(expires_at) < int(time.time()):
+            raise SandboxError("share link has expired", 410)
+        have = (record.get("share_scope") or "exec").lower()
+        if need == "exec" and have != "exec":
+            raise SandboxError("this share link is read-only", 403)
         return record
 
     def renew(self, sid: str, ttl_seconds: int) -> SandboxInfo:
@@ -1771,13 +1809,56 @@ class SandboxManager:
             "keep": config.BACKUP_KEEP,
         }
 
+    def backup_bundle(self) -> dict:
+        """DB snapshot plus recordings, audit trail, snapshots and TLS in one tar.
+
+        A database-only backup restores the metadata and loses the work: the
+        snapshots, casts and audit trail all live beside it on /data.
+        """
+        target_dir = Path(config.BACKUP_DIR)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        target = target_dir / f"bundle-{stamp}.tar.gz"
+        tmp_db = target_dir / f".sandbox-{stamp}.db"
+        try:
+            self.store.backup_to(str(tmp_db))
+            with tarfile.open(target, "w:gz") as tar:
+                tar.add(tmp_db, arcname="sandbox.db")
+                for arc, path in (
+                    ("recordings", config.RECORD_DIR),
+                    ("snapshots", config.SNAPSHOT_DIR),
+                    ("tls", str(Path(config.TLS_CERT).parent)),
+                ):
+                    if path and os.path.isdir(path):
+                        tar.add(path, arcname=arc)
+                audit = Path(config.AUDIT_JSONL_PATH)
+                if config.AUDIT_JSONL_PATH and audit.exists():
+                    tar.add(audit, arcname="audit.jsonl")
+        finally:
+            try:
+                tmp_db.unlink()
+            except OSError:
+                pass
+        removed = self._prune_backups()
+        return {
+            "path": str(target),
+            "bytes": target.stat().st_size if target.exists() else 0,
+            "pruned": removed,
+            "keep": config.BACKUP_KEEP,
+            "full": True,
+        }
+
     def _prune_backups(self) -> list[str]:
         if config.BACKUP_KEEP <= 0:
             return []
         target_dir = Path(config.BACKUP_DIR)
         if not target_dir.is_dir():
             return []
-        files = sorted(target_dir.glob("sandbox-*.db"), key=lambda p: p.name, reverse=True)
+        files = sorted(
+            list(target_dir.glob("sandbox-*.db")) + list(target_dir.glob("bundle-*.tar.gz")),
+            key=lambda p: p.name,
+            reverse=True,
+        )
         removed: list[str] = []
         for entry in files[config.BACKUP_KEEP:]:
             try:

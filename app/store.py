@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     ssh_public_key  TEXT,
     ssh_private_key TEXT,
     share_token     TEXT,
+    share_expires_at INTEGER,              -- NULL = never expires (legacy)
+    share_scope     TEXT,                  -- read | exec
     requested_by    TEXT,
     labels_json     TEXT,
     cpus            REAL NOT NULL,
@@ -123,6 +125,10 @@ class Store:
         self._conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_share_token ON sandboxes(share_token)"
         )
+        for column in ("share_expires_at", "share_scope"):
+            if column not in columns:
+                self._conn.execute(f"ALTER TABLE sandboxes ADD COLUMN {column} " +
+                                   ("INTEGER" if column.endswith("_at") else "TEXT"))
 
     # -- writes ------------------------------------------------------------
 
@@ -133,9 +139,9 @@ class Store:
                 INSERT INTO sandboxes (
                     id, name, container_id, home_volume, work_volume, network_name,
                     created_at, expires_at, ssh_port, ssh_public_key, ssh_private_key,
-                    share_token, requested_by, labels_json, cpus, memory, pids_limit,
+                    share_token, share_expires_at, share_scope, requested_by, labels_json, cpus, memory, pids_limit,
                     image, template, owner, last_activity
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["id"],
@@ -150,6 +156,8 @@ class Store:
                     record.get("ssh_public_key"),
                     record.get("ssh_private_key"),
                     record.get("share_token"),
+                    record.get("share_expires_at"),
+                    record.get("share_scope"),
                     record.get("requested_by"),
                     record.get("labels_json"),
                     float(record["cpus"]),
@@ -175,10 +183,18 @@ class Store:
             )
             self._conn.commit()
 
-    def update_share_token(self, sandbox_id: str, token: Optional[str]) -> None:
+    def update_share_token(
+        self,
+        sandbox_id: str,
+        token: Optional[str],
+        expires_at: Optional[int] = None,
+        scope: str = "exec",
+    ) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE sandboxes SET share_token = ? WHERE id = ?", (token, sandbox_id)
+                "UPDATE sandboxes SET share_token = ?, share_expires_at = ?, share_scope = ? "
+            "WHERE id = ?",
+            (token, expires_at, scope if token else None, sandbox_id)
             )
             self._conn.commit()
 

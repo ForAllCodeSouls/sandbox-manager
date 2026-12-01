@@ -42,7 +42,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import auth, config, logbuf, metrics, notify, oidc, terminal, tlsutil
+from . import auth, config, jobs, logbuf, metrics, notify, oidc, terminal, tlsutil
 from .auth import (
     Principal,
     authenticate_token,
@@ -112,13 +112,14 @@ async def lifespan(_app: FastAPI):
         _redirect.stop()
         await manager.stop_updater()
         await manager.stop_gc()
+        jobs.shutdown()
         await app.state.http.aclose()
 
 
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.4.5",
+    version="1.4.6",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -288,7 +289,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.4.5",
+        "version": "1.4.6",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -330,6 +331,8 @@ def api_info(request: Request) -> dict:
             "GET /api/sandboxes/{id}/logs": "container stdout/stderr (?tail=200 or ?since=)",
             "POST /api/sandboxes/{id}/freeze": "docker pause: cpu off, memory kept, TTL frozen",
             "POST /api/sandboxes/{id}/thaw": "unpause and give the frozen time back",
+            "GET /api/jobs": "background snapshot/restore jobs and their state",
+            "GET /api/jobs/{id}": "one job: queued/running/done/failed (+ result)",
             "GET /api/recordings": "asciinema .cast files written by the browser terminal",
             "GET /api/recordings/{name}": "download one cast file",
             "GET /api/maintenance": "disk pressure, idle policy, backups, side channels",
@@ -687,15 +690,22 @@ def rotate_ssh_key(sid: str, request: Request) -> SshInfo:
 
 
 @app.post("/api/sandboxes/{sid}/share", dependencies=[Depends(require_write)])
-def create_share(sid: str, request: Request) -> dict:
-    token = manager.rotate_share(sid)
+def create_share(
+    sid: str,
+    request: Request,
+    ttl_seconds: int = Query(default=86400, ge=0, description="0 = no expiry"),
+    scope: str = Query(default="exec", pattern="^(read|exec)$"),
+) -> dict:
+    share = manager.rotate_share(sid, ttl_seconds, scope)
     base = str(request.base_url).rstrip("/")
-    return {
-        "token": token,
-        "path": f"/s/{token}",
-        "url": f"{base}/s/{token}",
-        "scope": "exec + file read/write only; cannot delete or renew the sandbox",
-    }
+    share["path"] = f"/s/{share['token']}"
+    share["url"] = f"{base}/s/{share['token']}"
+    share["scope_note"] = (
+        "exec + file read/write only; cannot delete or renew the sandbox"
+        if scope == "exec"
+        else "read-only: info and file download; no exec, no upload"
+    )
+    return share
 
 
 @app.delete("/api/sandboxes/{sid}/share", status_code=204, dependencies=[Depends(require_write)])
@@ -714,15 +724,39 @@ def list_snapshots(sid: str) -> dict:
 
 
 @app.post("/api/sandboxes/{sid}/snapshots", dependencies=[Depends(require_write)])
-def create_snapshot(sid: str, req: SnapshotRequest) -> dict:
-    row = manager.snapshot_create(sid, req.label)
+def create_snapshot(
+    sid: str, req: SnapshotRequest, background: bool = Query(default=False, alias="async")
+) -> Response:
+    """Tar both volumes. `?async=true` returns 202 + a job instead of hanging."""
     metrics.inc("sandbox_manager_snapshots_total")
-    return row
+    if background:
+        job_id = jobs.submit("snapshot", manager.snapshot_create, sid, req.label)
+        return JSONResponse({"job_id": job_id, "state": "queued"}, status_code=202)
+    return JSONResponse(manager.snapshot_create(sid, req.label))
 
 
 @app.post("/api/sandboxes/{sid}/restore", dependencies=[Depends(require_write)])
-def restore_snapshot(sid: str, req: RestoreRequest) -> dict:
-    return manager.snapshot_restore(sid, req.snapshot_id)
+def restore_snapshot(
+    sid: str, req: RestoreRequest, background: bool = Query(default=False, alias="async")
+) -> Response:
+    if background:
+        job_id = jobs.submit("restore", manager.snapshot_restore, sid, req.snapshot_id)
+        return JSONResponse({"job_id": job_id, "state": "queued"}, status_code=202)
+    return JSONResponse(manager.snapshot_restore(sid, req.snapshot_id))
+
+
+@app.get("/api/jobs", dependencies=[Depends(require_read)])
+def list_jobs(kind: Optional[str] = None) -> dict:
+    rows = jobs.listing(kind)
+    return {"items": rows, "count": len(rows)}
+
+
+@app.get("/api/jobs/{job_id}", dependencies=[Depends(require_read)])
+def get_job(job_id: str) -> dict:
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    return job
 
 
 @app.get("/api/snapshots/{snap_id}/download", dependencies=[Depends(require_admin)])
@@ -803,8 +837,11 @@ def maintenance_report() -> dict:
 
 
 @app.post("/api/maintenance/backup", dependencies=[Depends(require_admin)])
-def maintenance_backup() -> dict:
-    return manager.backup_db()
+async def maintenance_backup(full: bool = Query(default=False)) -> dict:
+    """`?full=true` adds recordings, snapshots, audit and TLS to the archive."""
+    if full:
+        return await asyncio.to_thread(manager.backup_bundle)
+    return await asyncio.to_thread(manager.backup_db)
 
 
 @app.get("/api/maintenance/backups", dependencies=[Depends(require_admin)])
@@ -1405,7 +1442,7 @@ def share_info(token: str) -> SandboxPublic:
 
 @app.post("/api/share/{token}/exec", response_model=ExecResult)
 def share_exec(token: str, req: ExecRequest) -> ExecResult:
-    record = manager.find_by_share(token)
+    record = manager.find_by_share(token, need="exec")
     return ExecResult(**manager.exec_command(record["id"], req.command, req.timeout, req.workdir))
 
 
@@ -1422,7 +1459,7 @@ def share_download(
 
 @app.put("/api/share/{token}/files")
 async def share_upload(token: str, request: Request, path: str = Query(...)) -> dict:
-    record = manager.find_by_share(token)
+    record = manager.find_by_share(token, need="exec")
     body = await request.body()
     if not body:
         raise HTTPException(status_code=400, detail="empty body")
