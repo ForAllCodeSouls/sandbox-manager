@@ -157,6 +157,11 @@ class FakeContainer:
                 if not link.exists() and not link.is_symlink():
                     link.symlink_to(host, target_is_directory=True)
             self._binds[parent] = vroot
+        self.attrs["Mounts"] = [
+            {"Source": str(host), "Destination": bind}
+            for bind, host in self._binds.items()
+            if bind in ("/workspace", "/home/sandbox")
+        ]
         self._entrypoint = config.get("entrypoint")
         self._exit_code = 0
         self.logs_text = b""

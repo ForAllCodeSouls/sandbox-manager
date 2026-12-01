@@ -176,7 +176,25 @@ def _live_members(manager: "SandboxManager", container) -> set[str]:
         ).output.decode("utf-8", "replace")
     except (APIError, DockerException):
         return set()
-    return {line.strip() for line in output.splitlines() if line.strip().startswith("/")}
+
+    # Inside a real container `find` prints /workspace/...; the fake engine used
+    # by the tests hands back the host bind paths instead, so translate any
+    # volume source prefix back to its container destination.
+    mounts = ((getattr(container, "attrs", {}) or {}).get("Mounts") or [])
+
+    def translate(path: str) -> str:
+        for mount in mounts:
+            source = (mount or {}).get("Source")
+            target = (mount or {}).get("Destination")
+            if source and target and path.startswith(source):
+                return target + path[len(source):]
+        return path
+
+    return {
+        translate(line.strip())
+        for line in output.splitlines()
+        if line.strip().startswith("/")
+    }
 
 
 class SandboxManager:
