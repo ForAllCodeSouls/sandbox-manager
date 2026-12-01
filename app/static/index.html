@@ -1177,18 +1177,23 @@
         ["OIDC 登录", res.oidc && res.oidc.enabled ? "已启用 · 授予 " + res.oidc.grant_scope : "未启用"],
         ["备份", res.backups && res.backups.enabled ? "每 " + Math.round(res.backups.interval_seconds / 3600) + " 小时 · 保留 " + res.backups.keep + " 份 · 现有 " + res.backups.items.length : "关闭"],
       ];
-      rows.forEach(([k, v]) => {
-        const tr = el("tr");
-        tr.appendChild(el("td", "name", k));
-        tr.appendChild(el("td", "", v));
-        table.appendChild(tr);
+      rows.forEach(function (pair) {
+        try {
+          const tr = el("tr");
+          tr.appendChild(el("td", "name", String(pair[0])));
+          tr.appendChild(el("td", "", String(pair[1] === undefined ? "—" : pair[1])));
+          table.appendChild(tr);
+        } catch (rowErr) {
+          console.warn("maint row failed", pair, rowErr);
+        }
       });
       $("maintSub").textContent = d.disk_pressure ? "磁盘接近警戒线" : "节点 " + (d.node || "local");
       if (d.disk_pressure) toast("磁盘占用超过 " + d.warn_percent + "%，建议清理", "err");
       const compose = await api("/api/compose", { raw: true });
       $("composeOut").textContent = await compose.text();
     } catch (err) {
-      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+      console.warn("loadMaint failed", err);
+      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + ((err && err.message) || err) + "</div>";
     }
   }
 

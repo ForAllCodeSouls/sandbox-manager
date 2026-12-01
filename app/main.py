@@ -225,7 +225,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.4.1",
+        "version": "1.4.2",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -745,7 +745,12 @@ def maintenance_prune(req: PruneRequest) -> dict:
 @app.get("/api/recordings", dependencies=[Depends(require_admin)])
 def list_recordings(sid: Optional[str] = None) -> dict:
     items = manager.recordings(sid)
-    return {"items": items, "count": len(items)}
+    return {
+        "items": items,
+        "count": len(items),
+        "enabled": bool(config.RECORD_ENABLED),
+        "dir": config.RECORD_DIR,
+    }
 
 
 @app.get("/api/recordings/{name}", dependencies=[Depends(require_admin)])
