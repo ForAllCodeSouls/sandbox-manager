@@ -1621,6 +1621,29 @@ class SandboxManager:
         report["warn_percent"] = config.DISK_WARN_PERCENT
         return report
 
+def _image_created_at(attrs: Optional[dict]) -> float:
+    """Docker reports `Created` either as epoch seconds or as an ISO timestamp."""
+    raw = (attrs or {}).get("Created")
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    text = str(raw or "").strip()
+    if not text:
+        return 0.0
+    text = text.replace("Z", "+00:00")
+    if "." in text:
+        head, rest = text.split(".", 1)
+        digits = ""
+        index = 0
+        while index < len(rest) and rest[index].isdigit():
+            digits += rest[index]
+            index += 1
+        text = f"{head}.{digits[:6].ljust(6, '0')}{rest[index:]}"
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return 0.0
+
+
     def _runtime_tag_candidates(self) -> list[str]:
         """Runtime image tags beyond the KEEP_IMAGES newest ones.
 
@@ -1639,9 +1662,9 @@ class SandboxManager:
             return []
         if config.KEEP_IMAGES == 0:
             return []
-        per_repo: dict[str, list[tuple[int, str]]] = {}
+        per_repo: dict[str, list[tuple[float, str]]] = {}
         for image in images:
-            created = int((image.attrs or {}).get("Created") or 0)
+            created = _image_created_at(image.attrs)
             for tag in image.tags or []:
                 per_repo.setdefault(tag.rsplit(":", 1)[0], []).append((created, tag))
         stale: list[str] = []
