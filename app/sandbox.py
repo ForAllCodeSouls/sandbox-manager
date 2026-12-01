@@ -1483,6 +1483,26 @@ class SandboxManager:
 
     # ---------------------------------------------------------------- port proxy target
 
+    def _attach_self(self, network_name: str) -> None:
+        """Join the sandbox network so `/p/{id}/{port}/` can reach container IPs.
+
+        The manager normally sits on its own compose network, which cannot route
+        to `sandbox-net`; docker's own network connect makes the proxy work
+        without publishing a host port per sandbox.
+        """
+        self_id = self._self_id()
+        if not self_id:
+            return
+        try:
+            network = self.client.networks.get(network_name)
+            attached = (getattr(network, "attrs", {}) or {}).get("Containers") or {}
+            if any(str(cid)[:12] == self_id[:12] for cid in attached):
+                return
+            network.connect(self_id)
+            log.info("manager joined network %s for the port proxy", network_name)
+        except (NotFound, DockerException, APIError) as exc:
+            log.warning("cannot join network %s: %s", network_name, scrub(exc))
+
     def container_address(self, sid: str) -> str:
         """Docker-network IP of a sandbox, for forwarding http into it."""
         record = self._must_get(sid)
@@ -1492,9 +1512,10 @@ class SandboxManager:
         except (APIError, DockerException) as exc:
             raise SandboxError(f"cannot inspect sandbox: {scrub(exc)}", 500) from exc
         networks = (attrs.get("NetworkSettings") or {}).get("Networks") or {}
-        for entry in networks.values():
+        for name, entry in networks.items():
             ip = (entry or {}).get("IPAddress")
             if ip:
+                self._attach_self(name)
                 return ip
         raise SandboxError(
             "sandbox has no docker-network address (network=none cannot be proxied)", 400
