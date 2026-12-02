@@ -223,6 +223,7 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | `SANDBOX_SNAPSHOT_TTL` | `2592000`（30 天） | 快照保留期，0 = 永久（GC 与 prune 按它清理） |
 | `SANDBOX_RECORD_TTL` / `SANDBOX_RECORD_KEEP` | `604800` / `200` | 终端录制保留期与份数上限，0 = 不限 |
 | `SANDBOX_BOOTSTRAP_RPM` / `SANDBOX_IP_RPM` | `600` / `1200` | 每个 key / 每个来源地址每分钟的请求上限（429 + Retry-After） |
+| `SANDBOX_SECRET_KEY` | 空 | 设置后 ssh 私钥在库里以 `enc:v1:` AES-GCM 密文存放；空 = 明文（兼容旧库） |
 | `SANDBOX_BACKUP_SHA256` | `true` | 备份旁生成 `.sha256` 并在 `POST /api/maintenance/backups/{name}/verify` 校验 |
 | `SANDBOX_SNAPSHOT_VOLUME` | `sandbox-manager-snapshots` | 挂在上面那个路径的命名卷；tar helper 必须挂同一个卷，否则归档会写到宿主的一个空目录里 |
 | `SANDBOX_SNAPSHOT_MAX_BYTES` | `2147483648` | 单个快照上限，超了删档并报错 |

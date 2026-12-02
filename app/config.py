@@ -33,6 +33,9 @@ def _bool(name: str, default: bool) -> bool:
 # --- manager itself ---------------------------------------------------------
 
 API_KEY = _str("SANDBOX_API_KEY")
+# Optional: when set, ssh private keys are encrypted at rest with AES-GCM
+# derived from this passphrase. Empty = plaintext (pre-1.6.1 behaviour).
+SECRET_KEY = _str("SANDBOX_SECRET_KEY")
 DOCKER_HOST = _str("DOCKER_HOST", "unix:///var/run/docker.sock")
 DB_PATH = _str("SANDBOX_DB_PATH", "/data/sandbox.db")
 LOG_LEVEL = _str("SANDBOX_LOG_LEVEL", "INFO").upper()

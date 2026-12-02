@@ -2,17 +2,50 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import sqlite3
 import threading
 from typing import Iterator, Optional
 
+from cryptography.fernet import Fernet
+
+from . import config
+
 def hash_share_token(token: Optional[str]) -> Optional[str]:
     """Share tokens are stored hashed: a leaked database no longer opens shells."""
     if not token:
         return None
     return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
+
+
+ENC_PREFIX = "enc:v1:"
+
+
+def _fernet() -> Optional["Fernet"]:
+    """AES keys derived from SANDBOX_SECRET_KEY; None keeps legacy plaintext."""
+    key = (config.SECRET_KEY or "").strip()
+    if not key:
+        return None
+    digest = hashlib.sha256(key.encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def seal_secret(value: Optional[str]) -> Optional[str]:
+    if not value or value.startswith(ENC_PREFIX):
+        return value
+    f = _fernet()
+    return value if f is None else ENC_PREFIX + f.encrypt(value.encode()).decode()
+
+
+def open_secret(value: Optional[str]) -> Optional[str]:
+    if not value or not value.startswith(ENC_PREFIX):
+        return value
+    f = _fernet()
+    if f is None:
+        raise RuntimeError("SANDBOX_SECRET_KEY is required to read this sandbox record")
+    return f.decrypt(value[len(ENC_PREFIX):].encode()).decode()
 
 
 _SCHEMA = """
@@ -182,7 +215,7 @@ class Store:
                     int(record["expires_at"]),
                     record.get("ssh_port"),
                     record.get("ssh_public_key"),
-                    record.get("ssh_private_key"),
+                    seal_secret(record.get("ssh_private_key")),
                     record.get("share_token"),
                     record.get("share_expires_at"),
                     record.get("share_scope"),
@@ -300,13 +333,17 @@ class Store:
                 row = self._conn.execute(
                     "SELECT * FROM sandboxes WHERE share_token = ?", (token,)
                 ).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        rec = dict(row)
+        rec["ssh_private_key"] = open_secret(rec.get("ssh_private_key"))
+        return rec
 
     def update_ssh_key(self, sandbox_id: str, public_key: str, private_key: Optional[str] = None) -> None:
         with self._lock:
             self._conn.execute(
                 "UPDATE sandboxes SET ssh_public_key = ?, ssh_private_key = ? WHERE id = ?",
-                (public_key, private_key, sandbox_id),
+                (public_key, seal_secret(private_key), sandbox_id),
             )
             self._conn.commit()
 
@@ -317,7 +354,11 @@ class Store:
             row = self._conn.execute(
                 "SELECT * FROM sandboxes WHERE id = ?", (sandbox_id,)
             ).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        rec = dict(row)
+        rec["ssh_private_key"] = open_secret(rec.get("ssh_private_key"))
+        return rec
 
     def list(self) -> list[dict]:
         with self._lock:

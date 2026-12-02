@@ -295,6 +295,18 @@ def main() -> None:
     check("gc leaves permanent sandbox alone", sandbox.manager.collect_garbage() == 0)
     r = api.get(f"/api/sandboxes/{body['id']}/ssh-key", headers=AUTH)
     check("stored ssh key is readable", r.status_code == 200 and r.json()["private_key"].startswith("-----BEGIN OPENSSH"), r.text)
+    # envelope encryption at rest: turn the passphrase on and re-read
+    config.SECRET_KEY = "unit-test-passphrase-0123456789"
+    r = api.post(f"/api/sandboxes/{body['id']}/ssh", headers=AUTH)
+    check("key rotation while sealed", r.status_code == 200, r.text)
+    db_bytes = Path(config.DB_PATH).read_bytes()
+    check("private key is not in the db in clear", b"OPENSSH PRIVATE KEY" not in db_bytes)
+    raw = sandbox.manager.store._conn.execute(
+        "SELECT ssh_private_key FROM sandboxes WHERE id = ?", (body["id"],)
+    ).fetchone()[0]
+    check("sealed column is marked", raw.startswith("enc:v1:"), raw[:12])
+    rec = sandbox.manager.store.get(body["id"])
+    check("sealed key decrypts", rec["ssh_private_key"].startswith("-----BEGIN OPENSSH"))
     check("ssh command uses the configured host",
           "-p " in r.json()["command"] and r.json()["command"].endswith("sandbox@127.0.0.1"), r.text)
 
@@ -687,6 +699,8 @@ def main() -> None:
     check("certificate is on disk", os.path.exists(config.TLS_CERT) and os.path.exists(config.TLS_KEY))
     check("certificate carries the requested SAN",
           "console.test" in (r.json().get("info") or {}).get("subject", ""), r.text)
+
+    config.SECRET_KEY = ""
 
     # 15. rate limit: last, because it deliberately saturates the ip bucket --
     config.IP_RPM = 4
