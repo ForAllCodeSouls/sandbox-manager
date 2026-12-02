@@ -141,7 +141,7 @@ SNAPSHOT_DIR = _str("SANDBOX_SNAPSHOT_DIR", "/data/snapshots")
 # Named volume mounted at SNAPSHOT_DIR (compose does this); the tar helper needs
 # a volume, a bare container path is not reachable from the docker daemon.
 SNAPSHOT_VOLUME = _str("SANDBOX_SNAPSHOT_VOLUME", "")
-SNAPSHOT_TTL = _int("SANDBOX_SNAPSHOT_TTL", 0)  # 0 = keep until deleted by hand
+SNAPSHOT_TTL = _int("SANDBOX_SNAPSHOT_TTL", 30 * 86400)  # 0 = keep until deleted by hand
 SNAPSHOT_MAX_BYTES = _int("SANDBOX_SNAPSHOT_MAX_BYTES", 2 * 1024 * 1024 * 1024)
 # Optional object storage. Without these the archives stay on the data volume.
 S3_BUCKET = _str("SANDBOX_S3_BUCKET")
@@ -212,6 +212,14 @@ WEBHOOK_TIMEOUT = _int("SANDBOX_WEBHOOK_TIMEOUT", 8)
 RECORD_ENABLED = _bool("SANDBOX_RECORD_TERMINAL", True)
 RECORD_DIR = _str("SANDBOX_RECORD_DIR", "/data/recordings")
 RECORD_MAX_BYTES = _int("SANDBOX_RECORD_MAX_BYTES", 16 * 1024 * 1024)
+# Terminal casts are one file per session; without a window they eat the data dir.
+RECORD_TTL = _int("SANDBOX_RECORD_TTL", 7 * 86400)  # 0 = keep forever
+RECORD_KEEP = _int("SANDBOX_RECORD_KEEP", 200)      # 0 = no count cap
+
+# The bootstrap key is the one everybody forgets to rate limit.
+BOOTSTRAP_RPM = _int("SANDBOX_BOOTSTRAP_RPM", 600)  # per key, per minute
+IP_RPM = _int("SANDBOX_IP_RPM", 1200)               # per client ip, per minute
+BACKUP_SHA256 = _bool("SANDBOX_BACKUP_SHA256", True)
 
 # --- sqlite backups ----------------------------------------------------------
 BACKUP_DIR = _str("SANDBOX_BACKUP_DIR", "/data/backups")

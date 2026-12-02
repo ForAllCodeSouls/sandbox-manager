@@ -11,6 +11,7 @@ Security model in one paragraph:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import logging
@@ -786,7 +787,18 @@ class SandboxManager:
         return [self._to_info(r, status=mapping.get(r["container_id"])) for r in self.store.list()]
 
     def get(self, sid: str) -> SandboxInfo:
-        return self._to_info(self._must_get(sid))
+        record = self._must_get(sid)
+        info = self._to_info(record)
+        # docker only reports "running"; the image's HEALTHCHECK knows whether
+        # the process inside still answers. One inspect on a single-sandbox read.
+        try:
+            container = self.client.containers.get(record["container_id"])
+            state = container.attrs.get("State", {})
+            health = (state.get("Health") or {}).get("Status")
+            info.health = health or ("unknown" if container.status == "running" else None)
+        except (NotFound, DockerException):
+            pass
+        return info
 
     def _must_get(self, sid: str) -> dict:
         record = self.store.get(sid)
@@ -1383,6 +1395,21 @@ class SandboxManager:
     # ---------------------------------------------------------------- stats
 
     def stats(self, sid: str) -> dict:
+        """2s cache: the console polls this and docker stats costs ~1s per call."""
+        cache = getattr(self, "_stats_cache", None)
+        if cache is None:
+            cache = self._stats_cache = {}
+        entry = cache.get(sid)
+        now = time.monotonic()
+        if entry and now - entry[0] < 2.0:
+            return entry[1]
+        data = self._stats_uncached(sid)
+        cache[sid] = (now, data)
+        if len(cache) > 200:
+            cache.clear()
+        return data
+
+    def _stats_uncached(self, sid: str) -> dict:
         """CPU / memory / pids / network for one sandbox, plus on-disk usage.
 
         `container.stats(stream=False)` is a blocking HTTP call that takes about
@@ -1516,13 +1543,34 @@ class SandboxManager:
 
     # ---------------------------------------------------------------- snapshots
 
+    def _snapshot_guard(self, sid: str) -> threading.Lock:
+        """One tar in, one tar out per sandbox; two restores would interleave."""
+        guard = getattr(self, "_snap_locks", None)
+        if guard is None:
+            guard = self._snap_locks = {}
+        lock = guard.get(sid)
+        if lock is None:
+            lock = guard[sid] = threading.Lock()
+        return lock
+
+    def _snapshot_slot(self, sid: str):
+        lock = self._snapshot_guard(sid)
+        if not lock.acquire(blocking=False):
+            raise SandboxError(
+                "another snapshot or restore is already running for this sandbox", 409
+            )
+        return lock
+
     def snapshot_create(self, sid: str, label: Optional[str] = None) -> dict:
         record = self._must_get(sid)
         self._container(record)  # fail early when the container is gone
+        lock = self._snapshot_slot(sid)
         try:
             row = snapshots.create(self.client, record, label, self_id=self._self_id())
         except snapshots.SnapshotError as exc:
             raise SandboxError(str(exc), exc.status_code) from exc
+        finally:
+            lock.release()
         self.store.add_snapshot(row)
         return row
 
@@ -1541,10 +1589,13 @@ class SandboxManager:
             raise SandboxError(f"snapshot {snap_id} not found", 404)
         if snap["sandbox_id"] != sid:
             raise SandboxError("snapshot belongs to a different sandbox", 400)
+        lock = self._snapshot_slot(sid)
         try:
             snapshots.restore(self.client, record, snap, self_id=self._self_id())
         except snapshots.SnapshotError as exc:
             raise SandboxError(str(exc), exc.status_code) from exc
+        finally:
+            lock.release()
         return {"restored": snap_id, "sandbox": sid}
 
     def snapshot_delete(self, snap_id: str) -> None:
@@ -1594,6 +1645,26 @@ class SandboxManager:
         self._term_open(sid)
         session.on_close = lambda: self._term_close(sid)
         return session
+
+    def _prune_recordings(self) -> int:
+        """Keep RECORD_KEEP newest casts, drop anything past RECORD_TTL."""
+        root = Path(config.RECORD_DIR)
+        if not root.is_dir():
+            return 0
+        files = sorted(root.glob("*.cast"), key=lambda p: p.stat().st_mtime, reverse=True)
+        cutoff = time.time() - config.RECORD_TTL if config.RECORD_TTL > 0 else 0
+        removed = 0
+        for index, entry in enumerate(files):
+            too_many = config.RECORD_KEEP > 0 and index >= config.RECORD_KEEP
+            too_old = bool(cutoff) and entry.stat().st_mtime < cutoff
+            if not (too_many or too_old):
+                continue
+            try:
+                entry.unlink()
+                removed += 1
+            except OSError:
+                log.debug("cannot delete old recording %s", entry)
+        return removed
 
     def recordings(self, sid: Optional[str] = None) -> list[dict]:
         """Cast files written by the browser terminal."""
@@ -1775,6 +1846,7 @@ class SandboxManager:
             if snapshots_too:
                 try:
                     notes.append(f"snapshots:{self._prune_snapshots()}")
+                    notes.append(f"recordings:{self._prune_recordings()}")
                 except Exception:  # noqa: BLE001
                     log.exception("snapshot prune failed")
             after = self.disk_report(cache=False)
@@ -1801,10 +1873,12 @@ class SandboxManager:
             self.store.backup_to(str(target))
         except Exception as exc:  # noqa: BLE001
             raise SandboxError(f"backup failed: {scrub(exc)}", 500) from exc
+        checksum = self._write_checksum(target)
         removed = self._prune_backups(keep_path=str(target))
         return {
             "path": str(target),
             "bytes": target.stat().st_size if target.exists() else 0,
+            "sha256": checksum,
             "source": source,
             "pruned": removed,
             "keep": config.BACKUP_KEEP,
@@ -1840,14 +1914,54 @@ class SandboxManager:
                 tmp_db.unlink()
             except OSError:
                 pass
+        checksum = self._write_checksum(target)
         removed = self._prune_backups(keep_path=str(target))
         return {
             "path": str(target),
             "bytes": target.stat().st_size if target.exists() else 0,
+            "sha256": checksum,
             "pruned": removed,
             "keep": config.BACKUP_KEEP,
             "full": True,
         }
+
+    def _write_checksum(self, path: Path) -> Optional[str]:
+        """Sidecar .sha256: a backup you cannot verify is a hope."""
+        if not config.BACKUP_SHA256:
+            return None
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        sidecar = path.with_name(path.name + ".sha256")
+        sidecar.write_text(digest.hexdigest() + "\n", encoding="ascii")
+        return digest.hexdigest()
+
+    def verify_backup(self, name: str) -> dict:
+        path = Path(config.BACKUP_DIR) / Path(name).name
+        if not path.is_file():
+            raise SandboxError(f"backup {name} not found", 404)
+        sidecar = path.with_name(path.name + ".sha256")
+        if not sidecar.is_file():
+            return {"name": path.name, "ok": None, "reason": "no checksum sidecar"}
+        expected = sidecar.read_text(encoding="ascii").strip()
+        actual = self._write_checksum(path)
+        return {"name": path.name, "ok": actual == expected, "expected": expected, "actual": actual}
+
+    def backup_age(self) -> float:
+        """Seconds since the newest archive, for the backup_age metric."""
+        root = Path(config.BACKUP_DIR)
+        if not root.is_dir():
+            return -1
+        newest = 0.0
+        for entry in root.iterdir():
+            if entry.suffix not in (".db", ".gz"):
+                continue
+            try:
+                newest = max(newest, entry.stat().st_mtime)
+            except OSError:
+                continue
+        return max(0.0, time.time() - newest) if newest else -1
 
     def _prune_backups(self, keep_path: Optional[str] = None) -> list[str]:
         """Rotate each archive family separately.

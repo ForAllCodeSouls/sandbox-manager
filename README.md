@@ -220,6 +220,10 @@ make smoke                                     # 建沙箱 → 跑命令 → 销
 | `SANDBOX_SELF_CONTAINER` | 空 | 自身容器名/ID；留空用 hostname（compose 下默认就对） |
 | `SANDBOX_TERMINAL_ENABLED` | `true` | 浏览器内 Web 终端（`/ws/term/{id}`，websocket PTY，不用本地 SSH 密钥） |
 | `SANDBOX_SNAPSHOT_DIR` | `/data/snapshots` | 快照归档目录（manager 自己的 `/data` 卷） |
+| `SANDBOX_SNAPSHOT_TTL` | `2592000`（30 天） | 快照保留期，0 = 永久（GC 与 prune 按它清理） |
+| `SANDBOX_RECORD_TTL` / `SANDBOX_RECORD_KEEP` | `604800` / `200` | 终端录制保留期与份数上限，0 = 不限 |
+| `SANDBOX_BOOTSTRAP_RPM` / `SANDBOX_IP_RPM` | `600` / `1200` | 每个 key / 每个来源地址每分钟的请求上限（429 + Retry-After） |
+| `SANDBOX_BACKUP_SHA256` | `true` | 备份旁生成 `.sha256` 并在 `POST /api/maintenance/backups/{name}/verify` 校验 |
 | `SANDBOX_SNAPSHOT_VOLUME` | `sandbox-manager-snapshots` | 挂在上面那个路径的命名卷；tar helper 必须挂同一个卷，否则归档会写到宿主的一个空目录里 |
 | `SANDBOX_SNAPSHOT_MAX_BYTES` | `2147483648` | 单个快照上限，超了删档并报错 |
 | `SANDBOX_S3_BUCKET` | 空 | 填了就额外把快照传到 S3；失败只告警，本地副本保留 |
@@ -313,7 +317,7 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 
 **文件断点续传**：`GET .../files?path=` 支持 `Range: bytes=a-b`（返回 206 + `Content-Range`），`?list=true` 返回 JSON 目录列表（名称/类型/大小/mtime），控制台可以直接做文件浏览器。
 
-**数据库备份**：GC 每 `SANDBOX_BACKUP_INTERVAL` 秒做一次 `VACUUM INTO`，落 `SANDBOX_BACKUP_DIR`，只留最新 `SANDBOX_BACKUP_KEEP` 份；也可以 `POST /api/maintenance/backup` 手动触发，`GET /api/maintenance/backups` 看列表。
+**数据库备份**：GC 每 `SANDBOX_BACKUP_INTERVAL` 秒做一次 `VACUUM INTO`，落 `SANDBOX_BACKUP_DIR`，只留最新 `SANDBOX_BACKUP_KEEP` 份；也可以 `POST /api/maintenance/backup` 手动触发，`GET /api/maintenance/backups` 看列表。`POST /api/maintenance/backup?full=true` 额外把录制、快照、审计 JSONL 与 TLS 打进 `bundle-*.tar.gz`（数据库与整包各自独立轮转，刚写的那个不会被自己删掉）。两份都带 `.sha256` 旁文件，`POST /api/maintenance/backups/{name}/verify` 重新哈希核对。
 
 **镜像 GC 真的会删**：`SANDBOX_KEEP_IMAGES` 以前只是文档，现在 `prune` 会按 `created` 排序，保留每个 runtime 仓库最新的 N 个 tag，剩下的 `images.remove` 掉（`dry_run` 会先列出 `stale_image_tags`）。
 
@@ -373,8 +377,9 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 | GET/POST | `/api/keys` | 列出 / 签发 key（POST 的明文只返回一次） |
 | DELETE | `/api/keys/{id}` | 吊销 |
 | GET | `/api/audit?limit=100` | 审计尾部（admin） |
-| GET/POST | `/api/sandboxes/{id}/snapshots` | 列快照 / `{"label":"..."}` 打快照（tar.gz 卷归档，可选传 S3） |
-| POST | `/api/sandboxes/{id}/restore` | `{"snapshot_id":...}` 回滚（先停容器、清卷、解包、恢复原运行状态） |
+| GET/POST | `/api/sandboxes/{id}/snapshots` | 列快照 / `{"label":"..."}` 打快照（tar.gz 卷归档，可选传 S3）；加 `?async=true` 返回 202 + job id |
+| POST | `/api/sandboxes/{id}/restore` | `{"snapshot_id":...}` 回滚（先停容器、清卷、解包、恢复原运行状态）；同一沙箱同时只允许一个快照/恢复（否则 409） |
+| GET | `/api/jobs`、`/api/jobs/{id}` | 后台任务列表与状态（落 sqlite，重启后把中断的任务标记为 interrupted） |
 | GET | `/api/snapshots/{id}/download` | 下载归档 |
 | DELETE | `/api/snapshots/{id}` | 删快照（只删记录与本地文件） |
 | GET/POST | `/api/tls` | 看 TLS 状态 / `{"regenerate":true,"hosts":[...]}` 重签（重启生效） |
@@ -382,7 +387,7 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 | WS | `/ws/term/{id}?ticket=...` | 浏览器终端：二进制帧是按键，文本帧 `{"type":"resize","cols":..,"rows":..}` 改窗口；`?key=` 仍兼容脚本 |
 | GET | `/metrics` | Prometheus 指标（`sandbox_manager_requests_total` 等） |
 | GET | `/api/sandboxes/{id}/logs?tail=200` | 容器 stdout/stderr（带 docker 时间戳，`?since=` 可替代 tail） |
-| GET | `/api/maintenance` | 磁盘水位、镜像/卷占用、空闲停机与快照保留策略 |
+| GET | `/api/maintenance` | 磁盘水位、镜像/卷占用、空闲停机与快照/录制保留策略 |
 | POST | `/api/maintenance/prune` | `{"images":true,"snapshots":true,"dry_run":false}` 清悬空镜像 + 过期快照，返回释放字节 |
 | GET | `/api/audit/export?format=csv` | 审计导出（`since` / `until` / `actor` / `limit`，支持 `format=json`） |
 | POST/DELETE | `/api/session` | `{"key":"..."}` 换一枚 HttpOnly 会话 cookie / 退出登录（控制台不再把 key 留在 localStorage） |

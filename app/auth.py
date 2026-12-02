@@ -137,25 +137,43 @@ def _principal_from_row(row: dict) -> Principal:
     )
 
 
-def _rate_limit(who: Principal) -> None:
-    """Sliding one-minute window per principal, only when the key sets `rpm`."""
-    if not who.rpm:
-        return
-    ident = who.key_id or who.label
+def _rate_limit(who: Principal, request: Request) -> None:
+    """Sliding one-minute window per key *and* per client address.
+
+    A key without `rpm` used to mean "no limit at all", which quietly exempted
+    the bootstrap key and every key minted before rpm existed.
+    """
+    rpm = int(who.rpm or config.BOOTSTRAP_RPM or 0)
     now = time.time()
     with _CALL_LOCK:
         if len(_CALLS) > 2048:
             for key in [k for k, v in _CALLS.items() if not v or now - v[-1] > 60.0]:
                 _CALLS.pop(key, None)
-        hits = [t for t in _CALLS.get(ident, []) if now - t < 60.0]
-        if len(hits) >= int(who.rpm):
+        if rpm > 0:
+            ident = who.key_id or who.label
+            hits = [t for t in _CALLS.get(ident, []) if now - t < 60.0]
+            if len(hits) >= rpm:
+                _CALLS[ident] = hits
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"rate limit reached ({rpm} requests per minute for '{who.label}')",
+                    headers={"Retry-After": "60"},
+                )
+            hits.append(now)
             _CALLS[ident] = hits
-            raise HTTPException(
-                status_code=429,
-                detail=f"rate limit reached ({who.rpm} requests per minute for '{who.label}')",
-            )
-        hits.append(now)
-        _CALLS[ident] = hits
+        ip_rpm = int(config.IP_RPM or 0)
+        if ip_rpm > 0:
+            bucket = "ip:" + _client_ip(request)
+            hits = [t for t in _CALLS.get(bucket, []) if now - t < 60.0]
+            if len(hits) >= ip_rpm:
+                _CALLS[bucket] = hits
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"rate limit reached ({ip_rpm} requests per minute per address)",
+                    headers={"Retry-After": "60"},
+                )
+            hits.append(now)
+            _CALLS[bucket] = hits
 
 
 def resolve(request: Request) -> Optional[Principal]:
@@ -303,7 +321,7 @@ def principal(request: Request) -> Principal:
         _throttle(_client_ip(request))
         raise HTTPException(status_code=401, detail="invalid or missing API key")
     request.state.principal = who
-    _rate_limit(who)
+    _rate_limit(who, request)
     return who
 
 

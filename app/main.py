@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import uuid
 import re
 import io
 import logging
@@ -96,6 +97,7 @@ async def lifespan(_app: FastAPI):
         follow_redirects=False,
     )
     notify.start()
+    jobs.init(manager.store)
     await manager.start_gc()
     await manager.start_updater()
     if config.TLS_ENABLED:
@@ -120,7 +122,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.5.2",
+    version="1.6.0",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -141,7 +143,11 @@ async def sandbox_error_handler(_request: Request, exc: SandboxError) -> JSONRes
 @app.middleware("http")
 async def audit_and_metrics(request: Request, call_next):
     started = time.time()
+    # One id that log lines, audit rows and the browser can share.
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
     response = await call_next(request)
+    response.headers.setdefault("x-request-id", request_id)
     elapsed_ms = int((time.time() - started) * 1000)
     path = request.url.path
     if path.startswith("/api/") or path.startswith("/ws/"):
@@ -156,6 +162,7 @@ async def audit_and_metrics(request: Request, call_next):
                 "actor": who.label if who else "anonymous",
                 "scope": who.scope if who else "",
                 "ip": auth._client_ip(request),
+                "req": request_id,
                 "method": request.method,
                 "path": path,
                 "status": response.status_code,
@@ -287,12 +294,17 @@ def prometheus(request: Request) -> Response:
         totals["running"] = counts["running"]
     except Exception:  # noqa: BLE001 - scrape must not fail because docker is slow
         log.debug("metrics: could not count sandboxes", exc_info=True)
-    body = metrics.render(
-        {
-            "sandbox_manager_sandboxes": totals["total"],
-            "sandbox_manager_sandboxes_running": totals["running"],
-        }
-    )
+    extra = {
+        "sandbox_manager_sandboxes": totals["total"],
+        "sandbox_manager_sandboxes_running": totals["running"],
+        "sandbox_manager_jobs_pending": jobs.pending(),
+        "sandbox_manager_jobs_failed": jobs.failed(),
+    }
+    try:
+        extra["sandbox_manager_backup_age_seconds"] = manager.backup_age()
+    except Exception:  # noqa: BLE001
+        pass
+    body = metrics.render(extra)
     return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
 
 
@@ -304,7 +316,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.5.2",
+        "version": "1.6.0",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -353,7 +365,8 @@ def api_info(request: Request) -> dict:
             "GET /api/maintenance": "disk pressure, idle policy, backups, side channels",
             "POST /api/maintenance/prune": "dangling images + stale runtime tags (dry_run supported)",
             "POST /api/maintenance/backup": "VACUUM INTO a sqlite copy, old ones rotated",
-            "GET /api/maintenance/backups": "list the sqlite copies",
+            "GET /api/maintenance/backups": "list the sqlite copies and full bundles",
+            "POST /api/maintenance/backups/{name}/verify": "re-hash an archive against its .sha256",
             "GET /api/audit/export": "audit trail as csv/json (?since=&until=&actor=)",
             "POST /api/session": "trade a key for a HttpOnly console cookie",
             "DELETE /api/session": "drop that cookie",
@@ -859,6 +872,12 @@ async def maintenance_backup(full: bool = Query(default=False)) -> dict:
     return await asyncio.to_thread(manager.backup_db)
 
 
+@app.post("/api/maintenance/backups/{name}/verify", dependencies=[Depends(require_admin)])
+def verify_backup(name: str) -> dict:
+    """Re-hash the archive and compare it with its .sha256 sidecar."""
+    return manager.verify_backup(name)
+
+
 @app.get("/api/maintenance/backups", dependencies=[Depends(require_admin)])
 def maintenance_backups() -> dict:
     items = manager.backups()
@@ -903,18 +922,31 @@ def audit_export(
     actor: Optional[str] = None,
     limit: int = Query(default=50000, ge=1, le=100000),
 ) -> Response:
-    rows = manager.store.audit_range(since=since, until=until, actor=actor, limit=limit)
     if format == "json":
+        rows = manager.store.audit_range(since=since, until=until, actor=actor, limit=limit)
         return JSONResponse({"items": rows, "count": len(rows)})
-    buffer = io.StringIO()
-    fields = ["id", "ts", "actor", "scope", "ip", "method", "path", "status", "ms"]
-    writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
-    writer.writeheader()
-    for row in rows:
-        writer.writerow(row)
+    fields = ["id", "ts", "actor", "scope", "ip", "req", "method", "path", "status", "ms"]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    return Response(
-        content=buffer.getvalue(),
+
+    def _rows():
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        yield buffer.getvalue().encode()
+        buffer.seek(0)
+        buffer.truncate(0)
+        emitted = 0
+        for row in manager.store.audit_iter(since=since, until=until, actor=actor):
+            writer.writerow(row)
+            yield buffer.getvalue().encode()
+            buffer.seek(0)
+            buffer.truncate(0)
+            emitted += 1
+            if emitted >= limit:
+                break
+
+    return StreamingResponse(
+        _rows(),
         media_type="text/csv",
         headers={"content-disposition": f'attachment; filename="audit-{stamp}.csv"'},
     )

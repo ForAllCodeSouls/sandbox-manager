@@ -29,7 +29,7 @@ os.environ["SANDBOX_SSH_HOST"] = "127.0.0.1"
 from fastapi.testclient import TestClient  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 
-from app import config, harden, sandbox  # noqa: E402
+from app import auth, config, harden, sandbox  # noqa: E402
 from app.main import app  # noqa: E402
 from app.store import Store  # noqa: E402
 from tests.fake_docker import FakeDockerClient  # noqa: E402
@@ -105,6 +105,13 @@ def main() -> None:
     check("ssh endpoint handed out", info["ssh"]["port"] > 0 and "private_key" in info["ssh"])
     check("private key looks like openssh", info["ssh"]["private_key"].startswith("-----BEGIN OPENSSH"))
     check("sandbox is running", info["status"] == "running", info["status"])
+    r = api.get(f"/api/sandboxes/{sid}", headers=AUTH)
+    check("single sandbox reports health", "health" in r.json(), str(r.json())[:120])
+    r = api.get("/api/info", headers=AUTH)
+    check("responses carry an x-request-id", bool(r.headers.get("x-request-id")))
+    r = api.get("/api/info", headers={**AUTH, "X-Request-Id": "probe-123"})
+    check("caller supplied request id is echoed", r.headers.get("x-request-id") == "probe-123")
+    check("sandbox is running", info["status"] == "running", info["status"])
 
     created = client_engine._containers[info["container_id"]]
     kwargs = created._config
@@ -172,8 +179,11 @@ def main() -> None:
     check("console forbids framing", r.headers.get("x-frame-options") == "DENY")
     check("console sets a referrer policy", r.headers.get("referrer-policy") == "no-referrer")
     check("console declares the favicon", "/static/favicon.svg" in r.text)
-    check("ssh helper keeps the multi-line form", "SBXEOF" in r.text and "是否替换" in r.text)
-    check("ssh helper offers a one-line form", 'base64 -d > "$KEY"' in r.text)
+    app_js = api.get("/static/app.js?v=160")
+    check("console ships its own bundle, not inline js", app_js.status_code == 200 and len(app_js.text) > 10000)
+    check("console stylesheet is served", api.get("/static/app.css?v=160").status_code == 200)
+    check("ssh helper keeps the multi-line form", "SBXEOF" in app_js.text and "是否替换" in app_js.text)
+    check("ssh helper offers a one-line form", 'base64 -d > "$KEY"' in app_js.text)
 
     r = api.get("/static/favicon.svg")
     check("favicon is served", r.status_code == 200 and "<svg" in r.text, str(r.status_code))
@@ -230,6 +240,10 @@ def main() -> None:
     r = api.get(f"/s/{token}")
     check("share page served", r.status_code == 200 and "Sandbox Console" in r.text)
 
+    raw_token = sandbox.manager.store._conn.execute(
+        "SELECT share_token FROM sandboxes WHERE id = ?", (sid,)
+    ).fetchone()[0]
+    check("share token is stored hashed", str(raw_token).startswith("sha256:"), str(raw_token)[:20])
     r = api.post(f"/api/sandboxes/{sid}/share?ttl_seconds=0&scope=read", headers=AUTH)
     ro = r.json()["token"]
     check("read-only share has no deadline", r.json()["expires_at"] is None and r.json()["scope"] == "read", r.text)
@@ -352,6 +366,7 @@ def main() -> None:
     check("revoking twice is 404", api.delete(f"/api/keys/{read_id}", headers=AUTH).status_code == 404)
 
     r = api.get("/api/audit?limit=20", headers=AUTH)
+    check("audit rows carry the request id", "req" in r.json()["items"][0], str(r.json()["items"][0])[:120])
     check("audit records calls with actors",
           r.status_code == 200 and any(item["path"] == "/api/sandboxes" for item in r.json()["items"]), r.text)
     check("audit is admin only", api.get("/api/audit", headers={"Authorization": "Bearer nope"}).status_code == 401)
@@ -364,6 +379,7 @@ def main() -> None:
           str(r.status_code))
     check("metrics count requests", "sandbox_manager_requests_total{" in r.text)
     r = api.get("/metrics?key=test-key")
+    check("metrics expose the job queue", "sandbox_manager_jobs_pending" in r.text)
     check("metrics accept ?key= for scrapers", r.status_code == 200 and "sandbox_manager_up 1" in r.text)
 
     check("the anonymous schema is gone", api.get("/openapi.json").status_code == 404)
@@ -383,6 +399,9 @@ def main() -> None:
     check("unknown template is refused",
           api.post("/api/sandboxes", headers=AUTH, json={"template": "nope"}).status_code == 400)
     r = api.get(f"/api/sandboxes/{msid}/stats", headers=AUTH)
+    first = r.json()
+    r = api.get(f"/api/sandboxes/{msid}/stats", headers=AUTH)
+    check("stats are served from the 2s cache", r.json() == first)
     body = r.json()
     check("stats report cpu", r.status_code == 200 and body["cpu_percent"] > 0, r.text)
     check("stats report memory without cache",
@@ -411,6 +430,13 @@ def main() -> None:
     check("restore succeeds", r.status_code == 200, r.text)
     r = api.get(f"/api/sandboxes/{msid}/files", headers=AUTH, params={"path": "before-snapshot.txt"})
     check("restored workspace has the old file", r.status_code == 200 and r.content == b"snap me", r.text)
+    guard = sandbox.manager._snapshot_guard(msid)
+    guard.acquire()
+    try:
+        busy = api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": snap_id})
+        check("a second snapshot/restore on the same sandbox is refused", busy.status_code == 409, busy.text[:100])
+    finally:
+        guard.release()
     check("restore refuses a foreign snapshot id",
           api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": "deadbeef"}).status_code == 404)
     r = api.get(f"/api/snapshots/{snap_id}/download", headers=AUTH)
@@ -537,6 +563,11 @@ def main() -> None:
     shipped_env = _yaml.safe_load((root / "docker-compose.yml").read_text())["services"]["manager"]["environment"]
     check("rendered compose covers every shipped env var",
           set(shipped_env) - set(rendered_env) == set(), sorted(set(shipped_env) - set(rendered_env)))
+    for rel in ("docker-compose.yml", "compose.dockge.yaml", "app/compose.template.yaml"):
+        text = (root / rel).read_text()
+        missing = [m for m in ("cap_drop", "pids_limit", "readyz", "max-size", "SANDBOX_RECORD_TTL")
+                   if m not in text]
+        check(f"{rel} carries the hardening markers", not missing, str(missing))
     check("rendered compose keeps the snapshot volume",
           "sandbox-manager-snapshots:/data/snapshots" in r.text)
     check("rendered compose keeps the plain-http port", ":8001:8001" in r.text)
@@ -599,6 +630,11 @@ def main() -> None:
 
     r = api.post("/api/maintenance/backup", headers=AUTH)
     check("database backup is written", r.status_code == 200 and os.path.exists(r.json()["path"]), r.text[:120])
+    check("backup carries a sha256", len(r.json().get("sha256") or "") == 64, str(r.json())[:120])
+    check("backup sidecar exists", os.path.exists(r.json()["path"] + ".sha256"))
+    name = os.path.basename(r.json()["path"])
+    v = api.post(f"/api/maintenance/backups/{name}/verify", headers=AUTH)
+    check("backup verification says ok", v.status_code == 200 and v.json()["ok"] is True, v.text[:120])
     r = api.post("/api/maintenance/backup?full=true", headers=AUTH)
     check("full backup writes a tarball", r.status_code == 200 and r.json().get("full") and r.json()["bytes"] > 0, r.text)
     listed = [b["name"] for b in api.get("/api/maintenance/backups", headers=AUTH).json()["items"]]
@@ -623,6 +659,15 @@ def main() -> None:
     check("prune reports stale runtime tags",
           r.status_code == 200 and "stale_image_tags" in r.json(), r.text[:120])
     r = api.get("/api/maintenance", headers=AUTH)
+    rec_dir = Path(config.RECORD_DIR)
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    stale = rec_dir / "stale.cast"
+    stale.write_text("old")
+    os.utime(stale, (time.time() - 30 * 86400, time.time() - 30 * 86400))
+    config.RECORD_TTL = 7 * 86400
+    config.RECORD_KEEP = 5
+    removed = sandbox.manager._prune_recordings()
+    check("old recordings are pruned", removed >= 1 and not stale.exists(), str(removed))
     check("maintenance exposes backups and side channels",
           "backups" in r.json() and "side_channels" in r.json(), r.text[:80])
     r = api.get("/api/oidc/status")
@@ -643,6 +688,16 @@ def main() -> None:
     check("certificate carries the requested SAN",
           "console.test" in (r.json().get("info") or {}).get("subject", ""), r.text)
 
+    # 15. rate limit: last, because it deliberately saturates the ip bucket --
+    config.IP_RPM = 4
+    auth._CALLS.clear()
+    codes = [api.get("/api/info", headers=AUTH).status_code for _ in range(6)]
+    check("per-address rate limit kicks in", 429 in codes, str(codes))
+    check("rate limit answers with retry-after",
+          api.get("/api/info", headers=AUTH).headers.get("retry-after") == "60")
+    config.IP_RPM = 1200
+    auth._CALLS.clear()
+
     client_engine.close()
     print(f"\n{len(PASSED)} checks passed")
 
@@ -652,3 +707,4 @@ if __name__ == "__main__":
         main()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
+

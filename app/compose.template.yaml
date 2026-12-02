@@ -4,6 +4,8 @@ services:
   manager:
     # pulled from GitHub Container Registry (CI builds these), or built locally via `make up`
     image: "ghcr.io/forallcodesouls/sandbox-manager:latest"
+    # Opt-in non-root: needs the host docker gid, so it stays 0:0 by default.
+    user: "${SANDBOX_MANAGER_UID:-0}:${SANDBOX_MANAGER_GID:-0}"
     build:
       context: .
       dockerfile: Dockerfile.manager
@@ -70,7 +72,12 @@ services:
       # maintenance / port proxy / snapshot policy
       SANDBOX_KEEP_IMAGES: "${SANDBOX_KEEP_IMAGES:-2}"
       SANDBOX_DISK_WARN_PERCENT: "${SANDBOX_DISK_WARN_PERCENT:-80}"
-      SANDBOX_SNAPSHOT_TTL: "${SANDBOX_SNAPSHOT_TTL:-0}"
+      SANDBOX_SNAPSHOT_TTL: "${SANDBOX_SNAPSHOT_TTL:-2592000}"
+      SANDBOX_RECORD_TTL: "${SANDBOX_RECORD_TTL:-604800}"
+      SANDBOX_RECORD_KEEP: "${SANDBOX_RECORD_KEEP:-200}"
+      SANDBOX_BOOTSTRAP_RPM: "${SANDBOX_BOOTSTRAP_RPM:-600}"
+      SANDBOX_IP_RPM: "${SANDBOX_IP_RPM:-1200}"
+      SANDBOX_BACKUP_SHA256: "${SANDBOX_BACKUP_SHA256:-true}"
       SANDBOX_SNAPSHOT_ON_DELETE: "${SANDBOX_SNAPSHOT_ON_DELETE:-false}"
       SANDBOX_PORT_PROXY: "${SANDBOX_PORT_PROXY:-true}"
       SANDBOX_NODE: "${SANDBOX_NODE:-local}"

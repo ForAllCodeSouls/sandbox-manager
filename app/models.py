@@ -131,6 +131,8 @@ class SandboxInfo(BaseModel):
     ssh: Optional[SshInfo] = None
     image: Optional[str] = None
     template: Optional[str] = None
+    # docker HEALTHCHECK state (healthy/unhealthy/starting/unknown), when present
+    health: Optional[str] = None
 
 
 class SandboxPublic(BaseModel):

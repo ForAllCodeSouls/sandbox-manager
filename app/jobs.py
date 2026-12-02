@@ -1,12 +1,13 @@
 """Background jobs for the slow operations (snapshot, restore, bundles).
 
-Snapshotting or restoring a large workspace takes minutes; doing it inside the
-HTTP request holds a thread and dies at the client timeout. A tiny in-process
-executor is enough: one manager, a handful of jobs, results polled by the UI.
+The executor is in-process, but the state is written through to sqlite so a
+restart does not leave the console showing a job that no longer exists; jobs
+that were queued or running when the process died are marked interrupted.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -21,6 +22,47 @@ MAX_JOBS = 200
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
 _JOBS: dict[str, dict] = {}
 _LOCK = threading.Lock()
+_STORE = None
+
+
+def _persist(job: dict) -> None:
+    if _STORE is None:
+        return
+    payload = dict(job)
+    result = payload.pop("result", None)
+    payload["result_json"] = json.dumps(result, default=str) if result is not None else None
+    try:
+        _STORE.upsert_job(payload)
+    except Exception:  # noqa: BLE001 - persistence must not kill the job
+        log.debug("job persist failed", exc_info=True)
+
+
+def init(store) -> None:
+    """Load past jobs, bury anything the restart interrupted."""
+    global _STORE
+    _STORE = store
+    try:
+        for row in store.jobs(MAX_JOBS):
+            _JOBS[row["id"]] = {
+                "id": row["id"],
+                "kind": row["kind"],
+                "state": row["state"],
+                "created_at": row["created_at"],
+                "started_at": row.get("started_at"),
+                "finished_at": row.get("finished_at"),
+                "result": json.loads(row["result_json"]) if row.get("result_json") else None,
+                "error": row.get("error"),
+            }
+        for row in store.jobs_unfinished():
+            job = _JOBS.get(row["id"])
+            if job is None:
+                continue
+            job["state"] = "failed"
+            job["error"] = "interrupted by manager restart"
+            job["finished_at"] = time.time()
+            _persist(job)
+    except Exception:  # noqa: BLE001
+        log.debug("job load failed", exc_info=True)
 
 
 def _trim() -> None:
@@ -47,11 +89,13 @@ def submit(kind: str, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> s
     with _LOCK:
         _JOBS[job_id] = record
         _trim()
+    _persist(record)
 
     def _run() -> None:
         with _LOCK:
             record["state"] = "running"
             record["started_at"] = time.time()
+        _persist(record)
         try:
             result = fn(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 - the job owns its failure
@@ -59,6 +103,7 @@ def submit(kind: str, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> s
                 record["state"] = "failed"
                 record["error"] = f"{type(exc).__name__}: {exc}"
                 record["finished_at"] = time.time()
+            _persist(record)
             log.warning("job %s (%s) failed: %s", job_id, kind, exc)
             log.debug("job traceback: %s", traceback.format_exc())
             return
@@ -66,6 +111,7 @@ def submit(kind: str, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> s
             record["state"] = "done"
             record["result"] = result
             record["finished_at"] = time.time()
+        _persist(record)
 
     _POOL.submit(_run)
     return job_id
@@ -84,6 +130,16 @@ def listing(kind: Optional[str] = None) -> list[dict]:
         rows = [r for r in rows if r["kind"] == kind]
     rows.sort(key=lambda r: r["created_at"], reverse=True)
     return rows
+
+
+def pending() -> int:
+    with _LOCK:
+        return sum(1 for j in _JOBS.values() if j["state"] in ("queued", "running"))
+
+
+def failed() -> int:
+    with _LOCK:
+        return sum(1 for j in _JOBS.values() if j["state"] == "failed")
 
 
 def shutdown() -> None:

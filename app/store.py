@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import threading
 from typing import Iterator, Optional
+
+def hash_share_token(token: Optional[str]) -> Optional[str]:
+    """Share tokens are stored hashed: a leaked database no longer opens shells."""
+    if not token:
+        return None
+    return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sandboxes (
@@ -56,6 +64,7 @@ CREATE TABLE IF NOT EXISTS audit (
     actor   TEXT,
     scope   TEXT,
     ip      TEXT,
+    req     TEXT,                          -- X-Request-Id, joins logs to audit
     method  TEXT,
     path    TEXT,
     status  INTEGER,
@@ -73,6 +82,17 @@ CREATE TABLE IF NOT EXISTS snapshots (
     remote     TEXT                        -- s3://bucket/key when uploaded
 );
 CREATE INDEX IF NOT EXISTS idx_snap_sandbox ON snapshots(sandbox_id);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    state       TEXT NOT NULL,             -- queued | running | done | failed
+    created_at  REAL NOT NULL,
+    started_at  REAL,
+    finished_at REAL,
+    result_json TEXT,
+    error       TEXT
+);
 """
 
 
@@ -129,6 +149,14 @@ class Store:
             if column not in columns:
                 self._conn.execute(f"ALTER TABLE sandboxes ADD COLUMN {column} " +
                                    ("INTEGER" if column.endswith("_at") else "TEXT"))
+        audit_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(audit)")}
+        if "req" not in audit_columns:
+            self._conn.execute("ALTER TABLE audit ADD COLUMN req TEXT")
+        # The database holds ssh keys and share-token hashes: owner-only.
+        try:
+            os.chmod(self._path, 0o600)
+        except OSError:
+            pass
 
     # -- writes ------------------------------------------------------------
 
@@ -183,6 +211,71 @@ class Store:
             )
             self._conn.commit()
 
+    # -- jobs ----------------------------------------------------------------
+
+    def upsert_job(self, job: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO jobs (id, kind, state, created_at, started_at, finished_at, "
+                "result_json, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET state=excluded.state, "
+                "started_at=excluded.started_at, finished_at=excluded.finished_at, "
+                "result_json=excluded.result_json, error=excluded.error",
+                (
+                    job["id"],
+                    job["kind"],
+                    job["state"],
+                    float(job["created_at"]),
+                    job.get("started_at"),
+                    job.get("finished_at"),
+                    job.get("result_json"),
+                    job.get("error"),
+                ),
+            )
+            self._conn.commit()
+
+    def jobs(self, limit: int = 200) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (int(limit),)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def jobs_unfinished(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs WHERE state IN ('queued', 'running')"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def audit_iter(
+        self,
+        since: Optional[int] = None,
+        until: Optional[int] = None,
+        actor: Optional[str] = None,
+    ):
+        """Yield audit rows lazily: a 100k-row CSV must not sit in memory."""
+        query = "SELECT * FROM audit WHERE 1=1"
+        args: list = []
+        if since:
+            query += " AND ts >= ?"
+            args.append(int(since))
+        if until:
+            query += " AND ts <= ?"
+            args.append(int(until))
+        if actor:
+            query += " AND actor = ?"
+            args.append(actor)
+        query += " ORDER BY id ASC"
+        with self._lock:
+            cursor = self._conn.execute(query, tuple(args))
+            while True:
+                batch = cursor.fetchmany(1000)
+                if not batch:
+                    break
+                for row in batch:
+                    yield dict(row)
+
     def update_share_token(
         self,
         sandbox_id: str,
@@ -194,15 +287,19 @@ class Store:
             self._conn.execute(
                 "UPDATE sandboxes SET share_token = ?, share_expires_at = ?, share_scope = ? "
             "WHERE id = ?",
-            (token, expires_at, scope if token else None, sandbox_id)
+            (hash_share_token(token), expires_at, scope if token else None, sandbox_id)
             )
             self._conn.commit()
 
     def get_by_share_token(self, token: str) -> Optional[dict]:
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM sandboxes WHERE share_token = ?", (token,)
+                "SELECT * FROM sandboxes WHERE share_token = ?", (hash_share_token(token),)
             ).fetchone()
+            if row is None:  # pre-1.6.0 rows stored the token in clear
+                row = self._conn.execute(
+                    "SELECT * FROM sandboxes WHERE share_token = ?", (token,)
+                ).fetchone()
         return dict(row) if row else None
 
     def update_ssh_key(self, sandbox_id: str, public_key: str, private_key: Optional[str] = None) -> None:
@@ -334,13 +431,14 @@ class Store:
     def audit(self, row: dict) -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT INTO audit (ts, actor, scope, ip, method, path, status, ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO audit (ts, actor, scope, ip, req, method, path, status, ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     int(row["ts"]),
                     row.get("actor"),
                     row.get("scope"),
                     row.get("ip"),
+                    row.get("req"),
                     row.get("method"),
                     row.get("path"),
                     int(row.get("status") or 0),
