@@ -36,6 +36,13 @@ API_KEY = _str("SANDBOX_API_KEY")
 # Optional: when set, ssh private keys are encrypted at rest with AES-GCM
 # derived from this passphrase. Empty = plaintext (pre-1.6.1 behaviour).
 SECRET_KEY = _str("SANDBOX_SECRET_KEY")
+# Background job pool: two tars at a time is enough for one disk, and a queue
+# deeper than this only delays failures.
+JOB_WORKERS = _int("SANDBOX_JOB_WORKERS", 2)
+JOB_MAX_PENDING = _int("SANDBOX_JOB_MAX_PENDING", 32)
+# A moving tag is re-checked at most this often, so a burst of creates does not
+# become a burst of registry pulls.
+IMAGE_PULL_TTL = _int("SANDBOX_IMAGE_PULL_TTL", 60)
 DOCKER_HOST = _str("DOCKER_HOST", "unix:///var/run/docker.sock")
 DB_PATH = _str("SANDBOX_DB_PATH", "/data/sandbox.db")
 LOG_LEVEL = _str("SANDBOX_LOG_LEVEL", "INFO").upper()

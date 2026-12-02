@@ -21,6 +21,7 @@ import hmac
 import os
 import secrets
 import threading
+from collections import deque
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -68,7 +69,7 @@ _FAIL_LOCK = threading.Lock()
 _WINDOW = 60.0
 _MAX_FAILS = 10
 
-_CALLS: dict[str, list[float]] = {}
+_CALLS: dict[str, "deque[float]"] = {}
 _CALL_LOCK = threading.Lock()
 
 
@@ -151,29 +152,29 @@ def _rate_limit(who: Principal, request: Request) -> None:
                 _CALLS.pop(key, None)
         if rpm > 0:
             ident = who.key_id or who.label
-            hits = [t for t in _CALLS.get(ident, []) if now - t < 60.0]
+            hits = _CALLS.setdefault(ident, deque())
+            while hits and now - hits[0] >= 60.0:
+                hits.popleft()
             if len(hits) >= rpm:
-                _CALLS[ident] = hits
                 raise HTTPException(
                     status_code=429,
                     detail=f"rate limit reached ({rpm} requests per minute for '{who.label}')",
                     headers={"Retry-After": "60"},
                 )
             hits.append(now)
-            _CALLS[ident] = hits
         ip_rpm = int(config.IP_RPM or 0)
         if ip_rpm > 0:
             bucket = "ip:" + _client_ip(request)
-            hits = [t for t in _CALLS.get(bucket, []) if now - t < 60.0]
+            hits = _CALLS.setdefault(bucket, deque())
+            while hits and now - hits[0] >= 60.0:
+                hits.popleft()
             if len(hits) >= ip_rpm:
-                _CALLS[bucket] = hits
                 raise HTTPException(
                     status_code=429,
                     detail=f"rate limit reached ({ip_rpm} requests per minute per address)",
                     headers={"Retry-After": "60"},
                 )
             hits.append(now)
-            _CALLS[bucket] = hits
 
 
 def resolve(request: Request) -> Optional[Principal]:

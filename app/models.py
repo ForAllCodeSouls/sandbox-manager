@@ -146,3 +146,12 @@ class SandboxPublic(BaseModel):
     permanent: bool = False
     cpus: float
     memory: str
+
+
+class MkdirRequest(BaseModel):
+    path: str = Field(..., min_length=1)
+
+
+class RenameRequest(BaseModel):
+    path: str = Field(..., min_length=1)
+    to: str = Field(..., min_length=1)

@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=160" />
+<link rel="stylesheet" href="/static/app.css?v=161" />
 </head>
 <body>
 <div class="wrap">
@@ -295,6 +295,7 @@
         <div class="copyline">
           <input id="lsPath" value="/workspace" placeholder="/workspace" />
           <button id="btnLs" class="ghost">浏览</button>
+          <button id="btnMkdir" class="ghost">新建文件夹</button>
         </div>
         <div id="fileList" style="margin-top:10px;border:1px solid var(--line);border-radius:10px;max-height:260px;overflow:auto"></div>
         <div class="hint">点目录进去，点文件下载。Range 下载由后端支持，大文件可断点续传。</div>
@@ -390,6 +391,6 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=160"></script>
+<script defer src="/static/app.js?v=161"></script>
 </body>
 </html>

@@ -232,7 +232,7 @@ curl -s -X POST $API/api/sandboxes \
 | 顶栏 | 更新 | 比对远端镜像 digest，有新版本才允许拉取并重启自身 |
 | 顶栏 | 日志 | manager 自己的日志（排障用） |
 | 卡片 | Web 终端 | 浏览器里直接开 PTY，不用本地私钥 |
-| 卡片 | 文件 | 拖拽上传、按路径下载、目录浏览 |
+| 卡片 | 文件 | 拖拽上传、按路径下载、目录浏览、新建文件夹、改名、删除（删根会被拒） |
 | 卡片 | 快照 | 打快照、列快照、回滚（二次确认）、删除 |
 | 卡片 | 分享 | 生成只读/可执行的分享链接 |
 | 卡片 | 冻结 / 解冻 | `docker pause` / `unpause`，比停机恢复快 |
@@ -312,6 +312,9 @@ curl -s -X POST $API/api/sandboxes \
 |---|---|---|
 | `SANDBOX_SECRET_KEY` | 空 | 设置后 SSH 私钥在库里以 `enc:v1:`（AES-GCM）存放；空 = 明文（兼容旧库） |
 | `SANDBOX_BOOTSTRAP_RPM` / `SANDBOX_IP_RPM` | `600` / `1200` | 每 key / 每来源 IP 每分钟请求上限（429 + `Retry-After`） |
+| `SANDBOX_JOB_WORKERS` | `2` | 后台任务（快照 / 回滚）的线程数；单机 2 足够，调大只会抢 CPU |
+| `SANDBOX_JOB_MAX_PENDING` | `32` | 排队上限，超过后 `?async=true` 直接 429 + `Retry-After: 60`，避免队列无限涨 |
+| `SANDBOX_IMAGE_PULL_TTL` | `60` | 同一个可变 tag 在这段时间内不重复 pull（digest 固定的镜像从不 pull），`0` 关闭缓存 |
 | `SANDBOX_KEY_MAX_SANDBOXES` / `SANDBOX_KEY_MAX_TTL` / `SANDBOX_KEY_RPM` | `0` | 新签 key 的默认配额，0 = 不限 |
 | `SANDBOX_SESSION_SECRET_PATH` | `/data/session.secret` | 会话 cookie 签名密钥，缺失自动生成（0600） |
 | `SANDBOX_TRUSTED_PROXIES` | 空 | 只有这些代理可以设置 `X-Forwarded-For` |
@@ -454,9 +457,23 @@ curl -s "$API/api/sandboxes/<id>/files?path=src/main.py" \
 # 目录列表
 curl -s "$API/api/sandboxes/<id>/files?path=/workspace&list=true" \
   -H "Authorization: Bearer $KEY" | jq .
+
+# 新建目录（等价于 mkdir -p）
+curl -s -X POST "$API/api/sandboxes/<id>/files/mkdir" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"path":"notes/2026"}' | jq .
+
+# 改名 / 移动（同一沙箱内，跨目录也可以）
+curl -s -X POST "$API/api/sandboxes/<id>/files/rename" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"path":"notes/2026","to":"notes/archive"}' | jq .
+
+# 删除文件或整个目录（rm -rf；/workspace 与 /home/sandbox 根会被拒）
+curl -s -X DELETE "$API/api/sandboxes/<id>/files?path=notes/archive" \
+  -H "Authorization: Bearer $KEY" | jq .
 ```
 
-路径只能落在 `/workspace` 或 `/home/sandbox`，带 `..` 穿越会被 400 拒绝。
+路径只能落在 `/workspace` 或 `/home/sandbox`，带 `..` 穿越会被 400 拒绝；删除这两个挂载根本身也会 400。三个写操作需要 `write` 及以上 scope，`read` key 只有列表和下载权限。
 
 ### 8.4 生命周期
 
@@ -615,6 +632,12 @@ scp -i ~/.ssh/sandbox-<id> -P <port> ./app.py sandbox@<host>:/workspace/
 | 内网穿透 | `SANDBOX_HARDEN_EGRESS=true` 时，建沙箱前用一次性特权 helper 在 `INPUT` / `DOCKER-USER` / `raw.`+`mangle.PREROUTING` 插 DROP 规则（挡宿主、局域网、`169.254`、云元数据 `100.100.100.200`） |
 | 私钥 | `SANDBOX_SECRET_KEY` 开了就 AES-GCM 加密落库 |
 | 分享 token | 库里只存 `sha256:` 哈希 |
+| 审计导出 | 只在 `fetchmany` 时持锁，慢客户端不会锁死数据库 |
+| 上传 | 流式写入 4 MB 内存阈值外的临时文件，不再整包翻倍占内存 |
+| CSRF | 带会话 Cookie 的写请求校验 `Origin` / `Sec-Fetch-Site`，跨站直接 403 |
+| CSV | 导出时给 `= + - @` 开头的内容加 `'` 前缀，防公式注入 |
+| 限流 | 滑窗用 `deque`，每来源 IP 只保留最近 60 秒的记录 |
+| 依赖 | CI 跑 `pip-audit`、Trivy（CRITICAL 直接失败）并产出 SPDX SBOM |
 
 不想让 manager 自己改 iptables，就设 `SANDBOX_HARDEN_EGRESS=false`，在宿主机手动跑：
 
@@ -787,7 +810,7 @@ make test                      # 不需要 Docker 的端到端测试（进程内
 ruff check app tests           # 代码规范
 ```
 
-测试覆盖 200+ 项断言：鉴权与 scope、吊销即失效、创建参数加固（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/超时、上传下载与路径穿越、分享发放/执行/撤销/过期、TTL 回收、模板白名单、`/metrics`、stats、快照打点→改动→回滚、块备份轮转与哈希校验、限流、jobs 持久化、私钥加密。
+测试覆盖 230 项断言：鉴权与 scope、吊销即失效、创建参数加固（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/超时、上传下载与路径穿越、文件新建/改名/删除（含拒绝删根）、分享发放/执行/撤销/过期、TTL 回收、模板白名单、`/metrics`、stats、快照打点→改动→回滚、块备份轮转与哈希校验、限流、jobs 持久化与背压、私钥加密、CSV 公式转义、上传拖尾与 Range。
 
 真机才暴露的问题（sshd 在只读 rootfs + 降权 cap 下能否起来、tmpfs 参数、真实隔离强度、浏览器终端手感）用：
 

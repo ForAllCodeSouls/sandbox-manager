@@ -14,12 +14,22 @@ import time
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+
+from . import config
 from typing import Any, Callable, Optional
 
 log = logging.getLogger("sandbox.jobs")
 
 MAX_JOBS = 200
-_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
+
+
+class QueueFull(Exception):
+    """Raised when too many jobs are already waiting for a worker."""
+
+
+_POOL = ThreadPoolExecutor(
+    max_workers=max(1, int(config.JOB_WORKERS)), thread_name_prefix="job"
+)
 _JOBS: dict[str, dict] = {}
 _LOCK = threading.Lock()
 _STORE = None
@@ -74,7 +84,18 @@ def _trim() -> None:
         _JOBS.pop(job["id"], None)
 
 
+def pending() -> int:
+    with _LOCK:
+        return sum(1 for j in _JOBS.values() if j["state"] == "queued")
+
+
 def submit(kind: str, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> str:
+    # Unbounded submission is how a queue of 2 GB tars eats the box: refuse
+    # early with a backpressure signal instead of growing forever.
+    if pending() >= config.JOB_MAX_PENDING:
+        raise QueueFull(
+            f"too many background jobs queued ({config.JOB_MAX_PENDING}); retry later"
+        )
     job_id = uuid.uuid4().hex[:12]
     record = {
         "id": job_id,
@@ -132,7 +153,8 @@ def listing(kind: Optional[str] = None) -> list[dict]:
     return rows
 
 
-def pending() -> int:
+def inflight() -> int:
+    """Queued plus running, i.e. everything still owed to a caller."""
     with _LOCK:
         return sum(1 for j in _JOBS.values() if j["state"] in ("queued", "running"))
 

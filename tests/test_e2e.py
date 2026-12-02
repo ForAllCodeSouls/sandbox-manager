@@ -179,9 +179,9 @@ def main() -> None:
     check("console forbids framing", r.headers.get("x-frame-options") == "DENY")
     check("console sets a referrer policy", r.headers.get("referrer-policy") == "no-referrer")
     check("console declares the favicon", "/static/favicon.svg" in r.text)
-    app_js = api.get("/static/app.js?v=160")
+    app_js = api.get("/static/app.js?v=161")
     check("console ships its own bundle, not inline js", app_js.status_code == 200 and len(app_js.text) > 10000)
-    check("console stylesheet is served", api.get("/static/app.css?v=160").status_code == 200)
+    check("console stylesheet is served", api.get("/static/app.css?v=161").status_code == 200)
     check("ssh helper keeps the multi-line form", "SBXEOF" in app_js.text and "是否替换" in app_js.text)
     check("ssh helper offers a one-line form", 'base64 -d > "$KEY"' in app_js.text)
 
@@ -636,6 +636,17 @@ def main() -> None:
     check("file download honours Range", r.status_code == 206 and r.content == b"2345", r.text[:60])
     check("range response advertises the total",
           "/10" in r.headers.get("content-range", ""), r.headers.get("content-range", ""))
+    r = api.post(f"/api/sandboxes/{fsid}/files/mkdir", headers=AUTH, json={"path": "notes"})
+    check("mkdir creates a directory", r.status_code == 200 and r.json()["created"].endswith("/notes"), r.text[:120])
+    r = api.post(f"/api/sandboxes/{fsid}/files/rename",
+                 headers=AUTH, json={"path": "notes", "to": "notes-old"})
+    check("rename moves the directory", r.status_code == 200 and r.json()["to"].endswith("/notes-old"), r.text[:120])
+    r = api.delete(f"/api/sandboxes/{fsid}/files?path=notes-old", headers=AUTH)
+    check("delete removes a directory", r.status_code == 200, r.text[:120])
+    check("delete refuses the mount root",
+          api.delete(f"/api/sandboxes/{fsid}/files?path=/workspace", headers=AUTH).status_code == 400)
+    check("delete refuses traversal",
+          api.delete(f"/api/sandboxes/{fsid}/files?path=/workspace/../../etc", headers=AUTH).status_code == 400)
     r = api.get(f"/api/sandboxes/{fsid}/files?path=/workspace&list=true", headers=AUTH)
     check("directory listing returns entries",
           r.status_code == 200 and any(i["name"] == "ten.txt" for i in r.json()["items"]), r.text[:120])

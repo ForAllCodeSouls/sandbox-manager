@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import uuid
+from urllib.parse import urlsplit
 import re
 import io
 import logging
@@ -18,6 +19,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+import tempfile
 from typing import Optional
 
 import httpx
@@ -58,7 +60,9 @@ from .models import (
     ExecRequest,
     ExecResult,
     KeyCreateRequest,
+    MkdirRequest,
     PruneRequest,
+    RenameRequest,
     RenewRequest,
     SandboxInfo,
     SandboxPublic,
@@ -116,13 +120,17 @@ async def lifespan(_app: FastAPI):
         await manager.stop_updater()
         await manager.stop_gc()
         jobs.shutdown()
+        try:
+            manager.store.flush_audit()
+        except Exception:  # noqa: BLE001 - a dying process still exits
+            log.debug("final audit flush failed", exc_info=True)
         await app.state.http.aclose()
 
 
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.6.1",
+    version="1.6.2",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -177,6 +185,40 @@ async def audit_and_metrics(request: Request, call_next):
             except Exception:  # noqa: BLE001
                 log.debug("audit side channel failed", exc_info=True)
     return response
+
+
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+@app.middleware("http")
+async def csrf_guard(request: Request, call_next):
+    """Cookie-authenticated writes must come from our own origin.
+
+    SameSite=Lax already blocks cross-site POSTs, but explicit Origin / Fetch
+    metadata checks close the remaining gaps (old browsers, odd proxies) without
+    disturbing header-key clients or curl, which send neither header.
+    """
+    if (
+        request.method in UNSAFE_METHODS
+        and request.url.path.startswith(("/api/", "/p/"))
+        and not request.headers.get("authorization")
+        and not request.headers.get("x-api-key")
+        and request.cookies.get(auth.SESSION_COOKIE)
+    ):
+        origin = request.headers.get("origin")
+        site = request.headers.get("sec-fetch-site")
+        host = request.headers.get("host", "")
+        same = False
+        if origin:
+            same = urlsplit(origin).netloc == host
+        elif site is None or site in ("same-origin", "none"):
+            same = True
+        if not same:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "cross-origin request rejected (cookie session)"},
+            )
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -298,6 +340,7 @@ def prometheus(request: Request) -> Response:
         "sandbox_manager_sandboxes": totals["total"],
         "sandbox_manager_sandboxes_running": totals["running"],
         "sandbox_manager_jobs_pending": jobs.pending(),
+        "sandbox_manager_jobs_inflight": jobs.inflight(),
         "sandbox_manager_jobs_failed": jobs.failed(),
     }
     try:
@@ -316,7 +359,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.6.1",
+        "version": "1.6.2",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -666,25 +709,46 @@ async def upload_file(
             status_code=413,
             detail=f"payload larger than {config.MAX_TRANSFER_BYTES} bytes",
         )
-    # Read in chunks so a chunked (length-less) upload cannot balloon memory:
-    # the docker API still needs the whole tar in memory, so cap it early.
-    chunks: list[bytes] = []
+    # Read in chunks into a spooled file: anything past a few MB lands on disk
+    # instead of RAM, and the single read below avoids the "list + join" double
+    # copy that used to peak at twice the payload size.
     total = 0
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > config.MAX_TRANSFER_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"payload larger than {config.MAX_TRANSFER_BYTES} bytes",
-            )
-        chunks.append(chunk)
-    body = b"".join(chunks)
-    if not body:
-        raise HTTPException(status_code=400, detail="empty body")
+    spool = tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024)
+    try:
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > config.MAX_TRANSFER_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"payload larger than {config.MAX_TRANSFER_BYTES} bytes",
+                )
+            spool.write(chunk)
+        if not total:
+            raise HTTPException(status_code=400, detail="empty body")
+        spool.seek(0)
+        body = spool.read()
+    finally:
+        spool.close()
     written = await asyncio.to_thread(
         manager.write_file, sid, path, body, mode if mode is not None else 0o644
     )
     return {"path": written, "bytes": len(body)}
+
+
+@app.delete("/api/sandboxes/{sid}/files", dependencies=[Depends(require_write)])
+def delete_file(sid: str, path: str = Query(..., description="file or directory to remove")) -> dict:
+    """Remove a file or directory inside the sandbox; the workspace root is refused."""
+    return manager.remove_path(sid, path)
+
+
+@app.post("/api/sandboxes/{sid}/files/mkdir", dependencies=[Depends(require_write)])
+def make_directory(sid: str, req: MkdirRequest) -> dict:
+    return manager.make_dir(sid, req.path)
+
+
+@app.post("/api/sandboxes/{sid}/files/rename", dependencies=[Depends(require_write)])
+def rename_file(sid: str, req: RenameRequest) -> dict:
+    return manager.rename_path(sid, req.path, req.to)
 
 
 @app.get("/api/sandboxes/{sid}/ssh-key", dependencies=[Depends(require_admin)])
@@ -758,7 +822,10 @@ def create_snapshot(
     """Tar both volumes. `?async=true` returns 202 + a job instead of hanging."""
     metrics.inc("sandbox_manager_snapshots_total")
     if background:
-        job_id = jobs.submit("snapshot", manager.snapshot_create, sid, req.label)
+        try:
+            job_id = jobs.submit("snapshot", manager.snapshot_create, sid, req.label)
+        except jobs.QueueFull as exc:
+            raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "60"}) from exc
         return JSONResponse({"job_id": job_id, "state": "queued"}, status_code=202)
     return JSONResponse(manager.snapshot_create(sid, req.label))
 
@@ -768,7 +835,10 @@ def restore_snapshot(
     sid: str, req: RestoreRequest, background: bool = Query(default=False, alias="async")
 ) -> Response:
     if background:
-        job_id = jobs.submit("restore", manager.snapshot_restore, sid, req.snapshot_id)
+        try:
+            job_id = jobs.submit("restore", manager.snapshot_restore, sid, req.snapshot_id)
+        except jobs.QueueFull as exc:
+            raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "60"}) from exc
         return JSONResponse({"job_id": job_id, "state": "queued"}, status_code=202)
     return JSONResponse(manager.snapshot_restore(sid, req.snapshot_id))
 
@@ -928,6 +998,15 @@ def audit_export(
     fields = ["id", "ts", "actor", "scope", "ip", "req", "method", "path", "status", "ms"]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
+    def _safe(row: dict) -> dict:
+        """Neutralise spreadsheet formulas: a path may legitimately start with '='."""
+        out = {}
+        for key, value in row.items():
+            if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+                value = "'" + value
+            out[key] = value
+        return out
+
     def _rows():
         buffer = io.StringIO()
         writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
@@ -937,7 +1016,7 @@ def audit_export(
         buffer.truncate(0)
         emitted = 0
         for row in manager.store.audit_iter(since=since, until=until, actor=actor):
-            writer.writerow(row)
+            writer.writerow(_safe(row))
             yield buffer.getvalue().encode()
             buffer.seek(0)
             buffer.truncate(0)

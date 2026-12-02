@@ -102,9 +102,12 @@
   function execPath(sid) {
     return SHARE_MODE ? "/api/share/" + SHARE_TOKEN + "/exec" : "/api/sandboxes/" + sid + "/exec";
   }
+  function filesBase(sid) {
+    return SHARE_MODE ? "/api/share/" + SHARE_TOKEN + "/files" : "/api/sandboxes/" + sid + "/files";
+  }
+
   function filePath(sid, path) {
-    const base = SHARE_MODE ? "/api/share/" + SHARE_TOKEN + "/files" : "/api/sandboxes/" + sid + "/files";
-    return base + "?path=" + encodeURIComponent(path);
+    return filesBase(sid) + "?path=" + encodeURIComponent(path);
   }
 
   /* ------------------------------------------------------------ rendering */
@@ -963,6 +966,41 @@
     } catch (err) { toast(err.message, "err"); }
   }
 
+  async function removeEntry(path, type) {
+    if (!state.current) return;
+    if (!confirm("删除 " + path + (type === "dir" ? "（整个目录）" : "") + "？不可恢复")) return;
+    try {
+      await api(filePath(state.current.id, path), { method: "DELETE", admin: true });
+      toast("已删除 " + path, "ok");
+      browse($("lsPath").value.trim() || "/workspace");
+    } catch (err) { toast(err.message, "err"); }
+  }
+
+  async function renameEntry(path) {
+    if (!state.current) return;
+    const to = prompt("新路径（可只写新文件名）", path);
+    if (!to || to === path) return;
+    try {
+      await api(filesBase(state.current.id) + "/rename",
+        { method: "POST", json: { path, to }, admin: true });
+      toast("已改名", "ok");
+      browse($("lsPath").value.trim() || "/workspace");
+    } catch (err) { toast(err.message, "err"); }
+  }
+
+  async function makeFolder() {
+    if (!state.current) return;
+    const base = $("lsPath").value.trim() || "/workspace";
+    const name = prompt("新文件夹名（在当前目录下）");
+    if (!name) return;
+    try {
+      await api(filesBase(state.current.id) + "/mkdir",
+        { method: "POST", json: { path: joinPath(base, name) }, admin: true });
+      toast("已创建 " + name, "ok");
+      browse(base);
+    } catch (err) { toast(err.message, "err"); }
+  }
+
   function joinPath(base, name) {
     if (!base) return "/" + name;
     return (base.endsWith("/") ? base : base + "/") + name;
@@ -989,6 +1027,16 @@
         name.style.flex = "1";
         line.appendChild(name);
         line.appendChild(el("span", "", row.type === "dir" ? "" : fmtBytes(row.bytes || 0)));
+        if (!SHARE_MODE) {
+          const rename = el("button", "ghost", "改名");
+          rename.style.cssText = "padding:2px 8px;font-size:11px";
+          rename.onclick = (ev) => { ev.stopPropagation(); renameEntry(joinPath(path, row.name)); };
+          const del = el("button", "ghost", "删除");
+          del.style.cssText = "padding:2px 8px;font-size:11px;color:#f87171";
+          del.onclick = (ev) => { ev.stopPropagation(); removeEntry(joinPath(path, row.name), row.type); };
+          line.appendChild(rename);
+          line.appendChild(del);
+        }
         line.onclick = () => {
           const full = joinPath(path, row.name);
           if (row.type === "dir") browse(full);
@@ -1183,6 +1231,7 @@
   }));
   drop.addEventListener("drop", (e) => handleFiles(e.dataTransfer.files));
   $("btnDownload").onclick = downloadRemote;
+  $("btnMkdir").onclick = makeFolder;
   $("btnLs").onclick = listWorkspace;
 
   $("btnShare").onclick = generateShare;

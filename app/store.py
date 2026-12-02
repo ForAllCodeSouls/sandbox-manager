@@ -7,6 +7,7 @@ import hashlib
 import os
 import sqlite3
 import threading
+import time
 from typing import Iterator, Optional
 
 from cryptography.fernet import Fernet
@@ -137,6 +138,8 @@ class Store:
         os.makedirs(directory, exist_ok=True)
         self._lock = threading.RLock()
         self._path = path
+        self._audit_buf: list[dict] = []
+        self._audit_buf_since = 0.0
         self._conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
         self._conn.row_factory = sqlite3.Row
         # WAL keeps readers off the writer's back; synchronous=NORMAL drops the
@@ -300,14 +303,19 @@ class Store:
             query += " AND actor = ?"
             args.append(actor)
         query += " ORDER BY id ASC"
-        with self._lock:
-            cursor = self._conn.execute(query, tuple(args))
-            while True:
+        self.flush_audit()
+        cursor = None
+        while True:
+            # Only the fetch is under the lock: a slow browser draining a 100k-row
+            # CSV must not freeze every other request on the same connection.
+            with self._lock:
+                if cursor is None:
+                    cursor = self._conn.execute(query, tuple(args))
                 batch = cursor.fetchmany(1000)
-                if not batch:
-                    break
-                for row in batch:
-                    yield dict(row)
+            if not batch:
+                break
+            for row in batch:
+                yield dict(row)
 
     def update_share_token(
         self,
@@ -470,34 +478,62 @@ class Store:
         return destination
 
     def audit(self, row: dict) -> None:
+        """Buffer one row; the batch is flushed on size, age, or the next read.
+
+        One commit per API call used to put a synchronous sqlite write on the
+        request path. Batching keeps the tail latency flat under load, and every
+        audit reader calls flush_audit() first so nothing is ever "missing".
+        """
         with self._lock:
-            self._conn.execute(
-                "INSERT INTO audit (ts, actor, scope, ip, req, method, path, status, ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    int(row["ts"]),
-                    row.get("actor"),
-                    row.get("scope"),
-                    row.get("ip"),
-                    row.get("req"),
-                    row.get("method"),
-                    row.get("path"),
-                    int(row.get("status") or 0),
-                    int(row.get("ms") or 0),
-                ),
+            self._audit_buf.append(row)
+            first = getattr(self, "_audit_buf_since", 0.0)
+            if not first:
+                self._audit_buf_since = time.time()
+            stale = time.time() - self._audit_buf_since > 0.5
+            if len(self._audit_buf) >= 50 or stale:
+                self._flush_audit_locked()
+
+    def _flush_audit_locked(self) -> None:
+        buf = getattr(self, "_audit_buf", [])
+        if not buf:
+            return
+        rows = [
+            (
+                int(r["ts"]),
+                r.get("actor"),
+                r.get("scope"),
+                r.get("ip"),
+                r.get("req"),
+                r.get("method"),
+                r.get("path"),
+                int(r.get("status") or 0),
+                int(r.get("ms") or 0),
             )
-            # Keep the table bounded; it is an operations log, not a warehouse.
-            # The trim used to run on every single insert; once per 200 rows is
-            # plenty and keeps the write path short.
-            self._audit_since_trim = getattr(self, "_audit_since_trim", 0) + 1
-            if self._audit_since_trim >= 200:
-                self._conn.execute(
-                    "DELETE FROM audit WHERE id <= (SELECT MAX(id) - 20000 FROM audit)"
-                )
-                self._audit_since_trim = 0
-            self._conn.commit()
+            for r in buf
+        ]
+        buf.clear()
+        self._audit_buf_since = 0.0
+        self._conn.executemany(
+            "INSERT INTO audit (ts, actor, scope, ip, req, method, path, status, ms) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        # Keep the table bounded; it is an operations log, not a warehouse.
+        self._audit_since_trim = getattr(self, "_audit_since_trim", 0) + len(rows)
+        if self._audit_since_trim >= 200:
+            self._conn.execute(
+                "DELETE FROM audit WHERE id <= (SELECT MAX(id) - ? FROM audit)",
+                (config.AUDIT_LIMIT,),
+            )
+            self._audit_since_trim = 0
+        self._conn.commit()
+
+    def flush_audit(self) -> None:
+        with self._lock:
+            self._flush_audit_locked()
 
     def audit_tail(self, limit: int = 200, actor: Optional[str] = None) -> list[dict]:
+        self.flush_audit()
         query = "SELECT * FROM audit"
         args: tuple = ()
         if actor:
@@ -517,6 +553,7 @@ class Store:
         limit: int = 50000,
     ) -> list[dict]:
         """Ascending slice of the audit table, for CSV export."""
+        self.flush_audit()
         query = "SELECT * FROM audit WHERE 1=1"
         args: list = []
         if since:

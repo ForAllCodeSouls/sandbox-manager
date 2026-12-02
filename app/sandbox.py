@@ -19,6 +19,7 @@ import os
 import posixpath
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import tarfile
@@ -179,8 +180,11 @@ def _tar_members(path: str) -> set[str]:
 
 def _live_members(manager: "SandboxManager", container) -> set[str]:
     try:
+        # A million-file workspace would otherwise be one giant string in RAM;
+        # the diff is best-effort, so the first 20k entries are plenty.
         output = container.exec_run(
-            ["find", "/workspace", "/home/sandbox", "-type", "f"], user="root"
+            ["sh", "-c", "find /workspace /home/sandbox -type f 2>/dev/null | head -n 20000"],
+            user="root",
         ).output.decode("utf-8", "replace")
     except (APIError, DockerException):
         return set()
@@ -216,6 +220,11 @@ class SandboxManager:
         self._terminals: dict[str, int] = {}
         self._term_lock = threading.Lock()
         self._prune_lock = threading.Lock()
+        # One pull per tag per window: twenty concurrent creates must not turn
+        # into twenty registry round trips (or twenty rate-limit failures).
+        self._pull_locks: dict[str, threading.Lock] = {}
+        self._pull_at: dict[str, float] = {}
+        self._pull_guard = threading.Lock()
 
     # ---------------------------------------------------------------- infra
 
@@ -334,14 +343,26 @@ class SandboxManager:
                 f"(the manager pulls it automatically when it is published to a registry)",
                 500,
             )
-        log.info("pulling sandbox image %s", ref)
-        try:
-            self.client.images.pull(ref)
-        except DockerException as exc:
-            if present:
-                log.warning("could not refresh %s, using the local copy: %s", ref, scrub(exc))
+        if present and time.time() - self._pull_at.get(ref, 0.0) < config.IMAGE_PULL_TTL:
+            return
+        with self._pull_guard:
+            lock = self._pull_locks.get(ref)
+            if lock is None:
+                lock = self._pull_locks[ref] = threading.Lock()
+        with lock:
+            # Someone else may have refreshed it while we waited on the lock.
+            if present and time.time() - self._pull_at.get(ref, 0.0) < config.IMAGE_PULL_TTL:
                 return
-            raise SandboxError(f"cannot pull {ref}: {scrub(exc)}", 500) from exc
+            log.info("pulling sandbox image %s", ref)
+            try:
+                self.client.images.pull(ref)
+            except DockerException as exc:
+                if present:
+                    log.warning("could not refresh %s, using the local copy: %s", ref, scrub(exc))
+                    self._pull_at[ref] = time.time()
+                    return
+                raise SandboxError(f"cannot pull {ref}: {scrub(exc)}", 500) from exc
+            self._pull_at[ref] = time.time()
 
     # ---------------------------------------------------------------- egress
 
@@ -1215,6 +1236,42 @@ class SandboxManager:
         record["expires_at"] = expires_at
         return self._to_info(record)
 
+    # ---------------------------------------------------------------- file ops
+
+    def _shell(self, record: dict, script: str) -> tuple[int, str]:
+        """Run a tiny housekeeping script inside the sandbox as the sandbox user."""
+        container = self.ensure_running(record)
+        result = container.exec_run(["sh", "-c", script], user="sandbox")
+        output = (getattr(result, "output", b"") or b"").decode("utf-8", "replace")
+        return getattr(result, "exit_code", 0) or 0, output
+
+    def remove_path(self, sid: str, path: str) -> dict:
+        record = self._must_get(sid)
+        target = self._resolve(path)
+        if target in ALLOWED_ROOTS:
+            raise SandboxError("refusing to remove a mount root", 400)
+        code, out = self._shell(record, f"rm -rf -- {shlex.quote(target)}")
+        if code != 0:
+            raise SandboxError(f"cannot remove {target}: {out.strip()[:200]}", 400)
+        return {"removed": target}
+
+    def make_dir(self, sid: str, path: str) -> dict:
+        record = self._must_get(sid)
+        target = self._resolve(path)
+        code, out = self._shell(record, f"mkdir -p -- {shlex.quote(target)}")
+        if code != 0:
+            raise SandboxError(f"cannot create {target}: {out.strip()[:200]}", 400)
+        return {"created": target}
+
+    def rename_path(self, sid: str, path: str, new_path: str) -> dict:
+        record = self._must_get(sid)
+        source = self._resolve(path)
+        target = self._resolve(new_path)
+        code, out = self._shell(record, f"mv -- {shlex.quote(source)} {shlex.quote(target)}")
+        if code != 0:
+            raise SandboxError(f"cannot move {source}: {out.strip()[:200]}", 400)
+        return {"from": source, "to": target}
+
     def delete(self, sid: str) -> None:
         record = self.store.get(sid)
         if record is None:
@@ -1230,6 +1287,11 @@ class SandboxManager:
 
     def _teardown(self, record: dict) -> None:
         self._invalidate_status()
+        # Snapshot locks are keyed by sandbox id; a months-old manager would
+        # otherwise keep one dead lock object per sandbox ever created.
+        locks = getattr(self, "_snap_locks", None)
+        if locks:
+            locks.pop(record.get("id", ""), None)
         container = None
         try:
             container = self.client.containers.get(record["container_id"])

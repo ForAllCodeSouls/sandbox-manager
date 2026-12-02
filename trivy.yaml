@@ -1,0 +1,7 @@
+# Trivy configuration for the filesystem scan in CI.
+# Only CRITICAL, fixed vulnerabilities fail the build (see build.yml);
+# everything else is printed for the developer to triage.
+vulnerability:
+  ignore-unfixed: true
+  severity:
+    - CRITICAL
