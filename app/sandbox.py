@@ -1801,7 +1801,7 @@ class SandboxManager:
             self.store.backup_to(str(target))
         except Exception as exc:  # noqa: BLE001
             raise SandboxError(f"backup failed: {scrub(exc)}", 500) from exc
-        removed = self._prune_backups()
+        removed = self._prune_backups(keep_path=str(target))
         return {
             "path": str(target),
             "bytes": target.stat().st_size if target.exists() else 0,
@@ -1840,7 +1840,7 @@ class SandboxManager:
                 tmp_db.unlink()
             except OSError:
                 pass
-        removed = self._prune_backups()
+        removed = self._prune_backups(keep_path=str(target))
         return {
             "path": str(target),
             "bytes": target.stat().st_size if target.exists() else 0,
@@ -1849,24 +1849,31 @@ class SandboxManager:
             "full": True,
         }
 
-    def _prune_backups(self) -> list[str]:
+    def _prune_backups(self, keep_path: Optional[str] = None) -> list[str]:
+        """Rotate each archive family separately.
+
+        Mixing `sandbox-*.db` and `bundle-*.tar.gz` in one name-sorted list
+        rotated the bundle straight out again ("sandbox-" sorts after "bundle-"),
+        so a fresh full backup was deleted before the caller could see it.
+        """
         if config.BACKUP_KEEP <= 0:
             return []
         target_dir = Path(config.BACKUP_DIR)
         if not target_dir.is_dir():
             return []
-        files = sorted(
-            list(target_dir.glob("sandbox-*.db")) + list(target_dir.glob("bundle-*.tar.gz")),
-            key=lambda p: p.name,
-            reverse=True,
-        )
         removed: list[str] = []
-        for entry in files[config.BACKUP_KEEP:]:
-            try:
-                entry.unlink()
-                removed.append(entry.name)
-            except OSError:
-                log.debug("cannot delete old backup %s", entry)
+        for pattern in ("sandbox-*.db", "bundle-*.tar.gz"):
+            files = sorted(
+                target_dir.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True
+            )
+            for entry in files[config.BACKUP_KEEP:]:
+                if keep_path and str(entry) == keep_path:
+                    continue
+                try:
+                    entry.unlink()
+                    removed.append(entry.name)
+                except OSError:
+                    log.debug("cannot delete old backup %s", entry)
         return removed
 
     def backups(self) -> list[dict]:
@@ -1874,7 +1881,8 @@ class SandboxManager:
         if not target_dir.is_dir():
             return []
         items = []
-        for entry in sorted(target_dir.glob("sandbox-*.db"), key=lambda p: p.name, reverse=True):
+        files = list(target_dir.glob("sandbox-*.db")) + list(target_dir.glob("bundle-*.tar.gz"))
+        for entry in sorted(files, key=lambda p: p.name, reverse=True):
             try:
                 stat = entry.stat()
             except OSError:

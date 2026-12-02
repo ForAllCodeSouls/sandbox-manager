@@ -601,6 +601,11 @@ def main() -> None:
     check("database backup is written", r.status_code == 200 and os.path.exists(r.json()["path"]), r.text[:120])
     r = api.post("/api/maintenance/backup?full=true", headers=AUTH)
     check("full backup writes a tarball", r.status_code == 200 and r.json().get("full") and r.json()["bytes"] > 0, r.text)
+    listed = [b["name"] for b in api.get("/api/maintenance/backups", headers=AUTH).json()["items"]]
+    check("full backup survives its own rotation",
+          any(name.startswith("bundle-") and name.endswith(".tar.gz") for name in listed), str(listed)[:160])
+    check("db backups keep their own rotation window",
+          any(name.startswith("sandbox-") for name in listed), str(listed)[:160])
     r = api.get("/api/maintenance/backups", headers=AUTH)
     check("backups are listed", r.status_code == 200 and r.json()["count"] >= 1, r.text[:80])
 
