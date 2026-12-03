@@ -1,8 +1,8 @@
-fastapi>=0.116,<0.167
-uvicorn[standard]>=0.35,<0.56
+fastapi>=0.165.0,<0.167
+uvicorn[standard]>=0.55.0,<0.56
 docker>=7.2,<8
-cryptography>=45,<51
+cryptography>=50.0.2,<51
 # http client for the /p/{sandbox}/{port}/ proxy
-httpx>=0.28,<0.30
+httpx>=0.29.0,<0.30
 # websocket client for the /p/{sandbox}/{port}/ websocket passthrough
-websockets>=12,<16
+websockets>=17.4,<18
