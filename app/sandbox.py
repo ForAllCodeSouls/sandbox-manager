@@ -178,16 +178,16 @@ def _tar_members(path: str) -> set[str]:
     return result
 
 
-def _live_members(manager: "SandboxManager", container) -> set[str]:
+def _live_members(manager: "SandboxManager", container) -> tuple[set[str], bool]:
     try:
         # A million-file workspace would otherwise be one giant string in RAM;
         # the diff is best-effort, so the first 20k entries are plenty.
         output = container.exec_run(
-            ["sh", "-c", "find /workspace /home/sandbox -type f 2>/dev/null | head -n 20000"],
+            ["sh", "-c", "find /workspace /home/sandbox -type f 2>/dev/null | head -n 20001"],
             user="root",
         ).output.decode("utf-8", "replace")
     except (APIError, DockerException):
-        return set()
+        return set(), False
 
     # Inside a real container `find` prints /workspace/...; the fake engine used
     # by the tests hands back the host bind paths instead, so translate any
@@ -202,11 +202,13 @@ def _live_members(manager: "SandboxManager", container) -> set[str]:
                 return target + path[len(source):]
         return path
 
-    return {
+    members = {
         translate(line.strip())
         for line in output.splitlines()
         if line.strip().startswith("/")
     }
+    # 20001 entries means `head` cut the list: totals below are a lower bound.
+    return members, len(members) > 20000
 
 
 class SandboxManager:
@@ -2050,7 +2052,57 @@ class SandboxManager:
                     removed.append(entry.name)
                 except OSError:
                     log.debug("cannot delete old backup %s", entry)
+        if config.BACKUP_MAX_BYTES > 0:
+            removed.extend(self._prune_backups_by_size(keep_path=keep_path))
         return removed
+
+    def _prune_backups_by_size(self, keep_path: str = "") -> list[str]:
+        """Delete the oldest archives until the total fits BACKUP_MAX_BYTES."""
+        target_dir = Path(config.BACKUP_DIR)
+        archives = []
+        for entry in target_dir.iterdir():
+            if entry.suffix not in (".db", ".gz"):
+                continue
+            try:
+                archives.append((entry.stat().st_mtime, entry.stat().st_size, entry))
+            except OSError:
+                continue
+        archives.sort(reverse=True)
+        total = sum(item[1] for item in archives)
+        hard_limit = config.BACKUP_MAX_BYTES
+        keep = Path(keep_path) if keep_path else None
+        removed: list[str] = []
+        for _, size, entry in reversed(archives):
+            if total <= hard_limit:
+                break
+            if keep is not None and entry == keep:
+                continue
+            try:
+                entry.unlink()
+                total -= size
+                removed.append(entry.name)
+            except OSError:
+                continue
+        return removed
+
+    @staticmethod
+    def backup_path(name: str) -> Path:
+        """Resolve a backup name to a file in BACKUP_DIR, refusing anything else.
+
+        Names come from the URL, so only a plain basename that matches the
+        manager's own archive patterns is accepted.
+        """
+        base = Path(name).name
+        if base != name:
+            raise SandboxError("invalid backup name", 400)
+        if not (base.startswith("sandbox-") and base.endswith(".db")) and not (
+            base.startswith("bundle-") and base.endswith(".tar.gz")
+        ):
+            raise SandboxError("invalid backup name", 400)
+        path = Path(config.BACKUP_DIR) / base
+        if not path.is_file():
+            raise SandboxError(f"backup {base} not found", 404)
+        return path
 
     def backups(self) -> list[dict]:
         target_dir = Path(config.BACKUP_DIR)
@@ -2116,6 +2168,7 @@ class SandboxManager:
         if snap is None:
             raise SandboxError(f"snapshot {snap_id} not found", 404)
         base = _tar_members(snap["path"])
+        truncated = False
         if other_id:
             other = self.store.get_snapshot(other_id)
             if other is None:
@@ -2124,7 +2177,7 @@ class SandboxManager:
         else:
             record = self._must_get(snap["sandbox_id"])
             container = self._container(record)
-            compare = _live_members(self, container)
+            compare, truncated = _live_members(self, container)
         added = sorted(compare - base)
         removed = sorted(base - compare)
         return {
@@ -2134,6 +2187,8 @@ class SandboxManager:
             "removed": removed[:500],
             "added_total": len(added),
             "removed_total": len(removed),
+            # true when `find` hit its 20000-file cap: the totals are a floor
+            "truncated": truncated,
         }
 
 

@@ -257,7 +257,7 @@ curl -s -X POST $API/api/sandboxes \
 | **冻结** | `docker pause`：CPU 停、内存留着、TTL 冻结；解冻后接着用 |
 | **空闲停机** | 30 分钟没动作就 `stop`，下次操作自动 `start`，不吃 TTL |
 | **配额** | 按 key 限沙箱个数 / TTL 上限 / 每分钟请求 |
-| **审计** | 每次 `/api/*` 调用都记 actor、路径、状态、耗时、request id |
+| **审计** | 每次 `/api/*` 调用都记 actor、路径、状态、耗时、request id；行与行之间是哈希链 |
 | **备份** | SQLite 的 `VACUUM INTO` 副本；`?full=true` 还会打整包 tar |
 
 ---
@@ -353,6 +353,7 @@ curl -s -X POST $API/api/sandboxes \
 | `SANDBOX_BACKUP_KEEP` | `7` | 保留份数 |
 | `SANDBOX_BACKUP_INTERVAL` | `86400` | 自动备份间隔，0 关闭 |
 | `SANDBOX_BACKUP_SHA256` | `true` | 备份旁生成 `.sha256`，支持重新校验 |
+| `SANDBOX_BACKUP_MAX_BYTES` | `10737418240`（10 GiB） | 所有备份的总字节上限，超了先删最旧的；0 = 不限 |
 | `SANDBOX_S3_BUCKET` / `SANDBOX_S3_PREFIX` / `SANDBOX_S3_REGION` / `SANDBOX_S3_ENDPOINT` / `SANDBOX_S3_ACCESS_KEY` / `SANDBOX_S3_SECRET_KEY` | 空 | 填了就把快照额外传 S3（MinIO / R2 用 endpoint） |
 
 ### 7.7 更新与反代
@@ -366,6 +367,7 @@ curl -s -X POST $API/api/sandboxes \
 | `SANDBOX_PORT_PROXY` | `true` | 开 `/p/{sandbox}/{port}/...` 反代 |
 | `SANDBOX_PORT_PROXY_WS` | `true` | 反代透传 websocket |
 | `SANDBOX_PORT_PROXY_RPM` | `0` | 每 沙箱+端口 每分钟请求预算 |
+| `SANDBOX_PORT_PROXY_MAX_BODY` | `16777216`（16 MB） | 反代请求体上限，超了直接 413 |
 | `SANDBOX_COMPOSE_PATH` | `/data/compose.rendered.yaml` | `GET /api/compose` 落盘位置 |
 | `SANDBOX_KEEP_IMAGES` | `2` | `prune` 时每个 runtime 仓库保留的 tag 数 |
 | `SANDBOX_TERMINAL_ENABLED` / `SANDBOX_TERMINAL_SHELL` | `true` / `/bin/bash` | 浏览器终端开关与 shell |
@@ -539,9 +541,13 @@ curl -s -X POST $API/api/maintenance/backup -H "Authorization: Bearer $KEY" | jq
 # 整包（db + 录制 + 快照 + 审计 + TLS）
 curl -s -X POST "$API/api/maintenance/backup?full=true" -H "Authorization: Bearer $KEY" | jq .
 
-# 列表 / 校验
+# 列表 / 校验 / 下载（下载响应头带 X-SHA256）
 curl -s $API/api/maintenance/backups -H "Authorization: Bearer $KEY" | jq '.items[].name'
 curl -s -X POST "$API/api/maintenance/backups/<name>/verify" -H "Authorization: Bearer $KEY" | jq .
+curl -sJO "$API/api/maintenance/backups/<name>" -H "Authorization: Bearer $KEY"
+
+# 审计哈希链校验（返回 ok / checked / broken_id）
+curl -s $API/api/audit/verify -H "Authorization: Bearer $KEY" | jq .
 
 # 磁盘水位 + 清理（支持 dry_run）
 curl -s $API/api/maintenance -H "Authorization: Bearer $KEY" | jq .
@@ -637,7 +643,11 @@ scp -i ~/.ssh/sandbox-<id> -P <port> ./app.py sandbox@<host>:/workspace/
 | CSRF | 带会话 Cookie 的写请求校验 `Origin` / `Sec-Fetch-Site`，跨站直接 403 |
 | CSV | 导出时给 `= + - @` 开头的内容加 `'` 前缀，防公式注入 |
 | 限流 | 滑窗用 `deque`，每来源 IP 只保留最近 60 秒的记录 |
-| 依赖 | CI 跑 `pip-audit`、Trivy（CRITICAL 直接失败）并产出 SPDX SBOM |
+| 端口反代凭据 | 转发前剥掉 `Authorization` / `X-API-Key`，并从 Cookie 里剔除 manager 自己的会话，沙箱里的代码拿不到宿主 key |
+| 端口反代体积 | 请求体先落 spool 文件并卡上限，chunked 大包不会打爆 1g 内存 |
+| 审计防篡改 | 每行带 `prev`/`hash` 串成哈希链，`GET /api/audit/verify` 可重算；库被外部改过会报 `broken_id` |
+| 依赖 | CI 跑 `pip-audit`、Trivy（源码 + 构建出的镜像，CRITICAL 直接失败）并产出 SPDX SBOM |
+| 依赖版本 | `requirements.lock` 带 hash，Docker 镜像按锁安装，重建结果可复现 |
 
 不想让 manager 自己改 iptables，就设 `SANDBOX_HARDEN_EGRESS=false`，在宿主机手动跑：
 
@@ -805,12 +815,15 @@ CI 同时构建 `linux/amd64` 和 `linux/arm64`，直接 pull 即可。
 ## 14. 开发与测试
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt
+pip install --require-hashes -r requirements.lock   # 与镜像完全一致的依赖
+pip install -r requirements-dev.txt
 make test                      # 不需要 Docker 的端到端测试（进程内假引擎）
 ruff check app tests           # 代码规范
 ```
 
-测试覆盖 230 项断言：鉴权与 scope、吊销即失效、创建参数加固（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/超时、上传下载与路径穿越、文件新建/改名/删除（含拒绝删根）、分享发放/执行/撤销/过期、TTL 回收、模板白名单、`/metrics`、stats、快照打点→改动→回滚、块备份轮转与哈希校验、限流、jobs 持久化与背压、私钥加密、CSV 公式转义、上传拖尾与 Range。
+依赖改动后要重新生成锁：`pip-compile --generate-hashes -o requirements.lock requirements.txt`（S3 额外包装在 `requirements-s3.lock`，默认镜像带 boto3，`docker build --build-arg MANAGER_WITH_S3=0` 可出精简版且不再支持 S3 快照）。
+
+测试覆盖 242 项断言：鉴权与 scope、吊销即失效、创建参数加固（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/超时、上传下载与路径穿越、文件新建/改名/删除（含拒绝删根）、分享发放/执行/撤销/过期、TTL 回收、模板白名单、`/metrics`、stats、快照打点→改动→回滚、块备份轮转与哈希校验、限流、jobs 持久化与背压、私钥加密、CSV 公式转义、上传拖尾与 Range、反代凭据剥离与体积上限、备份下载与容量上限、审计哈希链。
 
 真机才暴露的问题（sshd 在只读 rootfs + 降权 cap 下能否起来、tmpfs 参数、真实隔离强度、浏览器终端手感）用：
 
@@ -818,7 +831,7 @@ ruff check app tests           # 代码规范
 make smoke
 ```
 
-CI 在 `.github/workflows/build.yml`：push 到 `main` 先跑测试，再 buildx 出 `linux/amd64` + `linux/arm64` 两个镜像推 GHCR（`:latest`、`:短sha`、`:分支名`）。也可以在 Actions 页手动 `workflow_dispatch`。
+CI 在 `.github/workflows/build.yml`：push 到 `main` 先跑测试（ruff + pyright 提示 + pip-audit + 242 项 e2e），再 buildx 出 `linux/amd64` + `linux/arm64` 两个镜像推 GHCR（`:latest`、`:短sha`、`:分支名`），最后对构建出的 manager / runtime 镜像跑一遍 Trivy 镜像扫描。也可以在 Actions 页手动 `workflow_dispatch`。
 
 **发版流程（维护者）**：改 `app/` → 本地 `make test` → `git push` → 等 Actions 绿 → 服务器 `POST /api/update {"restart":true}` → `GET /api/info` 看 `version`。
 

@@ -72,6 +72,67 @@
     return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
   }
 
+  // ---------------------------------------------------------------- dialogs
+  // window.confirm/prompt look like 1998 and block the whole page; these
+  // in-page dialogs return a promise instead and match the console styling.
+  function dialog({ title, body, value, okText, danger }) {
+    return new Promise((resolve) => {
+      const ov = el("div", "overlay open");
+      const box = el("div", "modal");
+      box.style.width = "min(440px, 100%)";
+      const head = el("div", "modal-head");
+      head.appendChild(el("h2", "", title));
+      const x = el("button", "close", "×");
+      head.appendChild(x);
+      const bodyBox = document.createElement("div");
+      bodyBox.className = "modal-body";
+      bodyBox.appendChild(el("p", "dlg-text", body));
+      let input = null;
+      if (value !== undefined) {
+        input = document.createElement("input");
+        input.type = "text";
+        input.value = value || "";
+        input.style.width = "100%";
+        input.style.marginTop = "10px";
+        bodyBox.appendChild(input);
+      }
+      const foot = el("div", "modal-foot");
+      const cancel = el("button", "", "取消");
+      const ok = el("button", danger ? "primary danger" : "primary", okText || "确定");
+      foot.appendChild(cancel);
+      foot.appendChild(ok);
+      box.appendChild(head);
+      box.appendChild(bodyBox);
+      box.appendChild(foot);
+      ov.appendChild(box);
+      document.body.appendChild(ov);
+      const done = (result) => {
+        ov.remove();
+        document.removeEventListener("keydown", onKey);
+        resolve(result);
+      };
+      const onKey = (e) => {
+        if (e.key === "Escape") done(value !== undefined ? null : false);
+        if (e.key === "Enter" && value !== undefined) { e.preventDefault(); done(input.value.trim() || null); }
+      };
+      x.onclick = () => done(value !== undefined ? null : false);
+      cancel.onclick = () => done(value !== undefined ? null : false);
+      ok.onclick = () => done(value !== undefined ? (input.value.trim() || null) : true);
+      ov.addEventListener("click", (e) => { if (e.target === ov) done(value !== undefined ? null : false); });
+      document.addEventListener("keydown", onKey);
+      (input || ok).focus();
+      if (input) input.select();
+    });
+  }
+
+  function askConfirm(body, okText) {
+    return dialog({ title: "请确认", body, okText: okText || "继续", danger: true });
+  }
+
+  function askText(body, value) {
+    return dialog({ title: "输入", body, value, okText: "确定" });
+  }
+
   function open(id) { $(id).classList.add("open"); }
   function close(id) { $(id).classList.remove("open"); }
 
@@ -419,7 +480,7 @@
         const ops = el("td", "num");
         const restore = el("button", "tiny", "恢复");
         restore.onclick = async () => {
-          if (!confirm("恢复会用该快照覆盖当前 /workspace 和 /home/sandbox，容器会被重启。继续？")) return;
+          if (!(await askConfirm("恢复会用该快照覆盖当前 /workspace 和 /home/sandbox，容器会被重启。继续？", "恢复"))) return;
           restore.disabled = true;
           try {
             const job = await runJob("/api/sandboxes/" + snaps.item.id + "/restore?async=true", null,
@@ -431,7 +492,7 @@
         };
         const del = el("button", "tiny danger", "删除");
         del.onclick = async () => {
-          if (!confirm("删除这个快照文件？")) return;
+          if (!(await askConfirm("删除这个快照文件？", "删除"))) return;
           try { await api("/api/snapshots/" + row.id, { method: "DELETE" }); toast("已删除", "ok"); await loadSnaps(); }
           catch (err) { toast(err.message, "err"); }
         };
@@ -513,7 +574,7 @@
   }
 
   async function runPrune(dry) {
-    if (!dry && !confirm("清理悬空镜像和过期快照？运行中的容器不受影响。")) return;
+    if (!dry && !(await askConfirm("清理悬空镜像和过期快照？运行中的容器不受影响。", "清理"))) return;
     $("pruneOut").textContent = "处理中…";
     try {
       const res = await api("/api/maintenance/prune", { method: "POST", json: { images: true, snapshots: true, dry_run: dry } });
@@ -671,7 +732,7 @@
         if (!row.bootstrap) {
           const del = el("button", "tiny danger", "吊销");
           del.onclick = async () => {
-            if (!confirm("吊销 " + row.label + "？使用它的调用会立刻 401。")) return;
+            if (!(await askConfirm("吊销 " + row.label + "？使用它的调用会立刻 401。", "吊销"))) return;
             try { await api("/api/keys/" + row.id, { method: "DELETE" }); toast("已吊销", "ok"); await loadKeys(); }
             catch (err) { toast(err.message, "err"); }
           };
@@ -746,7 +807,7 @@
   }
 
   async function destroySandbox(item, btn) {
-    if (!confirm("销毁 " + item.name + "？容器和两个卷都会删除，无法恢复。")) return;
+    if (!(await askConfirm("销毁 " + item.name + "？容器和两个卷都会删除，无法恢复。", "销毁"))) return;
     btn.disabled = true;
     try {
       await api("/api/sandboxes/" + item.id, { method: "DELETE" });
@@ -896,7 +957,7 @@
         "私钥存在 manager 里，随时可以再复制；销毁沙箱后立刻失效。");
     } catch (err) {
       if (err.status === 404) {
-        if (!confirm("这个沙箱没有存档私钥（早先版本创建的）。现在生成一把新的？旧密钥会立即失效。")) return;
+        if (!(await askConfirm("这个沙箱没有存档私钥（早先版本创建的）。现在生成一把新的？旧密钥会立即失效。", "生成"))) return;
         try {
           const rotated = await api("/api/sandboxes/" + item.id + "/ssh", { method: "POST" });
           showSshKey(item.name, Object.assign({ id: item.id }, rotated),
@@ -968,7 +1029,7 @@
 
   async function removeEntry(path, type) {
     if (!state.current) return;
-    if (!confirm("删除 " + path + (type === "dir" ? "（整个目录）" : "") + "？不可恢复")) return;
+    if (!(await askConfirm("删除 " + path + (type === "dir" ? "（整个目录）" : "") + "？不可恢复", "删除"))) return;
     try {
       await api(filePath(state.current.id, path), { method: "DELETE", admin: true });
       toast("已删除 " + path, "ok");
@@ -978,7 +1039,7 @@
 
   async function renameEntry(path) {
     if (!state.current) return;
-    const to = prompt("新路径（可只写新文件名）", path);
+    const to = await askText("新路径（可只写新文件名）", path);
     if (!to || to === path) return;
     try {
       await api(filesBase(state.current.id) + "/rename",
@@ -991,7 +1052,7 @@
   async function makeFolder() {
     if (!state.current) return;
     const base = $("lsPath").value.trim() || "/workspace";
-    const name = prompt("新文件夹名（在当前目录下）");
+    const name = await askText("新文件夹名（在当前目录下）", "");
     if (!name) return;
     try {
       await api(filesBase(state.current.id) + "/mkdir",
@@ -1168,7 +1229,7 @@
         toast("已是最新（" + (st.local_digest || "本地镜像") + "）", "ok");
         return;
       }
-      if (!confirm("发现新版本\n本地 " + st.local_digest + "\n远端 " + st.remote_digest + "\n\n拉取并重启 manager？")) return;
+      if (!(await askConfirm("发现新版本\n本地 " + st.local_digest + "\n远端 " + st.remote_digest + "\n\n拉取并重启 manager？", "更新"))) return;
       btn.textContent = "拉取中…";
       const r = await api("/api/update", { method: "POST", json: { restart: true } });
       if (!r.changed) {

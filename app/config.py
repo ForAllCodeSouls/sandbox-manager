@@ -235,10 +235,15 @@ BACKUP_SHA256 = _bool("SANDBOX_BACKUP_SHA256", True)
 BACKUP_DIR = _str("SANDBOX_BACKUP_DIR", "/data/backups")
 BACKUP_KEEP = _int("SANDBOX_BACKUP_KEEP", 7)
 BACKUP_INTERVAL = _int("SANDBOX_BACKUP_INTERVAL", 86400)  # 0 disables the timer
+# Total bytes kept across all backups; the oldest are pruned first. 0 = no cap.
+BACKUP_MAX_BYTES = _int("SANDBOX_BACKUP_MAX_BYTES", 10 * 1024 * 1024 * 1024)
 
 # --- port proxy extras -------------------------------------------------------
 PORT_PROXY_WS = _bool("SANDBOX_PORT_PROXY_WS", True)  # websocket passthrough
 PORT_PROXY_RPM = _int("SANDBOX_PORT_PROXY_RPM", 0)  # per sandbox+port, 0 = off
+# Request bodies through /p/ are buffered before being forwarded; anything
+# larger is refused so a single upload cannot exhaust the manager.
+PORT_PROXY_MAX_BODY = _int("SANDBOX_PORT_PROXY_MAX_BODY", 16 * 1024 * 1024)
 
 # --- OIDC single sign-on (optional; keys still work) -------------------------
 OIDC_ENABLED = _bool("SANDBOX_OIDC_ENABLED", False)

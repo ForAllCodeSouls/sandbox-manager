@@ -201,6 +201,7 @@
     display: grid; place-items: center; font-size: 17px; line-height: 1;
   }
   .modal-body { padding: 18px; overflow: auto; }
+  .dlg-text { margin: 0 0 4px; line-height: 1.65; white-space: pre-line; }
   .modal-foot { padding: 14px 18px; border-top: 1px solid var(--line); display: flex; gap: 10px; justify-content: flex-end; align-items: center; }
 
   /* ---------------------------------------------------------------- forms */

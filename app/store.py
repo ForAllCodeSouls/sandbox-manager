@@ -102,7 +102,9 @@ CREATE TABLE IF NOT EXISTS audit (
     method  TEXT,
     path    TEXT,
     status  INTEGER,
-    ms      INTEGER
+    ms      INTEGER,
+    prev    TEXT,                          -- previous row hash (tamper-evident chain)
+    hash    TEXT                           -- sha256 of this row
 );
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
 
@@ -188,6 +190,10 @@ class Store:
         audit_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(audit)")}
         if "req" not in audit_columns:
             self._conn.execute("ALTER TABLE audit ADD COLUMN req TEXT")
+        for column in ("prev", "hash"):
+            if column not in audit_columns:
+                self._conn.execute(f"ALTER TABLE audit ADD COLUMN {column} TEXT")
+        self._audit_head = self._read_audit_head()
         # The database holds ssh keys and share-token hashes: owner-only.
         try:
             os.chmod(self._path, 0o600)
@@ -493,6 +499,18 @@ class Store:
             if len(self._audit_buf) >= 50 or stale:
                 self._flush_audit_locked()
 
+    def _read_audit_head(self) -> str:
+        """Hash of the newest audit row, so a restart continues the chain."""
+        row = self._conn.execute(
+            "SELECT hash FROM audit WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return row["hash"] if row and row["hash"] else "genesis"
+
+    @staticmethod
+    def _audit_hash(prev: str, row: tuple) -> str:
+        payload = "|".join([prev] + ["" if v is None else str(v) for v in row])
+        return hashlib.sha256(payload.encode()).hexdigest()
+
     def _flush_audit_locked(self) -> None:
         buf = getattr(self, "_audit_buf", [])
         if not buf:
@@ -513,10 +531,17 @@ class Store:
         ]
         buf.clear()
         self._audit_buf_since = 0.0
+        head = getattr(self, "_audit_head", "genesis") or "genesis"
+        chained = []
+        for row in rows:
+            digest = self._audit_hash(head, row)
+            chained.append((*row, head, digest))
+            head = digest
+        self._audit_head = head
         self._conn.executemany(
-            "INSERT INTO audit (ts, actor, scope, ip, req, method, path, status, ms) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rows,
+            "INSERT INTO audit (ts, actor, scope, ip, req, method, path, status, ms, prev, hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            chained,
         )
         # Keep the table bounded; it is an operations log, not a warehouse.
         self._audit_since_trim = getattr(self, "_audit_since_trim", 0) + len(rows)
@@ -531,6 +556,45 @@ class Store:
     def flush_audit(self) -> None:
         with self._lock:
             self._flush_audit_locked()
+
+    def audit_verify(self, limit: Optional[int] = None) -> dict:
+        """Recompute the hash chain over the retained rows.
+
+        Rows dropped by retention trimming are gone, so the oldest surviving row
+        is treated as the start of the window; every link after it must match.
+        A break means the database was edited outside the manager.
+        """
+        self.flush_audit()
+        with self._lock:
+            sql = "SELECT * FROM audit ORDER BY id ASC"
+            args = []
+            if limit:
+                sql += " LIMIT ?"
+                args.append(int(limit))
+            rows = [dict(r) for r in self._conn.execute(sql, args)]
+        checked = 0
+        prev_hash = None
+        for row in rows:
+            values = (
+                int(row["ts"]), row.get("actor"), row.get("scope"), row.get("ip"),
+                row.get("req"), row.get("method"), row.get("path"),
+                int(row.get("status") or 0), int(row.get("ms") or 0),
+            )
+            expected = row.get("hash")
+            if not expected:
+                return {"ok": False, "checked": checked, "rows": len(rows),
+                        "broken_id": row["id"], "reason": "missing hash (pre-chain row)"}
+            if prev_hash is not None and row.get("prev") != prev_hash:
+                return {"ok": False, "checked": checked, "rows": len(rows),
+                        "broken_id": row["id"], "reason": "prev hash mismatch"}
+            actual = self._audit_hash(row.get("prev") or "genesis", values)
+            if actual != expected:
+                return {"ok": False, "checked": checked, "rows": len(rows),
+                        "broken_id": row["id"], "reason": "row hash mismatch"}
+            prev_hash = expected
+            checked += 1
+        return {"ok": True, "checked": checked, "rows": len(rows),
+                "head": getattr(self, "_audit_head", "")}
 
     def audit_tail(self, limit: int = 200, actor: Optional[str] = None) -> list[dict]:
         self.flush_audit()

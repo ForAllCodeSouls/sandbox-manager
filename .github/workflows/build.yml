@@ -27,14 +27,21 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install deps
-        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Install deps (hash-pinned)
+        run: |
+          pip install --require-hashes -r requirements.lock
+          pip install -r requirements-dev.txt
+          pip install pyright
       - name: Lint
         run: ruff check app tests
 
+      - name: Type check (informational while the annotations settle)
+        continue-on-error: true
+        run: pyright app
+
       - name: Dependency audit (informational)
         continue-on-error: true
-        run: pip-audit -r requirements.txt
+        run: pip-audit -r requirements.lock
 
       - name: End-to-end test (fake docker engine)
         env:
@@ -146,3 +153,62 @@ jobs:
             ${{ matrix.buildargs }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  image-scan:
+    # Trivy on the built images: the fs scan above only sees Python packages,
+    # not the OS layer that actually ships in the container.
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build manager image for scanning
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile.manager
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: scan-manager:ci
+          cache-from: type=gha,scope=manager
+
+      - name: Build runtime image for scanning
+        uses: docker/build-push-action@v7
+        with:
+          context: ./sandbox
+          file: ./sandbox/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: scan-runtime:ci
+          cache-from: type=gha,scope=runtime
+
+      - name: Trivy manager image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: scan-manager:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+          trivy-config: trivy.yaml
+
+      - name: Trivy runtime image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: scan-runtime:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+          trivy-config: trivy.yaml

@@ -14,28 +14,19 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-import tempfile
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
-
-TMP = Path(tempfile.mkdtemp(prefix="sandbox-test-"))
-os.environ.setdefault("SANDBOX_API_KEY", "test-key")
-os.environ["SANDBOX_DB_PATH"] = str(TMP / "sandbox.db")
-os.environ["SANDBOX_SSH_HOST"] = "127.0.0.1"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 
+from tests.harness import AUTH, PASSED, TMP, build_engine, check  # noqa: E402
 from app import auth, config, harden, sandbox  # noqa: E402
+from app import main as app_main  # noqa: E402
 from app.main import app  # noqa: E402
-from app.store import Store  # noqa: E402
-from tests.fake_docker import FakeDockerClient  # noqa: E402
-
-AUTH = {"Authorization": f"Bearer {config.API_KEY}"}
-PASSED: list[str] = []
+from starlette.requests import Request  # noqa: E402
 
 
 def _public_from_private(pem: str) -> str:
@@ -48,19 +39,8 @@ def _public_from_private(pem: str) -> str:
     return blob.split(" ")[1]
 
 
-def check(name: str, condition: bool, detail: str = "") -> None:
-    if not condition:
-        print(f"FAIL  {name}  {detail}")
-        raise SystemExit(1)
-    PASSED.append(name)
-    print(f"ok    {name}" + (f"  ({detail})" if detail else ""))
-
-
 def main() -> None:
-    client_engine = FakeDockerClient(TMP / "engine", image=config.IMAGE)
-    sandbox.manager._client = client_engine
-    sandbox.manager._store = Store(str(TMP / "sandbox.db"))
-    sandbox.manager.startup()
+    client_engine = build_engine()
 
     api = TestClient(app)
 
@@ -382,6 +362,10 @@ def main() -> None:
     check("audit records calls with actors",
           r.status_code == 200 and any(item["path"] == "/api/sandboxes" for item in r.json()["items"]), r.text)
     check("audit is admin only", api.get("/api/audit", headers={"Authorization": "Bearer nope"}).status_code == 401)
+    r = api.get("/api/audit/verify", headers=AUTH)
+    check("audit hash chain verifies", r.status_code == 200 and r.json()["ok"] is True and r.json()["checked"] > 0,
+          r.text[:120])
+
 
     # 12. metrics / templates / stats ----------------------------------------
     r = api.get("/metrics")
@@ -600,6 +584,31 @@ def main() -> None:
           api.get(f"/p/{proxy_sid}/8080/", headers=AUTH).status_code == 404)
     config.PORT_PROXY_ENABLED = True
 
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/p/x/8080/",
+        "headers": [
+            (b"authorization", b"Bearer manager-secret"),
+            (b"x-api-key", b"manager-secret"),
+            (b"cookie", b"sbx_session=abc123; theme=dark"),
+            (b"accept", b"*/*"),
+        ],
+    }
+    forwarded = app_main._proxy_headers(Request(scope))
+    check("proxy strips the manager bearer token", "authorization" not in forwarded, str(forwarded))
+    check("proxy strips the manager api key", "x-api-key" not in forwarded, str(forwarded))
+    check("proxy drops only the manager session cookie",
+          forwarded.get("cookie") == "theme=dark", str(forwarded))
+    check("proxy keeps ordinary headers", forwarded.get("accept") == "*/*", str(forwarded))
+
+    config.PORT_PROXY_MAX_BODY = 1024
+    r = api.post(f"/p/{proxy_sid}/8080/", headers=AUTH, content=b"x" * 2048)
+    check("proxy refuses an oversized body", r.status_code == 413, r.text[:80])
+    r = api.post(f"/p/{proxy_sid}/8080/", headers=AUTH, content=b"x" * 512)
+    check("proxy accepts a body under the cap", r.status_code in (200, 502, 504), str(r.status_code))
+    config.PORT_PROXY_MAX_BODY = 16 * 1024 * 1024
+
     row = api.post(f"/api/sandboxes/{isid}/snapshots", headers=AUTH, json={"label": "diff"}).json()
     api.put(f"/api/sandboxes/{isid}/files?path=extra.txt", headers=AUTH, content=b"hello")
     diff = api.get(f"/api/snapshots/{row['id']}/diff", headers=AUTH)
@@ -667,6 +676,22 @@ def main() -> None:
           any(name.startswith("sandbox-") for name in listed), str(listed)[:160])
     r = api.get("/api/maintenance/backups", headers=AUTH)
     check("backups are listed", r.status_code == 200 and r.json()["count"] >= 1, r.text[:80])
+
+    r = api.get(f"/api/maintenance/backups/{name}", headers=AUTH)
+    check("backup can be downloaded", r.status_code == 200 and len(r.content) > 0, str(r.status_code))
+    check("download carries the sha256 header", len(r.headers.get("x-sha256") or "") == 64,
+          r.headers.get("x-sha256", ""))
+    check("backup download rejects path traversal",
+          api.get("/api/maintenance/backups/..%2F..%2Fetc%2Fpasswd", headers=AUTH).status_code in (400, 404),
+          "")
+    check("backup download rejects unknown names",
+          api.get("/api/maintenance/backups/notes.txt", headers=AUTH).status_code == 400, "")
+
+    config.BACKUP_MAX_BYTES = 1
+    r = api.post("/api/maintenance/backup", headers=AUTH)
+    check("byte cap prunes older archives",
+          r.status_code == 200 and len(r.json().get("pruned") or []) >= 1, str(r.json())[:160])
+    config.BACKUP_MAX_BYTES = 10 * 1024 * 1024 * 1024
 
     cast = Path(config.RECORD_DIR)
     cast.mkdir(parents=True, exist_ok=True)

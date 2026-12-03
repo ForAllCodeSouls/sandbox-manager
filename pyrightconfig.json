@@ -1,0 +1,9 @@
+{
+  "include": ["app"],
+  "exclude": ["**/__pycache__"],
+  "typeCheckingMode": "basic",
+  "reportMissingImports": "warning",
+  "reportMissingTypeStubs": "none",
+  "reportUnusedVariable": "warning",
+  "pythonVersion": "3.12"
+}

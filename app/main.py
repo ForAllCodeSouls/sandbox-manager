@@ -130,7 +130,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.6.2",
+    version="1.6.3",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -351,6 +351,109 @@ def prometheus(request: Request) -> Response:
     return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
 
 
+# Human descriptions for the routes below. Anything not listed here still shows
+# up in /api/info with its FastAPI summary, so the table cannot silently drift
+# when a route is added.
+_ENDPOINT_HINTS = {
+    "DELETE /api/sandboxes/{id}/files?path=": "delete a file or an empty directory",
+    "POST /api/sandboxes/{id}/files/mkdir": "create a directory {path}",
+    "POST /api/sandboxes/{id}/files/rename": "rename or move {path} to {to}",
+    "GET /api/audit/verify": "recompute the audit hash chain",
+    "POST /api/sandboxes": "create a throw-away sandbox (returns ssh private key once)",
+    "GET /api/templates": "image presets available to create",
+    "GET /api/sandboxes": "list live sandboxes",
+    "GET /api/sandboxes/{id}": "inspect one sandbox",
+    "GET /api/sandboxes/{id}/stats": "live cpu / memory / pids / disk for one sandbox",
+    "GET /api/host": "host capacity and totals",
+    "POST /api/sandboxes/{id}/exec": "run a shell command inside the sandbox",
+    "PUT /api/sandboxes/{id}/files?path=": "upload a file (raw body)",
+    "GET /api/sandboxes/{id}/files?path=": "download a file / list a directory",
+    "POST /api/sandboxes/{id}/renew": "extend the lifetime",
+    "POST /api/sandboxes/{id}/share": "issue a read/exec share link",
+    "DELETE /api/sandboxes/{id}/share": "revoke the share link",
+    "DELETE /api/sandboxes/{id}": "destroy the sandbox and its volumes",
+    "GET /api/sandboxes/{id}/snapshots": "list snapshots of a sandbox",
+    "POST /api/sandboxes/{id}/snapshots": "tar both volumes now",
+    "POST /api/sandboxes/{id}/restore": "restore a snapshot into the sandbox",
+    "GET /api/snapshots/{id}/download": "download the archive",
+    "DELETE /api/snapshots/{id}": "delete a snapshot",
+    "GET /api/logs": "recent manager log lines (for copy/paste debugging)",
+    "GET /api/audit": "recent API calls with actor and status",
+    "GET /api/keys": "issued API keys (hashes never leave the box)",
+    "POST /api/keys": "mint a new key, plaintext shown once",
+    "DELETE /api/keys/{id}": "revoke a key immediately",
+    "GET /api/update": "registry digest vs running digest (no pull)",
+    "POST /api/update": "pull the manager image now; {restart: true} recreates it",
+    "GET /api/tls": "certificate state",
+    "POST /api/tls": "generate a self-signed pair",
+    "POST /api/sandboxes/{id}/terminal": "mint a 60s single-use websocket ticket",
+    "/ws/term/{id}?ticket=": "interactive terminal over websocket (ticket or ?key=)",
+    "GET /api/sandboxes/{id}/logs": "container stdout/stderr (?tail=200 or ?since=)",
+    "POST /api/sandboxes/{id}/freeze": "docker pause: cpu off, memory kept, TTL frozen",
+    "POST /api/sandboxes/{id}/thaw": "unpause and give the frozen time back",
+    "GET /api/jobs": "background snapshot/restore jobs and their state",
+    "GET /api/jobs/{id}": "one job: queued/running/done/failed (+ result)",
+    "GET /api/recordings": "asciinema .cast files written by the browser terminal",
+    "GET /api/recordings/{name}": "download one cast file",
+    "GET /api/maintenance": "disk pressure, idle policy, backups, side channels",
+    "POST /api/maintenance/prune": "dangling images + stale runtime tags (dry_run supported)",
+    "POST /api/maintenance/backup": "VACUUM INTO a sqlite copy, old ones rotated",
+    "GET /api/maintenance/backups": "list the sqlite copies and full bundles",
+    "GET /api/maintenance/backups/{name}": "download an archive (X-SHA256 header)",
+    "POST /api/maintenance/backups/{name}/verify": "re-hash an archive against its .sha256",
+    "GET /api/audit/export": "audit trail as csv/json (?since=&until=&actor=)",
+    "POST /api/session": "trade a key for a HttpOnly console cookie",
+    "DELETE /api/session": "drop that cookie",
+    "GET /api/oidc/login": "start the OIDC code flow (when configured)",
+    "GET /api/oidc/callback": "provider redirect target; sets the session cookie",
+    "GET /api/compose": "rendered compose file matching this build",
+    "GET /api/snapshots/{id}/diff": "added/removed files vs live or another snapshot",
+    "/p/{id}/{port}/": "http proxy to a service inside the sandbox",
+    "/p/{id}/{port}/ (ws)": "websocket proxy to a service inside the sandbox",
+}
+
+
+def _route_sig(method: str, path: str) -> str:
+    return method.upper() + " " + re.sub(r"\{[^}]+\}", "{}", path)
+
+
+def _endpoints_doc() -> dict:
+    curated = {}
+    for key, text in _ENDPOINT_HINTS.items():
+        method, _, path = key.partition(" ")
+        if not path:
+            path = method
+            method = "GET"
+        curated[_route_sig(method, path.split("?")[0])] = text
+    out: dict[str, str] = {}
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        if not path or path.startswith("/static") or path in ("/", "/index.html", "/favicon.ico"):
+            continue
+        methods = sorted(getattr(route, "methods", None) or [])
+        if not methods:
+            if route.__class__.__name__ != "WebSocketRoute":
+                continue
+            methods = ["WS"]
+        for method in methods:
+            if method in ("HEAD", "OPTIONS"):
+                continue
+            label = curated.get(_route_sig(method if method != "WS" else "GET", path))
+            if not label:
+                summary = getattr(route, "summary", None)
+                if not summary:
+                    doc = (getattr(route, "description", "") or "").strip()
+                    summary = doc.splitlines()[0] if doc else ""
+                if not summary:
+                    summary = (getattr(route, "name", "") or "no description").replace("_", " ")
+                label = summary.strip()
+                if method == "WS":
+                    label += " (websocket)"
+            display = ("WS " if method == "WS" else method + " ") + path
+            out[display] = label
+    return out
+
+
 @app.get("/api/info", dependencies=[Depends(require_read)])
 def api_info(request: Request) -> dict:
     who = request.state.principal
@@ -359,7 +462,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.6.2",
+        "version": "1.6.3",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -368,58 +471,7 @@ def api_info(request: Request) -> dict:
             "max_ttl": who.max_ttl,
             "rpm": who.rpm,
         },
-        "endpoints": {
-            "POST /api/sandboxes": "create a throw-away sandbox (returns ssh private key once)",
-            "GET /api/templates": "image presets available to create",
-            "GET /api/sandboxes": "list live sandboxes",
-            "GET /api/sandboxes/{id}": "inspect one sandbox",
-            "GET /api/sandboxes/{id}/stats": "live cpu / memory / pids / disk for one sandbox",
-            "GET /api/host": "host capacity and totals",
-            "POST /api/sandboxes/{id}/exec": "run a shell command inside the sandbox",
-            "PUT /api/sandboxes/{id}/files?path=": "upload a file (raw body)",
-            "GET /api/sandboxes/{id}/files?path=": "download a file",
-            "POST /api/sandboxes/{id}/renew": "extend the lifetime",
-            "POST /api/sandboxes/{id}/share": "issue a read/exec share link",
-            "DELETE /api/sandboxes/{id}/share": "revoke the share link",
-            "DELETE /api/sandboxes/{id}": "destroy the sandbox and its volumes",
-            "GET /api/sandboxes/{id}/snapshots": "list snapshots of a sandbox",
-            "POST /api/sandboxes/{id}/snapshots": "tar both volumes now",
-            "POST /api/sandboxes/{id}/restore": "restore a snapshot into the sandbox",
-            "GET /api/snapshots/{id}/download": "download the archive",
-            "DELETE /api/snapshots/{id}": "delete a snapshot",
-            "GET /api/logs": "recent manager log lines (for copy/paste debugging)",
-            "GET /api/audit": "recent API calls with actor and status",
-            "GET /api/keys": "issued API keys (hashes never leave the box)",
-            "POST /api/keys": "mint a new key, plaintext shown once",
-            "DELETE /api/keys/{id}": "revoke a key immediately",
-            "GET /api/update": "registry digest vs running digest (no pull)",
-            "POST /api/update": "pull the manager image now; {restart: true} recreates it",
-            "GET /api/tls": "certificate state",
-            "POST /api/tls": "generate a self-signed pair",
-            "POST /api/sandboxes/{id}/terminal": "mint a 60s single-use websocket ticket",
-            "/ws/term/{id}?ticket=": "interactive terminal over websocket (ticket or ?key=)",
-            "GET /api/sandboxes/{id}/logs": "container stdout/stderr (?tail=200 or ?since=)",
-            "POST /api/sandboxes/{id}/freeze": "docker pause: cpu off, memory kept, TTL frozen",
-            "POST /api/sandboxes/{id}/thaw": "unpause and give the frozen time back",
-            "GET /api/jobs": "background snapshot/restore jobs and their state",
-            "GET /api/jobs/{id}": "one job: queued/running/done/failed (+ result)",
-            "GET /api/recordings": "asciinema .cast files written by the browser terminal",
-            "GET /api/recordings/{name}": "download one cast file",
-            "GET /api/maintenance": "disk pressure, idle policy, backups, side channels",
-            "POST /api/maintenance/prune": "dangling images + stale runtime tags (dry_run supported)",
-            "POST /api/maintenance/backup": "VACUUM INTO a sqlite copy, old ones rotated",
-            "GET /api/maintenance/backups": "list the sqlite copies and full bundles",
-            "POST /api/maintenance/backups/{name}/verify": "re-hash an archive against its .sha256",
-            "GET /api/audit/export": "audit trail as csv/json (?since=&until=&actor=)",
-            "POST /api/session": "trade a key for a HttpOnly console cookie",
-            "DELETE /api/session": "drop that cookie",
-            "GET /api/oidc/login": "start the OIDC code flow (when configured)",
-            "GET /api/oidc/callback": "provider redirect target; sets the session cookie",
-            "GET /api/compose": "rendered compose file matching this build",
-            "GET /api/snapshots/{id}/diff": "added/removed files vs live or another snapshot",
-            "/p/{id}/{port}/": "http proxy to a service inside the sandbox",
-            "/p/{id}/{port}/ (ws)": "websocket proxy to a service inside the sandbox",
-        },
+        "endpoints": _endpoints_doc(),
         "workspace": "/workspace",
         "tls": tel,
     }
@@ -430,6 +482,12 @@ def api_logs(lines: int = Query(default=300, ge=1, le=2000)) -> dict:
     """Recent log lines, newest last. Handy for grabbing a traceback from the page."""
     rows = logbuf.tail(lines)
     return {"lines": rows, "text": "\n".join(rows), "count": len(rows)}
+
+
+@app.get("/api/audit/verify", dependencies=[Depends(require_admin)])
+def api_audit_verify(limit: Optional[int] = Query(default=None, ge=1, le=200000)) -> dict:
+    """Recompute the audit hash chain; a break means the log was edited outside the manager."""
+    return manager.store.audit_verify(limit=limit)
 
 
 @app.get("/api/audit", dependencies=[Depends(require_admin)])
@@ -948,6 +1006,20 @@ def verify_backup(name: str) -> dict:
     return manager.verify_backup(name)
 
 
+@app.get("/api/maintenance/backups/{name}", dependencies=[Depends(require_admin)])
+def download_backup(name: str) -> FileResponse:
+    """Stream a backup archive with its .sha256 in X-SHA256 (disaster recovery)."""
+    path = manager.backup_path(name)
+    sidecar = path.with_name(path.name + ".sha256")
+    headers = {"X-SHA256": sidecar.read_text(encoding="ascii").strip() if sidecar.is_file() else ""}
+    return FileResponse(
+        path,
+        filename=path.name,
+        media_type="application/octet-stream",
+        headers=headers,
+    )
+
+
 @app.get("/api/maintenance/backups", dependencies=[Depends(require_admin)])
 def maintenance_backups() -> dict:
     items = manager.backups()
@@ -1299,6 +1371,34 @@ _HOP_HEADERS = {
     "host",
 }
 
+# Credentials the proxy must never hand to code running inside a sandbox: the
+# manager key would otherwise be readable by anything the sandbox hosts.
+_PROXY_DROP_HEADERS = _HOP_HEADERS | {
+    "authorization",
+    "x-api-key",
+    "proxy-authorization",
+}
+
+
+def _proxy_headers(request: Request) -> dict:
+    """Forward the request headers minus hop-by-hop and manager credentials."""
+    out: dict[str, str] = {}
+    for key, value in request.headers.items():
+        low = key.lower()
+        if low in _PROXY_DROP_HEADERS:
+            continue
+        if low == "cookie":
+            kept = [
+                item.strip()
+                for item in value.split(";")
+                if item.strip() and not item.strip().startswith(auth.SESSION_COOKIE + "=")
+            ]
+            if kept:
+                out["cookie"] = "; ".join(kept)
+            continue
+        out[key] = value
+    return out
+
 _PROXY_HITS: dict[str, list[float]] = {}
 _PROXY_LOCK = threading.Lock()
 
@@ -1352,17 +1452,51 @@ async def port_proxy(sid: str, port: str, path: str, request: Request) -> Respon
     if request.url.query:
         target += "?" + request.url.query
 
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_HEADERS}
-    body = await request.body()
+    headers = _proxy_headers(request)
+
+    # Buffer the request body into a spooled file with a hard cap: chunked
+    # uploads used to land in RAM unbounded, which a single read write key
+    # could turn into an OOM against the manager's memory limit.
+    limit = config.PORT_PROXY_MAX_BODY
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > limit:
+        raise HTTPException(
+            status_code=413,
+            detail=f"proxied request body larger than {limit} bytes",
+        )
+    spool = tempfile.SpooledTemporaryFile(max_size=256 * 1024)
+    total = 0
+    try:
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > limit:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"proxied request body larger than {limit} bytes",
+                )
+            spool.write(chunk)
+        spool.seek(0)
+    except BaseException:
+        spool.close()
+        raise
+
+    async def _body():
+        while True:
+            chunk = await asyncio.to_thread(spool.read, 64 * 1024)
+            if not chunk:
+                break
+            yield chunk
+
     client = getattr(request.app.state, "http", None) or httpx.AsyncClient(
         timeout=config.PORT_PROXY_TIMEOUT
     )
     try:
         upstream_request = client.build_request(
-            request.method, target, headers=headers, content=body
+            request.method, target, headers=headers, content=_body() if total else b""
         )
         upstream = await client.send(upstream_request, stream=True)
     except httpx.HTTPError as exc:
+        spool.close()
         await client.aclose()
         raise SandboxError(f"cannot reach port {port_num} inside the sandbox: {exc}", 502) from exc
 
@@ -1373,6 +1507,7 @@ async def port_proxy(sid: str, port: str, path: str, request: Request) -> Respon
 
     async def _close() -> None:
         await upstream.aclose()
+        spool.close()
 
     return StreamingResponse(
         upstream.aiter_raw(),
