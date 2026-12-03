@@ -528,7 +528,7 @@ curl -s -X POST $API/api/sandboxes \
 | `SANDBOX_BACKUP_INTERVAL` | `86400` | 自动备份间隔，0 关闭 |
 | `SANDBOX_BACKUP_SHA256` | `true` | 备份旁生成 `.sha256`，支持重新校验 |
 | `SANDBOX_BACKUP_MAX_BYTES` | `10737418240`（10 GiB） | 所有备份的总字节上限，超了先删最旧的；0 = 不限 |
-| `SANDBOX_S3_BUCKET` / `SANDBOX_S3_PREFIX` / `SANDBOX_S3_REGION` / `SANDBOX_S3_ENDPOINT` / `SANDBOX_S3_ACCESS_KEY` / `SANDBOX_S3_SECRET_KEY` | 空 | 填了就把快照额外传 S3（MinIO / R2 用 endpoint） |
+| `SANDBOX_S3_BUCKET` / `SANDBOX_S3_PREFIX` / `SANDBOX_S3_REGION` / `SANDBOX_S3_ENDPOINT` / `SANDBOX_S3_ACCESS_KEY` / `SANDBOX_S3_SECRET_KEY` | 空 | 填了就把快照额外传 S3（MinIO / R2 用 endpoint）；本地档丢了会自动从 S3 回拉，删除快照会同步删远端对象 |
 
 ### 7.7 更新与反代
 
@@ -576,6 +576,37 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 `DELETE /api/keys/{id}` 吊销。连续 10 次认证失败会被限流 60 秒。
 
 ---
+
+### 7.10 快照异地存储（S3 / MinIO / R2）
+
+想让快照在"服务器整台没了"之后还能用，就配这几行：
+
+```ini
+SANDBOX_S3_BUCKET=my-sandbox-snapshots
+SANDBOX_S3_PREFIX=snapshots
+SANDBOX_S3_REGION=us-east-1
+# 非 AWS 的 S3 兼容存储填 endpoint，例如 MinIO
+SANDBOX_S3_ENDPOINT=https://minio.example.com:9000
+SANDBOX_S3_ACCESS_KEY=...
+SANDBOX_S3_SECRET_KEY=...
+```
+
+行为（不用记别的）：
+
+1. 每次打快照，先落地到 `/data/snapshots/<沙箱>/`，再上传到 `s3://bucket/prefix/<沙箱>/<文件>`，记录里存 `remote: s3://...`。
+2. **回滚时本地档不在（比如换了机器）会自动按 `remote` 回拉**，拉到本地再解包；回拉失败才报 404，`detail` 里带远端地址。
+3. 删快照会同时删远端对象（失败只记日志，不影响本地删除）。
+4. 上传失败不影响快照本身，本地档照常可用，日志里有 `s3 upload failed`。
+5. `GET /api/maintenance` 的 `snapshot_remote` 会显示是否启用、bucket、prefix。
+
+MinIO 快速验证：
+
+```bash
+docker run -d --name minio -p 9000:9000 -p 9001:9001 \
+  -e MINIO_ROOT_USER=minio -e MINIO_ROOT_PASSWORD=minio12345 \
+  minio/minio server /data --console-address ":9001"
+# 控制台 http://127.0.0.1:9001 建桶 my-sandbox-snapshots，再按上面填 .env
+```
 
 ## 8. API 快速上手
 
@@ -1054,7 +1085,7 @@ sandbox-manager/
 - exec 靠容器内 `timeout` 兜底，常驻服务务必后台化
 - 单机部署，不做多节点调度
 - 卷不跨主机，删了就是真没了
-- 备份和源在同一个 `/data` 卷，要异地灾备得自己把 `backups/` 拉走，或把快照传到 S3/MinIO
+- 备份和源在同一个 `/data` 卷，要异地灾备得自己把 `backups/` 拉走；快照已支持传到 S3/MinIO，且能自动回拉（见 7.10）
 - 分享链接和控制台共用一个端口，跨公网必须套 TLS
 - 自更新只认"变新"，不做回滚
 

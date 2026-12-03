@@ -129,10 +129,12 @@ curl -s -X DELETE "$API/api/sandboxes/$SID/files?path=/workspace/ui-renamed" \
 |---|---|---|---|
 | GET | `/api/sandboxes/{id}/snapshots` | read | 列出该沙箱的存档 |
 | POST | `/api/sandboxes/{id}/snapshots` | write | 立刻打一份；`?async=true` 走后台任务（202 + `job_id`） |
-| POST | `/api/sandboxes/{id}/restore` | write | `{"snapshot_id": "..."}`，覆盖 `/workspace` + `/home/sandbox` 并重启容器 |
+| POST | `/api/sandboxes/{id}/restore` | write | `{"snapshot_id": "..."}`，覆盖两个卷并重启容器；本地档丢失时自动从 S3 回拉 |
 | GET | `/api/snapshots/{id}/download` | admin | 下载 tar.gz |
 | GET | `/api/snapshots/{id}/diff` | read | 与当前线上或另一份快照对比（`?other=`） |
 | DELETE | `/api/snapshots/{id}` | admin | 删档 |
+
+配了 `SANDBOX_S3_BUCKET` 时，快照除了落在 `/data/snapshots`，还会上传到 `s3://bucket/prefix/<沙箱>/<文件>`；`DELETE` 会连远端对象一起删。
 
 `diff` 返回 `added` / `removed`（前 500 条）、`added_total` / `removed_total`，以及 `truncated`——当沙箱文件超过 2 万个时它为 `true`，说明总数只是下限。
 
@@ -198,7 +200,7 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
-| GET | `/api/maintenance` | admin | 磁盘水位、空闲策略、备份列表、侧通道状态 |
+| GET | `/api/maintenance` | admin | 磁盘水位、空闲策略、备份列表、`snapshot_remote`（S3 是否启用/bucket/prefix）、侧通道状态 |
 | POST | `/api/maintenance/prune` | admin | 清悬空镜像 + 过期快照，`dry_run` 可先看 |
 | POST | `/api/maintenance/backup` | admin | `VACUUM INTO` 一份库；`?full=true` 打完整包（库+录制+快照+审计+TLS） |
 | GET | `/api/maintenance/backups` | admin | 备份列表 |

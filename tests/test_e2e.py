@@ -469,6 +469,46 @@ def main() -> None:
     check("snapshot delete works", api.delete(f"/api/snapshots/{snap_id}", headers=AUTH).status_code == 204)
     check("snapshot list is empty again",
           api.get(f"/api/sandboxes/{msid}/snapshots", headers=AUTH).json()["count"] == 0)
+
+    # 13a-bis. s3 pull-back: a missing local archive is fetched again ----------
+    from app import snapshots as snapmod
+
+    class _FakeS3:
+        def __init__(self, src: str) -> None:
+            self.src = src
+            self.deleted: list[tuple[str, str]] = []
+
+        def download_file(self, bucket: str, key: str, dest: str) -> None:
+            shutil.copyfile(self.src, dest)
+
+        def delete_object(self, Bucket: str, Key: str) -> None:
+            self.deleted.append((Bucket, Key))
+
+    check("s3 uri parsing",
+          snapmod._parse_remote("s3://bkt/snapshots/s1/x.tar.gz") == ("bkt", "snapshots/s1/x.tar.gz")
+          and snapmod._parse_remote("file:///tmp/x") is None
+          and snapmod._parse_remote("s3://bkt") is None)
+    src_archive = Path(TMP / "s3-source.tar.gz")
+    src_archive.write_bytes(b"remote-bytes")
+    dest_archive = Path(TMP / "snapshots" / msid / "pulled.tar.gz")
+    fake_s3 = _FakeS3(str(src_archive))
+    old_client = snapmod._s3_client
+    snapmod._s3_client = lambda: fake_s3  # type: ignore[assignment]
+    try:
+        check("missing archive without remote is 404",
+              not snapmod._download("nonsense", str(dest_archive)))
+        pull = snapmod._download("s3://bkt/snapshots/x/pulled.tar.gz", str(dest_archive))
+        check("s3 pull-back writes the archive", pull and dest_archive.read_bytes() == b"remote-bytes")
+        snapmod.delete({"id": "x", "path": str(dest_archive),
+                        "remote": "s3://bkt/snapshots/x/pulled.tar.gz"})
+        check("delete removes the local file", not dest_archive.exists())
+        check("delete also removes the remote object",
+              fake_s3.deleted == [("bkt", "snapshots/x/pulled.tar.gz")], str(fake_s3.deleted))
+    finally:
+        snapmod._s3_client = old_client  # type: ignore[assignment]
+    check("maintenance reports snapshot offload",
+          api.get("/api/maintenance", headers=AUTH).json()["snapshot_remote"]["enabled"] is False)
+
     check("destroy metrics sandbox", api.delete(f"/api/sandboxes/{msid}", headers=AUTH).status_code == 204)
 
     # 13b. terminal tickets, local xterm assets, cache headers ---------------

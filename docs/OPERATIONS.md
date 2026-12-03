@@ -123,6 +123,8 @@ curl -s $API/api/maintenance/backups -H "Authorization: Bearer $KEY" | jq '.coun
 4. `.env` 里 `SANDBOX_API_KEY` 保持不变（key 哈希在库里，换 key 会导致所有调用方 401）。
 5. 域名/端口切换后，旧机 `docker compose down` 再删卷。
 
+如果配了 `SANDBOX_S3_BUCKET`，更省事：新机填同一个 bucket，快照记录里的 `remote` 还在，旧机打的快照在新机上直接 `restore` 就行——本地档不存在会自动从 S3 回拉（见 README 7.10）。
+
 注意：**沙箱本身不迁移**。沙箱是容器 + 两个卷，跨机器搬需要 `docker save` / 卷打包，成本高；更实际的做法是新机重建，需要保留的东西在旧机上先 `snapshot`，把 tar 拷过去再 `restore` 到新沙箱。
 
 ---

@@ -117,6 +117,39 @@ def _s3_client():
     return boto3.client("s3", config=BotoConfig(retries={"max_attempts": 3}), **kwargs)
 
 
+def _parse_remote(uri: str) -> Optional[tuple[str, str]]:
+    """``s3://bucket/key`` -> (bucket, key). Anything else is ignored."""
+    if not uri.startswith("s3://"):
+        return None
+    bucket, _, key = uri[5:].partition("/")
+    if not bucket or not key:
+        return None
+    return bucket, key
+
+
+def _download(remote: str, dest: str) -> bool:
+    """Pull an archive back from S3. True when the file is on disk afterwards."""
+    parsed = _parse_remote(remote)
+    s3 = _s3_client()
+    if parsed is None or s3 is None:
+        return False
+    bucket, key = parsed
+    tmp = f"{dest}.part"
+    try:
+        os.makedirs(posixpath.dirname(dest), exist_ok=True)
+        s3.download_file(bucket, key, tmp)
+        os.replace(tmp, dest)
+        log.info("snapshot pulled back from %s", remote)
+        return True
+    except Exception as exc:  # noqa: BLE001 - caller decides what to do
+        log.warning("s3 download failed for %s: %s", remote, exc)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+
+
 def _upload(local: str, sandbox_id: str) -> Optional[str]:
     s3 = _s3_client()
     if s3 is None:
@@ -196,7 +229,14 @@ def restore(
     """Stop the sandbox, spread the archive back over both volumes, start it."""
     archive = snapshot["path"]
     if not os.path.exists(archive):
-        raise SnapshotError(f"snapshot archive is gone: {archive}", 404)
+        remote = snapshot.get("remote")
+        if not remote:
+            raise SnapshotError(f"snapshot archive is gone: {archive}", 404)
+        if not _download(remote, archive):
+            raise SnapshotError(
+                f"snapshot archive is gone locally and could not be pulled from {remote}",
+                404,
+            )
     sandbox_id = record["id"]
     container = None
     try:
@@ -250,6 +290,15 @@ def delete(snapshot: dict) -> None:
             os.unlink(path)
         except OSError as exc:
             log.warning("could not delete %s: %s", path, exc)
+    remote = snapshot.get("remote")
+    parsed = _parse_remote(remote) if remote else None
+    s3 = _s3_client() if parsed else None
+    if parsed and s3 is not None:
+        try:
+            s3.delete_object(Bucket=parsed[0], Key=parsed[1])
+            log.info("deleted remote snapshot %s", remote)
+        except Exception as exc:  # noqa: BLE001 - local delete already succeeded
+            log.warning("could not delete remote %s: %s", remote, exc)
 
 
 class SnapshotError(Exception):
