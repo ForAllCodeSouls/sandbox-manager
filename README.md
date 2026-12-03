@@ -122,25 +122,186 @@ SANDBOX_API_KEY=你刚生成的那串 64 位十六进制
 
 ### 方式 B：Dockge（网页里管这个 stack）
 
-Dockge 是"网页版 compose 管理器"，所以**不要**让它 clone 源码构建，直接把 compose 贴进去拉镜像。
+Dockge 是"网页版 compose 管理器"。**不要**让它 clone 源码或走 Dockerfile 构建，直接粘贴下面的 compose 拉 GHCR 镜像。
 
-1. Dockge 右上角 **Compose** → 新建 stack，名字 `sandbox-manager`（目录默认 `/opt/stacks/sandbox-manager`）。
-2. 把仓库里的 `compose.dockge.yaml` 整个复制进编辑器（内容与本仓库 `compose.dockge.yaml` 一致）。
-3. 切到同一个 stack 的 **.env** 标签，写一行：
+**第 1 步：Dockge 右上角 `Compose` → 新建 stack**，名字填 `sandbox-manager`。
 
-```ini
-SANDBOX_API_KEY=你生成的 64 位十六进制
+**第 2 步：把下面整段原样粘贴进 compose 编辑器**（这就是仓库里 `compose.dockge.yaml` 的全部内容）：
+
+```yaml
+name: sandbox-manager
+
+services:
+  manager:
+    # image published by the repo CI; this file is for Dockge (no build section)
+    image: "ghcr.io/forallcodesouls/sandbox-manager:latest"
+    # Opt-in non-root: needs the host docker gid, so it stays 0:0 by default.
+    user: "${SANDBOX_MANAGER_UID:-0}:${SANDBOX_MANAGER_GID:-0}"
+    container_name: sandbox-manager
+    restart: unless-stopped
+    environment:
+      SANDBOX_API_KEY: "${SANDBOX_API_KEY:?please set SANDBOX_API_KEY in .env}"
+      # GHCR image by default; set SANDBOX_IMAGE=sandbox-runtime:latest for a local build
+      SANDBOX_IMAGE: "${SANDBOX_IMAGE:-ghcr.io/forallcodesouls/sandbox-runtime:latest}"
+      SANDBOX_DB_PATH: "/data/sandbox.db"
+      SANDBOX_LOG_LEVEL: "${SANDBOX_LOG_LEVEL:-INFO}"
+      SANDBOX_DEFAULT_TTL: "${SANDBOX_DEFAULT_TTL:-3600}"
+      SANDBOX_MAX_TTL: "${SANDBOX_MAX_TTL:-86400}"
+      SANDBOX_MAX_TOTAL: "${SANDBOX_MAX_TOTAL:-20}"
+      SANDBOX_GC_INTERVAL: "${SANDBOX_GC_INTERVAL:-30}"
+      SANDBOX_DEFAULT_CPUS: "${SANDBOX_DEFAULT_CPUS:-1.0}"
+      SANDBOX_DEFAULT_MEMORY: "${SANDBOX_DEFAULT_MEMORY:-1g}"
+      SANDBOX_DEFAULT_PIDS: "${SANDBOX_DEFAULT_PIDS:-256}"
+      SANDBOX_READ_ONLY: "${SANDBOX_READ_ONLY:-true}"
+      SANDBOX_HARDEN_EGRESS: "${SANDBOX_HARDEN_EGRESS:-true}"
+      # self update: poll the registry for a newer build of this image and pull
+      # (optionally restarting itself) without touching the host
+      SANDBOX_AUTO_UPDATE: "${SANDBOX_AUTO_UPDATE:-false}"
+      SANDBOX_AUTO_UPDATE_RESTART: "${SANDBOX_AUTO_UPDATE_RESTART:-true}"
+      SANDBOX_UPDATE_INTERVAL: "${SANDBOX_UPDATE_INTERVAL:-900}"
+      SANDBOX_MANAGER_IMAGE: "${SANDBOX_MANAGER_IMAGE:-ghcr.io/forallcodesouls/sandbox-manager:latest}"
+      SANDBOX_NETWORK: "${SANDBOX_NETWORK:-sandbox-net}"
+      SANDBOX_NETWORK_EXTERNAL: "${SANDBOX_NETWORK_EXTERNAL:-true}"
+      SANDBOX_ISOLATED_NETWORK: "${SANDBOX_ISOLATED_NETWORK:-false}"
+      SANDBOX_SSH_ENABLED: "${SANDBOX_SSH_ENABLED:-true}"
+      SANDBOX_SSH_BIND: "${SANDBOX_SSH_BIND:-0.0.0.0}"
+      SANDBOX_SSH_HOST: "${SANDBOX_SSH_HOST:-}"
+      SANDBOX_TERMINAL_ENABLED: "${SANDBOX_TERMINAL_ENABLED:-true}"
+      SANDBOX_SNAPSHOT_DIR: "${SANDBOX_SNAPSHOT_DIR:-/data/snapshots}"
+      SANDBOX_SNAPSHOT_VOLUME: "${SANDBOX_SNAPSHOT_VOLUME:-sandbox-manager-snapshots}"
+      SANDBOX_SNAPSHOT_MAX_BYTES: "${SANDBOX_SNAPSHOT_MAX_BYTES:-2147483648}"
+      SANDBOX_S3_BUCKET: "${SANDBOX_S3_BUCKET:-}"
+      SANDBOX_S3_PREFIX: "${SANDBOX_S3_PREFIX:-snapshots}"
+      SANDBOX_S3_REGION: "${SANDBOX_S3_REGION:-us-east-1}"
+      SANDBOX_S3_ENDPOINT: "${SANDBOX_S3_ENDPOINT:-}"
+      SANDBOX_S3_ACCESS_KEY: "${SANDBOX_S3_ACCESS_KEY:-}"
+      SANDBOX_S3_SECRET_KEY: "${SANDBOX_S3_SECRET_KEY:-}"
+      SANDBOX_TLS: "${SANDBOX_TLS:-false}"
+      SANDBOX_TLS_CERT: "${SANDBOX_TLS_CERT:-/data/tls/fullchain.pem}"
+      SANDBOX_TLS_KEY: "${SANDBOX_TLS_KEY:-/data/tls/privkey.pem}"
+      SANDBOX_TLS_HOSTS: "${SANDBOX_TLS_HOSTS:-}"
+      SANDBOX_PLAIN_PORT: "${SANDBOX_PLAIN_PORT:-8001}"
+      SANDBOX_METRICS_ENABLED: "${SANDBOX_METRICS_ENABLED:-true}"
+      SANDBOX_AUDIT_ENABLED: "${SANDBOX_AUDIT_ENABLED:-true}"
+      # per-key quotas and request rate limit (0 = no cap)
+      SANDBOX_KEY_MAX_SANDBOXES: "${SANDBOX_KEY_MAX_SANDBOXES:-0}"
+      SANDBOX_KEY_MAX_TTL: "${SANDBOX_KEY_MAX_TTL:-0}"
+      SANDBOX_KEY_RPM: "${SANDBOX_KEY_RPM:-0}"
+      # idle sandboxes are stopped in place and resumed on the next command
+      SANDBOX_IDLE_STOP: "${SANDBOX_IDLE_STOP:-true}"
+      SANDBOX_IDLE_SECONDS: "${SANDBOX_IDLE_SECONDS:-1800}"
+      SANDBOX_IDLE_CHECK: "${SANDBOX_IDLE_CHECK:-60}"
+      # maintenance / port proxy / snapshot policy
+      SANDBOX_KEEP_IMAGES: "${SANDBOX_KEEP_IMAGES:-2}"
+      SANDBOX_DISK_WARN_PERCENT: "${SANDBOX_DISK_WARN_PERCENT:-80}"
+      SANDBOX_SNAPSHOT_TTL: "${SANDBOX_SNAPSHOT_TTL:-2592000}"
+      SANDBOX_RECORD_TTL: "${SANDBOX_RECORD_TTL:-604800}"
+      SANDBOX_RECORD_KEEP: "${SANDBOX_RECORD_KEEP:-200}"
+      SANDBOX_BOOTSTRAP_RPM: "${SANDBOX_BOOTSTRAP_RPM:-600}"
+      SANDBOX_IP_RPM: "${SANDBOX_IP_RPM:-1200}"
+      SANDBOX_JOB_WORKERS: "${SANDBOX_JOB_WORKERS:-2}"
+      SANDBOX_JOB_MAX_PENDING: "${SANDBOX_JOB_MAX_PENDING:-32}"
+      SANDBOX_IMAGE_PULL_TTL: "${SANDBOX_IMAGE_PULL_TTL:-60}"
+      SANDBOX_BACKUP_SHA256: "${SANDBOX_BACKUP_SHA256:-true}"
+      SANDBOX_SECRET_KEY: "${SANDBOX_SECRET_KEY:-}"
+      SANDBOX_SNAPSHOT_ON_DELETE: "${SANDBOX_SNAPSHOT_ON_DELETE:-false}"
+      SANDBOX_PORT_PROXY: "${SANDBOX_PORT_PROXY:-true}"
+      SANDBOX_NODE: "${SANDBOX_NODE:-local}"
+      SANDBOX_COMPOSE_PATH: "${SANDBOX_COMPOSE_PATH:-/data/compose.rendered.yaml}"
+      SANDBOX_SESSION_SECRET_PATH: "${SANDBOX_SESSION_SECRET_PATH:-/data/session.secret}"
+      # side channels: audit jsonl/sink, alert webhook, terminal casts, backups
+      SANDBOX_AUDIT_SINK: "${SANDBOX_AUDIT_SINK:-}"
+      SANDBOX_ALERT_WEBHOOK: "${SANDBOX_ALERT_WEBHOOK:-}"
+      SANDBOX_RECORD_TERMINAL: "${SANDBOX_RECORD_TERMINAL:-true}"
+      SANDBOX_BACKUP_KEEP: "${SANDBOX_BACKUP_KEEP:-7}"
+      SANDBOX_BACKUP_MAX_BYTES: "${SANDBOX_BACKUP_MAX_BYTES:-10737418240}"
+      SANDBOX_BACKUP_INTERVAL: "${SANDBOX_BACKUP_INTERVAL:-86400}"
+      SANDBOX_PORT_PROXY_WS: "${SANDBOX_PORT_PROXY_WS:-true}"
+      SANDBOX_PORT_PROXY_RPM: "${SANDBOX_PORT_PROXY_RPM:-0}"
+      SANDBOX_PORT_PROXY_MAX_BODY: "${SANDBOX_PORT_PROXY_MAX_BODY:-16777216}"
+      # optional OIDC single sign-on; API keys keep working
+      SANDBOX_OIDC_ENABLED: "${SANDBOX_OIDC_ENABLED:-false}"
+      SANDBOX_OIDC_ISSUER: "${SANDBOX_OIDC_ISSUER:-}"
+      SANDBOX_OIDC_CLIENT_ID: "${SANDBOX_OIDC_CLIENT_ID:-}"
+      SANDBOX_OIDC_CLIENT_SECRET: "${SANDBOX_OIDC_CLIENT_SECRET:-}"
+      SANDBOX_OIDC_REDIRECT_URI: "${SANDBOX_OIDC_REDIRECT_URI:-}"
+      SANDBOX_OIDC_SCOPE: "${SANDBOX_OIDC_SCOPE:-openid email profile}"
+      SANDBOX_OIDC_GRANT_SCOPE: "${SANDBOX_OIDC_GRANT_SCOPE:-write}"
+      SANDBOX_OIDC_ALLOWED_DOMAINS: "${SANDBOX_OIDC_ALLOWED_DOMAINS:-}"
+      # exec / transfer limits and timeouts
+      SANDBOX_MAX_OUTPUT_BYTES: "${SANDBOX_MAX_OUTPUT_BYTES:-400000}"
+      SANDBOX_MAX_TRANSFER_BYTES: "${SANDBOX_MAX_TRANSFER_BYTES:-33554432}"
+      SANDBOX_EXEC_DEFAULT_TIMEOUT: "${SANDBOX_EXEC_DEFAULT_TIMEOUT:-120}"
+      SANDBOX_EXEC_MAX_TIMEOUT: "${SANDBOX_EXEC_MAX_TIMEOUT:-1800}"
+      SANDBOX_PORT_PROXY_TIMEOUT: "${SANDBOX_PORT_PROXY_TIMEOUT:-30}"
+      SANDBOX_WEBHOOK_TIMEOUT: "${SANDBOX_WEBHOOK_TIMEOUT:-8}"
+      # side channels: everything lives under the /data volume
+      SANDBOX_AUDIT_JSONL: "${SANDBOX_AUDIT_JSONL:-/data/audit.jsonl}"
+      SANDBOX_AUDIT_JSONL_MAX_BYTES: "${SANDBOX_AUDIT_JSONL_MAX_BYTES:-33554432}"
+      SANDBOX_AUDIT_LIMIT: "${SANDBOX_AUDIT_LIMIT:-20000}"
+      SANDBOX_RECORD_DIR: "${SANDBOX_RECORD_DIR:-/data/recordings}"
+      SANDBOX_RECORD_MAX_BYTES: "${SANDBOX_RECORD_MAX_BYTES:-16777216}"
+      SANDBOX_BACKUP_DIR: "${SANDBOX_BACKUP_DIR:-/data/backups}"
+      # naming and plumbing
+      SANDBOX_NAME_PREFIX: "${SANDBOX_NAME_PREFIX:-sbx}"
+      SANDBOX_TERMINAL_SHELL: "${SANDBOX_TERMINAL_SHELL:-/bin/bash}"
+      SANDBOX_SSH_PORT: "${SANDBOX_SSH_PORT:-2222}"
+      SANDBOX_TLS_SELF_SIGNED: "${SANDBOX_TLS_SELF_SIGNED:-true}"
+      SANDBOX_SELF_CONTAINER: "${SANDBOX_SELF_CONTAINER:-}"
+      # extra templates as JSON, e.g. {"go":{"image":"golang:1.23","description":"Go toolchain"}}
+      SANDBOX_TEMPLATES: "${SANDBOX_TEMPLATES:-}"
+    volumes:
+      # the manager is the only component allowed to touch the docker engine
+      - /var/run/docker.sock:/var/run/docker.sock:rw
+      - manager-data:/data
+      - sandbox-manager-snapshots:/data/snapshots
+    ports:
+      - "${SANDBOX_MANAGER_BIND:-0.0.0.0}:55221:8000"
+      - "${SANDBOX_PLAIN_BIND:-0.0.0.0}:8001:8001"
+    read_only: true
+    # The docker socket is the only privileged interface this container needs.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # A runaway import or leak should kill this container, not the host.
+    mem_limit: "${SANDBOX_MANAGER_MEMORY:-1g}"
+    pids_limit: "${SANDBOX_MANAGER_PIDS:-512}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    tmpfs:
+      - /tmp:size=64m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os,ssl,urllib.request as u;t=os.getenv('SANDBOX_TLS','').lower() in ('1','true','on','yes');p='https' if t else 'http';u.urlopen(p+'://127.0.0.1:8000/readyz',context=ssl._create_unverified_context() if t else None,timeout=5)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  manager-data:
+  sandbox-manager-snapshots:
 ```
 
-4. 点 **Deploy**，它会先 pull 再起容器。
-5. 浏览器打开 `http://<服务器IP>:55221`，粘贴刚才的 key。
+**第 3 步：切到同一个 stack 的 `.env` 标签**，只写这一行（key 换成你自己生成的 64 位十六进制，可用 `openssl rand -hex 32`）：
 
-Dockge 的几个注意点：
+```ini
+SANDBOX_API_KEY=<你生成的 64 位十六进制>
+```
 
-- `.env` 必须写在 Dockge 的 env 区（或 stack 目录下的 `.env`），否则 `${SANDBOX_API_KEY:?...}` 会让部署直接失败——这是故意的。
-- 不要在 Dockge 里选"Clone git repo / Dockerfile"入口，本项目只发布 GHCR 镜像。
-- Dockge 的 **Update** 只重建 manager，沙箱不受影响（沙箱由 manager 自己管理）。
-- `down` 也只停 manager，沙箱要在控制台里逐个销毁，或等 TTL 回收。
+**第 4 步：点 `Deploy`**，它会先 pull `ghcr.io/forallcodesouls/sandbox-manager:latest` 再起容器。
+
+**第 5 步：浏览器打开 `http://<服务器IP>:55221`**，把刚才的 key 粘进登录框。
+
+注意事项：
+
+- `.env` 必须写在 Dockge 的 env 区（或 `/opt/stacks/sandbox-manager/.env`），否则 `${SANDBOX_API_KEY:?...}` 会让部署直接报错——这是故意的，防止裸跑。
+- 不要选 "Clone git repo" 或 "Dockerfile" 入口，本项目只发布 GHCR 镜像，本地构建见"方式 C"。
+- Dockge 的 **Update** 只重建 manager 容器，沙箱不受影响（沙箱由 manager 通过 docker.sock 自己管理）。
+- `down` 只停 manager；已有沙箱要在控制台里逐个销毁，或等 TTL 回收。
+- 端口冲突就改端口映射那两行：`55221:8000`（控制台）、`8001:8001`（HTTP 明文备用端口）。
 
 ### 方式 C：本地构建（改代码时用）
 
