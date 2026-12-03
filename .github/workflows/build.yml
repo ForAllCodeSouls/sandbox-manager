@@ -10,7 +10,6 @@ on:
       - ".gitattributes"
   pull_request:
     paths-ignore:
-      - "**.md"
       - "LICENSE"
       - ".gitignore"
       - ".gitattributes"
