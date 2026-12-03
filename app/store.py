@@ -573,7 +573,9 @@ class Store:
                 args.append(int(limit))
             rows = [dict(r) for r in self._conn.execute(sql, args)]
         checked = 0
+        legacy = 0
         prev_hash = None
+        started = False
         for row in rows:
             values = (
                 int(row["ts"]), row.get("actor"), row.get("scope"), row.get("ip"),
@@ -581,9 +583,16 @@ class Store:
                 int(row.get("status") or 0), int(row.get("ms") or 0),
             )
             expected = row.get("hash")
+            if not expected and not started:
+                # Rows written before the chain existed cannot be verified; the
+                # legacy prefix is reported and skipped.
+                legacy += 1
+                continue
             if not expected:
                 return {"ok": False, "checked": checked, "rows": len(rows),
-                        "broken_id": row["id"], "reason": "missing hash (pre-chain row)"}
+                        "broken_id": row["id"], "reason": "missing hash"}
+            started = True
+
             if prev_hash is not None and row.get("prev") != prev_hash:
                 return {"ok": False, "checked": checked, "rows": len(rows),
                         "broken_id": row["id"], "reason": "prev hash mismatch"}
@@ -593,7 +602,7 @@ class Store:
                         "broken_id": row["id"], "reason": "row hash mismatch"}
             prev_hash = expected
             checked += 1
-        return {"ok": True, "checked": checked, "rows": len(rows),
+        return {"ok": True, "checked": checked, "rows": len(rows), "legacy": legacy,
                 "head": getattr(self, "_audit_head", "")}
 
     def audit_tail(self, limit: int = 200, actor: Optional[str] = None) -> list[dict]:

@@ -365,6 +365,23 @@ def main() -> None:
     r = api.get("/api/audit/verify", headers=AUTH)
     check("audit hash chain verifies", r.status_code == 200 and r.json()["ok"] is True and r.json()["checked"] > 0,
           r.text[:120])
+    manager = sandbox.manager
+    manager.store.flush_audit()
+    manager.store._conn.execute(
+        "INSERT INTO audit (ts, actor, scope, ip, req, method, path, status, ms) "
+        "VALUES (1, 'legacy', 'read', '127.0.0.1', 'old', 'GET', '/api/old', 200, 1)"
+    )
+    manager.store._conn.execute(
+        "UPDATE audit SET prev = 'genesis', hash = 'deadbeef' WHERE actor = 'legacy'"
+    )
+    manager.store._conn.commit()
+    r = api.get("/api/audit/verify", headers=AUTH)
+    check("audit chain reports a broken link", r.status_code == 200 and r.json()["ok"] is False
+          and r.json()["broken_id"] > 0, r.text[:120])
+    manager.store._conn.execute("DELETE FROM audit WHERE actor = 'legacy'")
+    manager.store._conn.commit()
+    r = api.get("/api/audit/verify", headers=AUTH)
+    check("audit chain recovers after the bad row is removed", r.json()["ok"] is True, r.text[:120])
 
 
     # 12. metrics / templates / stats ----------------------------------------
