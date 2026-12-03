@@ -1,0 +1,275 @@
+# API 参考
+
+所有 `/api/*` 请求都要带 API key，两种等价写法：
+
+```bash
+curl -H "Authorization: Bearer $KEY" ...
+curl -H "X-API-Key: $KEY" ...
+```
+
+key 分三个 scope，从低到高：**read**（看）→ **write**（改/跑命令/传文件）→ **admin**（建沙箱、删沙箱、密钥、维护、审计）。
+下表“scope”列写的就是最低要求；分享链接用的是独立的 `share` 凭证，见“分享”一节。
+
+响应格式：成功直接返回 JSON 对象；失败统一 `{"detail": "..."}`，并把 HTTP 状态码设对（400 参数、401 未认证、403 scope 不够、404 不存在、409 冲突、413 太大、429 限流）。
+
+---
+
+## 1. 系统与自检
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| GET | `/healthz` | 无 | 进程活着就算 ok，给 docker healthcheck 用 |
+| GET | `/readyz` | 无 | 依赖就绪（DB、docker socket），未就绪返回 503 |
+| GET | `/metrics` | 无 | Prometheus 文本格式指标 |
+| GET | `/api/info` | read | 版本、节点名、调用者 scope、端点表、TLS 状态 |
+| GET | `/api/openapi.json` | admin | OpenAPI schema（`/docs` 故意关闭） |
+| GET | `/api/compose` | admin | 当前配置渲染出的 compose（排障用） |
+
+```bash
+curl -s $API/api/info -H "Authorization: Bearer $KEY" | jq '{version, node, caller}'
+```
+
+---
+
+## 2. 沙箱生命周期
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| POST | `/api/sandboxes` | write | 创建。返回 `id`、`ssh` 命令，**私钥只返回这一次** |
+| GET | `/api/sandboxes` | read | 列出存活沙箱（含剩余 TTL、状态） |
+| GET | `/api/sandboxes/{id}` | read | 单个沙箱详情 |
+| GET | `/api/sandboxes/{id}/stats` | read | 实时 CPU / 内存 / pids / 磁盘 |
+| POST | `/api/sandboxes/{id}/renew` | write | 续期，`{"ttl_seconds": 3600}` |
+| POST | `/api/sandboxes/{id}/freeze` | write | `docker pause`：CPU 停、内存保留、TTL 冻结 |
+| POST | `/api/sandboxes/{id}/thaw` | write | 解冻，并把冻结期间的时间还回去 |
+| GET | `/api/sandboxes/{id}/logs` | read | 容器 stdout/stderr，`?tail=200` 或 `?since=` |
+| DELETE | `/api/sandboxes/{id}` | admin | 销毁：容器 + 两个卷 + 网络一起删 |
+
+创建参数（都可省略）：
+
+```json
+{
+  "name": "demo",
+  "image": "ghcr.io/forallcodesouls/sandbox-runtime:latest",
+  "ttl_seconds": 3600,
+  "cpus": 1.0,
+  "memory": "1g",
+  "pids_limit": 256,
+  "env": {"FOO": "bar"}
+}
+```
+
+```bash
+curl -s -X POST $API/api/sandboxes -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"name":"demo","ttl_seconds":1800}' | jq .
+```
+
+---
+
+## 3. 执行命令
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| POST | `/api/sandboxes/{id}/exec` | write | 在沙箱里跑一条命令，等它结束再返回 |
+| POST | `/api/sandboxes/{id}/terminal` | write | 换一个 60 秒、单次有效的 websocket 票据 |
+| WS | `/ws/term/{sid}?ticket=` | 票据 | 浏览器终端（xterm.js 用这个；ticket 由 `POST .../terminal` 换） |
+| POST | `/api/sandboxes/{id}/ssh` | admin | 重新签发 SSH 口令/密钥（老的立刻失效） |
+| GET | `/api/sandboxes/{id}/ssh-key` | admin | 取当前公钥 |
+
+```json
+{"command": "python3 -V && ls -la /workspace", "timeout": 60, "workdir": "/workspace"}
+```
+
+返回：
+
+```json
+{"exit_code": 0, "stdout": "...", "stderr": "", "duration_ms": 120, "truncated": false}
+```
+
+- 默认超时 120 秒，上限由 `SANDBOX_EXEC_MAX_TIMEOUT` 控制（默认 1800）。
+- 输出超过 `SANDBOX_MAX_OUTPUT_BYTES`（默认 400 KB）会截断并把 `truncated` 置 `true`。
+- 命令走 `/bin/sh -c` 加 `exec` 语义，退出码原样返回；非 0 退出**不会**被当成 HTTP 错误。
+
+---
+
+## 4. 文件读写
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| GET | `/api/sandboxes/{id}/files?path=` | read | 下文件；`path` 是目录时返回目录列表 |
+| PUT | `/api/sandboxes/{id}/files?path=` | write | 上传，raw body（不是 multipart） |
+| DELETE | `/api/sandboxes/{id}/files?path=` | write | 删文件或空目录，拒绝删挂载根 |
+| POST | `/api/sandboxes/{id}/files/mkdir` | write | `{"path": "/workspace/new"}` |
+| POST | `/api/sandboxes/{id}/files/rename` | write | `{"path": "/workspace/a", "to": "/workspace/b"}` |
+
+```bash
+# 上传
+curl -X PUT "$API/api/sandboxes/$SID/files?path=/workspace/main.py" \
+  -H "Authorization: Bearer $KEY" --data-binary @main.py
+# 下载（支持 Range，大文件可断点续传）
+curl -OJ "$API/api/sandboxes/$SID/files?path=/workspace/main.py" -H "Authorization: Bearer $KEY"
+# 列目录
+curl -s "$API/api/sandboxes/$SID/files?path=/workspace" -H "Authorization: Bearer $KEY" | jq .
+# 新建目录 / 改名 / 删除
+curl -s -X POST "$API/api/sandboxes/$SID/files/mkdir" -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"path":"/workspace/ui-dir"}'
+curl -s -X POST "$API/api/sandboxes/$SID/files/rename" -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"path":"/workspace/ui-dir","to":"/workspace/ui-renamed"}'
+curl -s -X DELETE "$API/api/sandboxes/$SID/files?path=/workspace/ui-renamed" \
+  -H "Authorization: Bearer $KEY"
+```
+
+边界：`..` 越界一律 400；`/`、`/workspace`、`/home/sandbox` 这类挂载根拒绝删除；单请求上传上限 `SANDBOX_MAX_TRANSFER_BYTES`（默认 32 MB）。
+
+---
+
+## 5. 快照与回滚
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| GET | `/api/sandboxes/{id}/snapshots` | read | 列出该沙箱的存档 |
+| POST | `/api/sandboxes/{id}/snapshots` | write | 立刻打一份；`?async=true` 走后台任务（202 + `job_id`） |
+| POST | `/api/sandboxes/{id}/restore` | write | `{"snapshot_id": "..."}`，覆盖 `/workspace` + `/home/sandbox` 并重启容器 |
+| GET | `/api/snapshots/{id}/download` | admin | 下载 tar.gz |
+| GET | `/api/snapshots/{id}/diff` | read | 与当前线上或另一份快照对比（`?other=`） |
+| DELETE | `/api/snapshots/{id}` | admin | 删档 |
+
+`diff` 返回 `added` / `removed`（前 500 条）、`added_total` / `removed_total`，以及 `truncated`——当沙箱文件超过 2 万个时它为 `true`，说明总数只是下限。
+
+```bash
+# 打点 → 改坏 → 回滚
+curl -s -X POST $API/api/sandboxes/$SID/snapshots -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"label":"before-refactor"}' | jq '{id,label}'
+curl -s -X POST $API/api/sandboxes/$SID/restore -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"snapshot_id":"<id>"}'
+```
+
+---
+
+## 6. 后台任务（jobs）
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| GET | `/api/jobs` | read | 任务列表（排队 / 运行 / 完成 / 失败） |
+| GET | `/api/jobs/{id}` | read | 单任务详情和结果 |
+
+`snapshots`、`restore` 支持 `?async=true`，返回 202 + `job_id`。任务队列有背压：排队超过 `SANDBOX_JOB_MAX_PENDING`（默认 32）直接 429，并带 `Retry-After: 60`。
+
+---
+
+## 7. 分享链接
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| POST | `/api/sandboxes/{id}/share?scope=read\|exec&ttl_seconds=` | write | 生成/轮换链接（query 参数，不是 JSON body）。重发生效即吊销旧的 |
+| DELETE | `/api/sandboxes/{id}/share` | write | 立刻吊销 |
+| GET | `/s/{token}` | 无 | 公开的分享页（浏览器打开） |
+| GET | `/api/share/{token}/files?path=` | token | 读文件（两种分享都可） |
+| PUT | `/api/share/{token}/files?path=` | token | 写文件（仅 exec 分享） |
+| POST | `/api/share/{token}/exec` | token | 跑命令（仅 exec 分享） |
+| GET | `/api/share/{token}` | 无 | 取分享沙箱的公开信息（JSON，页面同源） |
+
+```bash
+curl -s -X POST "$API/api/sandboxes/$SID/share?scope=read&ttl_seconds=7200" \
+  -H "Authorization: Bearer $KEY" | jq '{url, scope, expires_at}'
+# 吊销
+curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
+```
+分享 token 等价于这个沙箱的访问权，**发出去就等于把 shell 给出去了**（read 只能读文件，exec 能跑命令），用完就撤。
+
+---
+
+## 8. 密钥、会话与登录
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| GET | `/api/keys` | admin | 已签发的 key（只显示前缀和哈希，明文不落库） |
+| POST | `/api/keys` | admin | 新建 key，`{"scope":"write","label":"ci","max_sandboxes":3}` |
+| DELETE | `/api/keys/{id}` | admin | 立刻吊销 |
+| POST | `/api/session` | 无 | 用 key 换 HttpOnly 会话 Cookie（控制台登录） |
+| DELETE | `/api/session` | 无 | 退出登录 |
+| GET | `/api/oidc/status` | 无 | OIDC 是否启用、issuer、允许域 |
+| GET | `/api/oidc/login` | 无 | 配了 OIDC 时的 SSO 入口 |
+| GET | `/api/oidc/callback` | 无 | 回调，签发会话 Cookie |
+
+---
+
+## 9. 维护、备份与审计
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| GET | `/api/maintenance` | admin | 磁盘水位、空闲策略、备份列表、侧通道状态 |
+| POST | `/api/maintenance/prune` | admin | 清悬空镜像 + 过期快照，`dry_run` 可先看 |
+| POST | `/api/maintenance/backup` | admin | `VACUUM INTO` 一份库；`?full=true` 打完整包（库+录制+快照+审计+TLS） |
+| GET | `/api/maintenance/backups` | admin | 备份列表 |
+| GET | `/api/maintenance/backups/{name}` | admin | 下载备份，响应头带 `X-SHA256` |
+| POST | `/api/maintenance/backups/{name}/verify` | admin | 重新算哈希和 `.sha256` 比对 |
+| GET | `/api/audit` | admin | 最近调用（actor / 路径 / 状态 / 耗时 / request id） |
+| GET | `/api/audit/verify` | admin | 重算审计哈希链，返回 `ok` / `checked` / `legacy` / `broken_id` |
+| GET | `/api/audit/export` | admin | 导出 `csv` 或 `json`，支持 `since` / `until` / `actor` |
+| GET | `/api/logs` | read | manager 自身日志（抓 traceback 用） |
+| GET | `/api/recordings` | admin | 会话录制列表 |
+| GET | `/api/recordings/{name}` | admin | 下载一个录制 |
+| GET | `/api/templates` | read | 可用沙箱模板 |
+| GET | `/api/host` | read | 宿主磁盘/内存/负载快照 |
+
+```bash
+curl -s $API/api/audit/verify -H "Authorization: Bearer $KEY" | jq .
+curl -sJO $API/api/maintenance/backups/sandbox-20261203T053340Z.db -H "Authorization: Bearer $KEY"
+```
+
+---
+
+## 10. 端口反代（把沙箱里的服务暴露出来）
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| GET/POST/PUT/PATCH/DELETE | `/p/{sid}/{port}/{path}` | read | 转发到沙箱内的 `http://<容器 IP>:<port>/<path>` |
+| WS | `/p/{sid}/{port}/{path}` | read | websocket 透传（Jupyter、ttyd 等） |
+
+```bash
+# 沙箱里起个服务
+curl -s -X POST $API/api/sandboxes/$SID/exec -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"command":"cd /workspace && nohup python3 -m http.server 8099 &"}'
+# 外面访问
+curl -s "$API/p/$SID/8099/" -H "Authorization: Bearer $KEY"
+```
+
+行为保证：
+
+- 转发前会剥掉 `Authorization`、`X-API-Key`，并从 `Cookie` 里剔除 manager 自己的 `sbx_session`，沙箱里的代码**拿不到宿主的 key**。
+- 请求体上限 `SANDBOX_PORT_PROXY_MAX_BODY`（默认 16 MB），超了 413。
+- 每 沙箱+端口 可限速（`SANDBOX_PORT_PROXY_RPM`），默认关。
+- 需要 manager 能路由到沙箱网络（启动时会自动 join），`network=none` 的沙箱不能反代。
+
+---
+
+## 11. 更新与 TLS
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| GET | `/api/update` | admin | 远端 `:latest` digest vs 本地（不拉取，可轮询） |
+| POST | `/api/update` | admin | 拉新镜像；`{"restart": true}` 顺手重建自身 |
+| GET | `/api/tls` | admin | 证书状态 |
+| POST | `/api/tls` | admin | 生成自签证书对 |
+
+```bash
+curl -s $API/api/update -H "Authorization: Bearer $KEY" | jq '{update_available, local_digest, remote_digest}'
+curl -s -X POST $API/api/update -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"restart":true}' | jq .
+```
+
+---
+
+## 12. 错误码速查
+
+| 码 | 含义 | 处理 |
+|---|---|---|
+| 400 | 参数不对 / 路径越界 / 备份名非法 | 看 `detail` |
+| 401 | 没带 key 或 key 错 | 检查 `Authorization` / `X-API-Key` |
+| 403 | scope 不够；分享链接越权 | 换 write/admin key |
+| 404 | 沙箱、快照、备份不存在 | 先列一遍 |
+| 409 | 并发上限、快照撞车 | 删旧沙箱或稍后重试 |
+| 413 | 上传/反代请求体超限 | 拆包或调大上限 |
+| 429 | jobs 排队满 / 触发限流 | 等 `Retry-After` |
+| 500 | 服务端异常 | `GET /api/logs?tail=120` 抓 traceback |
