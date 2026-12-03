@@ -13,6 +13,18 @@
 
 不适合：跑生产服务、需要 GPU、需要持久化数据（除非你自己做快照/备份）。
 
+### 文档地图
+
+这份 README 是**主线**：装起来、用起来、遇坑怎么办。深入的东西拆成了两份，别在 README 里翻半天：
+
+| 文档 | 什么时候看 | 内容 |
+|---|---|---|
+| 本页 README | 第一次装、日常点鼠标 | 原理、部署（4 种方式）、控制台按钮、环境变量、安全、FAQ |
+| [docs/API.md](docs/API.md) | 要接 API / 写脚本 / 接 CI | 70 个端点逐个列：方法、路径、scope、参数、curl 示例、错误码 |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | 已经上线，要长期维护 | 巡检、升级、**回滚**、备份/恢复演练、迁移、容量、月检清单 |
+
+只想先跑起来：跳到 [方式 A](#方式-adocker-compose推荐90-的人用这个)，复制那 6 行命令就够了。
+
 ---
 
 ## 目录
@@ -32,6 +44,7 @@
 13. [常见问题 FAQ](#13-常见问题-faq)
 14. [开发与测试](#14-开发与测试)
 15. [目录结构与已知限制](#15-目录结构与已知限制)
+16. [附录 A：场景配方（可直接抄）](#附录-a场景配方可直接抄)
 
 ---
 
@@ -566,6 +579,8 @@ curl -s -X POST $API/api/keys -H "Authorization: Bearer $KEY" \
 
 ## 8. API 快速上手
 
+> 全量端点表（方法 / 路径 / scope / 参数 / 错误码）在 [docs/API.md](docs/API.md)。本节只走一遍最常用的流程。
+
 所有 `/api/*` 需要 `Authorization: Bearer $KEY`（也接受 `X-API-Key` 头）。公开的只有 `/healthz`、`/readyz`、`/api/share/*`。
 
 ```bash
@@ -837,6 +852,8 @@ SANDBOX_MANAGER_BIND=127.0.0.1
 
 ## 11. 日常运维
 
+> 升级、**回滚**、备份恢复演练、迁移、月检清单都在 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
+
 ### 11.1 看状态
 
 ```bash
@@ -1040,6 +1057,102 @@ sandbox-manager/
 - 备份和源在同一个 `/data` 卷，要异地灾备得自己把 `backups/` 拉走，或把快照传到 S3/MinIO
 - 分享链接和控制台共用一个端口，跨公网必须套 TLS
 - 自更新只认"变新"，不做回滚
+
+---
+
+## 附录 A：场景配方（可直接抄）
+
+下面四段是真实用起来的写法，复制到终端就能跑。先设两个变量省事：
+
+```bash
+export API=http://127.0.0.1:55221
+export KEY=<你的 SANDBOX_API_KEY>
+```
+
+### A.1 让 AI / 脚本"跑完即焚"
+
+给 Agent 一个可以乱跑命令的地方，做完立刻销毁，机器上不留痕：
+
+```bash
+SID=$(curl -s -X POST $API/api/sandboxes -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"agent-run","ttl_seconds":900,"memory":"1g"}' | jq -r .id)
+
+curl -s -X POST $API/api/sandboxes/$SID/exec -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"command":"cd /workspace && git clone --depth 1 https://github.com/psf/requests.git && cd requests && python3 -m pytest -q","timeout":600}' \
+  | jq '{exit_code, stdout: (.stdout[-800:]), stderr}'
+
+curl -s -X DELETE $API/api/sandboxes/$SID -H "Authorization: Bearer $KEY"
+```
+
+要点：`ttl` 是保险绳（脚本挂了你忘了删，到点也会自己消失）；`timeout` 给足，默认只有 120 秒。
+
+### A.2 并行跑 N 个任务（每个一个独立环境）
+
+```bash
+for i in $(seq 1 5); do
+  sid=$(curl -s -X POST $API/api/sandboxes -H "Authorization: Bearer $KEY" \
+    -H 'Content-Type: application/json' -d '{"ttl_seconds":600}' | jq -r .id)
+  curl -s -X POST $API/api/sandboxes/$sid/exec -H "Authorization: Bearer $KEY" \
+    -H 'Content-Type: application/json' \
+    -d "{\"command\":\"python3 -c 'print(\"task $i ok\")'\"}" | jq -r .stdout &
+done
+wait
+curl -s $API/api/sandboxes -H "Authorization: Bearer $KEY" | jq '.sandboxes | length'
+```
+
+并发上限是 `SANDBOX_MAX_TOTAL`（默认 20），到顶会返回 409，别指望能开 200 个。
+
+### A.3 把沙箱里的服务临时给别人看
+
+```bash
+SID=$(curl -s -X POST $API/api/sandboxes -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"ttl_seconds":3600}' | jq -r .id)
+
+# 沙箱里起一个静态站点
+curl -s -X POST $API/api/sandboxes/$SID/exec -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"command":"mkdir -p /workspace/site && echo \"<h1>hi</h1>\" > /workspace/site/index.html && cd /workspace/site && nohup python3 -m http.server 8099 >/tmp/http.log 2>&1 &"}'
+
+# 自己能看：/p/<沙箱>/<端口>/（要带 key）
+curl -s "$API/p/$SID/8099/" -H "Authorization: Bearer $KEY"
+
+# 给别人看：发一个 2 小时有效的只读分享链接（不需要对方有 key）
+curl -s -X POST "$API/api/sandboxes/$SID/share?scope=read&ttl_seconds=7200" \
+  -H "Authorization: Bearer $APIKEY" | jq -r .url
+```
+
+链接长得像 `http://服务器:55221/s/<token>`。用完 `DELETE /api/sandboxes/$SID/share` 立刻失效；不想留沙箱就整个销毁。
+
+### A.4 在 GitHub Actions 里用
+
+```yaml
+- name: integration test in a throwaway box
+  env:
+    API: https://sandbox.example.com
+    KEY: ${{ secrets.SANDBOX_API_KEY }}
+  run: |
+    set -e
+    JSON='Content-Type: application/json'
+    sid=$(curl -fsS -X POST "$API/api/sandboxes" -H "Authorization: Bearer $KEY" -H "$JSON" -d '{"ttl_seconds":1200,"cpus":2,"memory":"2g"}' | jq -r .id)
+    trap 'curl -fsS -X DELETE "$API/api/sandboxes/$sid" -H "Authorization: Bearer $KEY" >/dev/null' EXIT
+    curl -fsS -X POST "$API/api/sandboxes/$sid/exec" -H "Authorization: Bearer $KEY" -H "$JSON" -d '{"command":"make test","timeout":900}' | jq -e '.exit_code == 0' >/dev/null
+```
+
+`trap ... EXIT` 保证 job 挂了沙箱也删得掉。key 用 `write` scope 就够（建/删沙箱要 admin，那就给 admin，但别把 key 写进日志）。
+
+### A.5 想保住进度？先打快照
+
+```bash
+curl -s -X POST $API/api/sandboxes/$SID/snapshots -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"label":"before-upgrade"}'
+# 改坏了就回滚（会重启容器，等 3 秒）
+curl -s -X POST $API/api/sandboxes/$SID/restore -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"snapshot_id":"<上面返回的 id>"}'
+```
+
+快照只覆盖 `/workspace` 和 `/home/sandbox` 两个卷，系统里装的 apt 包**不会**被回滚。
 
 ---
 
