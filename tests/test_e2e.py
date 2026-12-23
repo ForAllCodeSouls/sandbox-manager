@@ -547,6 +547,14 @@ def main() -> None:
     api.delete(f"/api/snapshots/{src_snap}", headers=AUTH)
 
     # 13d. metric history ring ------------------------------------------------
+    # The suite drives endpoints directly, so lifespan never ran: start the
+    # sampler the way the app would, then read it back over HTTP.
+    from app import history as history_mod
+
+    history_mod.reset()
+    check("history starts empty", api.get("/api/metrics/history", headers=AUTH).json()["count"] == 0)
+    history_mod.start(app_main.manager)
+    history_mod.sample(app_main.manager)
     hist = api.get("/api/metrics/history", headers=AUTH, params={"points": 5})
     check("history endpoint answers", hist.status_code == 200 and "items" in hist.json(), hist.text[:120])
     check("history carries a cadence and a capacity",
@@ -556,12 +564,15 @@ def main() -> None:
     check("a history point carries the cheap gauges",
           {"t", "sandboxes", "running", "jobs_queued", "jobs_running", "rss_bytes",
            "cpu_percent", "data_used_percent"} <= set(point), str(point))
+    check("a sampled point knows how many sandboxes exist",
+          isinstance(point["sandboxes"], int), str(point["sandboxes"]))
     check("history honours the point cap", api.get("/api/metrics/history", headers=AUTH,
                                                    params={"points": 1}).json()["count"] == 1)
     check("history refuses a silly point count",
           api.get("/api/metrics/history", headers=AUTH, params={"points": 9999}).status_code == 422)
     check("maintenance reports the history cadence",
           api.get("/api/maintenance", headers=AUTH).json()["metric_history"]["enabled"] is True)
+    history_mod.stop()
 
     # 13e. cancelling a queued job -------------------------------------------
     from app import jobs as jobs_mod

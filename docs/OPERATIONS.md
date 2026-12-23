@@ -139,6 +139,7 @@ curl -s $API/api/maintenance/backups -H "Authorization: Bearer $KEY" | jq '.coun
 | 快照 | `SANDBOX_SNAPSHOT_MAX_BYTES` / `TTL` | 单档 2 GB 上限，30 天过期 |
 | 备份 | `BACKUP_KEEP` / `BACKUP_MAX_BYTES` | 7 份 / 10 GiB，按库大小调整 |
 | 录制 | `RECORD_TTL` / `RECORD_KEEP` | 7 天 / 200 个 |
+| 指标历史 | `SANDBOX_HISTORY_INTERVAL` / `POINTS` | 只在内存里，720 × 20 秒 ≈ 4 小时，几十 KB；嫌吵设 0 |
 
 磁盘告警时优先 `POST /api/maintenance/prune {"images":true,"snapshots":true,"dry_run":true}` 看能回收多少，再决定真删。
 
