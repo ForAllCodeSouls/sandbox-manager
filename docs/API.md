@@ -298,9 +298,9 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 | GET | `/api/maintenance/backups` | admin | 备份列表 |
 | GET | `/api/maintenance/backups/{name}` | admin | 下载备份，响应头带 `X-SHA256` |
 | POST | `/api/maintenance/backups/{name}/verify` | admin | 重新算哈希和 `.sha256` 比对 |
-| GET | `/api/audit` | admin | 最近调用（actor / 路径 / 状态 / 耗时 / request id）；`?limit=` `?actor=` `?req=<request_id>` 过滤，`req` 就是错误响应里那个 `request_id` |
+| GET | `/api/audit` | admin | 最近调用（actor / 路径 / 状态 / 耗时 / request id）；`?limit=` `?actor=` `?req=<request_id>` `?since=&until=`（unix 秒）`?status=404` 或 `?status=4xx` 过滤 |
 | GET | `/api/audit/verify` | admin | 重算审计哈希链；`?limit=N` 只校验最近 N 行，返回 `ok` / `checked` / `legacy` / `legacy_hash_rows` / `window` / `head` / `broken_id` |
-| GET | `/api/audit/export` | admin | 导出 `csv` 或 `json`，支持 `since` / `until` / `actor` |
+| GET | `/api/audit/export` | admin | 导出 `csv` 或 `json`，支持 `since` / `until` / `actor` / `req` / `status` |
 | GET | `/api/logs` | read | manager 自身日志（抓 traceback 用） |
 | GET | `/api/recordings` | admin | 会话录制列表 |
 | GET | `/api/recordings/{name}` | admin | 下载一个录制 |

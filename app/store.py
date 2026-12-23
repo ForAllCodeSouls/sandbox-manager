@@ -49,8 +49,23 @@ def open_secret(value: Optional[str]) -> Optional[str]:
     return f.decrypt(value[len(ENC_PREFIX):].encode()).decode()
 
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS sandboxes (
+def status_bounds(value: str) -> tuple[int, int]:
+    """Turn ``404`` or ``4xx`` into an inclusive status range.
+
+    The console filters the audit view by kind of answer ("show me the failures"),
+    and a range keeps that a single indexed comparison instead of a LIKE.
+    """
+    text = str(value).strip().lower()
+    if len(text) == 3 and text[1:] == "xx" and text[0] in "12345":
+        low = int(text[0]) * 100
+        return low, low + 99
+    if text.isdigit() and len(text) == 3:
+        code = int(text)
+        return code, code
+    raise ValueError(f"status must be a 3 digit code or a class like 4xx, got {value!r}")
+
+
+_SCHEMA = """CREATE TABLE IF NOT EXISTS sandboxes (
     id              TEXT PRIMARY KEY,
     name            TEXT NOT NULL,
     container_id    TEXT NOT NULL,
@@ -380,6 +395,7 @@ class Store:
         since: Optional[int] = None,
         until: Optional[int] = None,
         actor: Optional[str] = None,
+        status: Optional[str] = None,
     ):
         """Yield audit rows lazily: a 100k-row CSV must not sit in memory."""
         query = "SELECT * FROM audit WHERE 1=1"
@@ -393,6 +409,10 @@ class Store:
         if actor:
             query += " AND actor = ?"
             args.append(actor)
+        if status:
+            low, high = status_bounds(status)
+            query += " AND status BETWEEN ? AND ?"
+            args.extend((low, high))
         query += " ORDER BY id ASC"
         yield from self._walk(query, tuple(args))
 
@@ -709,7 +729,8 @@ class Store:
                 "head": getattr(self, "_audit_head", "")}
 
     def audit_tail(self, limit: int = 200, actor: Optional[str] = None,
-                   req: Optional[str] = None) -> list[dict]:
+                   req: Optional[str] = None, since: Optional[int] = None,
+                   until: Optional[int] = None, status: Optional[str] = None) -> list[dict]:
         self.flush_audit()
         query = "SELECT * FROM audit WHERE 1=1"
         args: list = []
@@ -721,6 +742,16 @@ class Store:
             # toast, so one failing click becomes one query.
             query += " AND req = ?"
             args.append(req)
+        if since is not None:
+            query += " AND ts >= ?"
+            args.append(int(since))
+        if until is not None:
+            query += " AND ts <= ?"
+            args.append(int(until))
+        if status:
+            low, high = status_bounds(status)
+            query += " AND status BETWEEN ? AND ?"
+            args.extend((low, high))
         query += " ORDER BY id DESC LIMIT ?"
         args.append(int(limit))
         with self._lock:
@@ -734,6 +765,7 @@ class Store:
         actor: Optional[str] = None,
         limit: int = 50000,
         req: Optional[str] = None,
+        status: Optional[str] = None,
     ) -> list[dict]:
         """Ascending slice of the audit table, for CSV export."""
         self.flush_audit()
@@ -748,6 +780,10 @@ class Store:
         if actor:
             query += " AND actor = ?"
             args.append(actor)
+        if status:
+            low, high = status_bounds(status)
+            query += " AND status BETWEEN ? AND ?"
+            args.extend((low, high))
         if req:
             query += " AND req = ?"
             args.append(req)

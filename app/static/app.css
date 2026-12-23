@@ -516,6 +516,28 @@
   html[data-theme="light"] .chip-btn.on { color: #06202b; }
   .jobs-bar .hint { font-size: 11px; }
 
+  /* ------------------------------------------------------------ audit view */
+  .audit-filters {
+    display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px;
+  }
+  .audit-filters input, .audit-filters select {
+    width: auto; font-family: var(--mono); font-size: 12px; padding: 6px 9px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--glass); color: var(--text);
+    min-width: 0;
+  }
+  .audit-filters input { flex: 1 1 150px; max-width: 210px; }
+  .audit-filters select { flex: 0 0 auto; max-width: 170px; }
+  .audit-filters input:focus, .audit-filters select:focus {
+    outline: none; border-color: var(--line-strong);
+  }
+  /* Paths are wide and repetitive: one line, ellipsis in the middle of the eye,
+     the full value in the cell title. */
+  .stat-table .path-cell {
+    font-family: var(--mono); font-size: 11.5px; max-width: 300px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .mono { font-family: var(--mono); }
+
   /* Honour the OS setting: the console animates a lot of small things, and
      none of them are load-bearing. */
   @media (prefers-reduced-motion: reduce) {

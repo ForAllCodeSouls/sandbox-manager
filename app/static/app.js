@@ -1650,6 +1650,7 @@
       { label: "终端录像", kind: "view", aliases: ["recordings", "cast"], run: () => $("btnRec").click() },
       { label: "检查更新", kind: "view", aliases: ["update", "upgrade"], run: () => $("btnUpdate").click() },
       { label: "查看运行日志", kind: "view", aliases: ["logs"], run: () => $("btnLogs").click() },
+      { label: "审计：谁调了什么", kind: "view", hint: "u", aliases: ["audit", "审计", "trail"], run: () => $("btnAudit").click() },
       { label: "切换主题（暗 / 亮 / 自动）", kind: "act", hint: "t", aliases: ["theme", "dark", "light"], run: () => cycleTheme() },
       { label: "键盘快捷键帮助", kind: "help", hint: "?", aliases: ["help", "keys"], run: () => open("ovHelp") },
     ];
@@ -1943,6 +1944,148 @@
     jobsView.timer = poll(() => { if ($("ovJobs").classList.contains("open")) loadJobs(); else stopJobsTimer(); }, 5000);
   };
   $("btnJobsRefresh").onclick = () => loadJobs();
+
+  /* -------------------------------------------------------------- audit */
+  // The audit table is already the answer to "who deleted it"; this panel is
+  // just a window onto it. Filters run server side so a 500-row page is never
+  // downloaded to throw 490 rows away.
+  const auditView = { actor: "", status: "", req: "", since: null, limit: 200 };
+
+  function auditQuery() {
+    const parts = ["limit=" + auditView.limit];
+    if (auditView.actor) parts.push("actor=" + encodeURIComponent(auditView.actor));
+    if (auditView.req) parts.push("req=" + encodeURIComponent(auditView.req));
+    if (auditView.status) parts.push("status=" + encodeURIComponent(auditView.status));
+    if (auditView.since) parts.push("since=" + auditView.since);
+    return parts.join("&");
+  }
+
+  function readAuditFilters() {
+    auditView.actor = $("auditActor").value.trim();
+    auditView.req = $("auditReq").value.trim();
+    auditView.status = $("auditStatus").value;
+    const windowSeconds = parseInt($("auditWindow").value || "0", 10);
+    auditView.since = windowSeconds ? Math.floor(Date.now() / 1000) - windowSeconds : null;
+  }
+
+  function auditTone(code) {
+    if (code >= 500) return "failed";
+    if (code >= 400) return "queued";
+    return "done";
+  }
+
+  async function loadAudit() {
+    const table = $("auditTable");
+    try {
+      const res = await api("/api/audit?" + auditQuery());
+      const rows = res.items || [];
+      const failed = rows.filter((r) => r.status >= 400).length;
+      $("auditSub").textContent = rows.length + " 条" + (failed ? " · " + failed + " 条失败" : "");
+      table.innerHTML = "";
+      if (!rows.length) {
+        const hint = document.createElement("div");
+        hint.className = "hint";
+        hint.style.cssText = "padding:10px 6px";
+        hint.textContent = "这个条件下没有调用记录。";
+        table.appendChild(hint);
+        return;
+      }
+      const head = el("tr", "jobs-head");
+      ["时间", "actor", "方法", "路径", "状态", "耗时", "请求号"].forEach((label, i) => {
+        head.appendChild(el("td", i >= 4 ? "num" : "", label));
+      });
+      table.appendChild(head);
+      rows.forEach((row, index) => {
+        const tr = el("tr", index === 0 ? "row-first" : "");
+        const when = el("td", "num", clockTime(row.ts));
+        when.title = "点击复制请求号";
+        when.style.cursor = "copy";
+        when.onclick = () => {
+          copyText(row.req || String(row.id));
+          toast("已复制请求号 " + (row.req || row.id), "ok");
+        };
+        tr.appendChild(when);
+        tr.appendChild(el("td", "name", row.actor || "—"));
+        tr.appendChild(el("td", "", (row.method || "").toUpperCase()));
+        const path = el("td", "path-cell", row.path || "");
+        path.title = row.path || "";
+        tr.appendChild(path);
+        const status = el("td", "num");
+        status.appendChild(el("span", "state-tag " + auditTone(row.status), String(row.status)));
+        tr.appendChild(status);
+        tr.appendChild(el("td", "num", row.ms == null ? "—" : row.ms + "ms"));
+        const req = el("td", "num mono", row.req ? row.req.slice(0, 8) : "—");
+        req.title = row.req || "";
+        tr.appendChild(req);
+        table.appendChild(tr);
+      });
+    } catch (err) {
+      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+    }
+  }
+
+  async function verifyAuditChain() {
+    const verdict = $("auditVerdict");
+    verdict.textContent = "校验中…";
+    try {
+      const res = await api("/api/audit/verify");
+      if (res.ok) {
+        verdict.style.color = "var(--green)";
+        const span = res.window && res.window.length ? "（#" + res.window[0] + " → #" + res.window[1] + "）" : "";
+        verdict.textContent = "哈希链完整：" + res.checked + "/" + res.rows + " 行" + span +
+          (res.legacy_hash_rows ? "，其中 " + res.legacy_hash_rows + " 行是旧版拼接" : "");
+      } else {
+        verdict.style.color = "var(--red)";
+        verdict.textContent = "哈希链断了：#" + res.broken_id + " 行" +
+          (res.reason ? "（" + res.reason + "）" : "") + "——这行不是管理器写的";
+      }
+    } catch (err) {
+      verdict.style.color = "var(--red)";
+      verdict.textContent = "校验失败：" + err.message;
+    }
+  }
+
+  async function exportAuditCsv() {
+    // fetch + blob instead of a query string URL: the key must not land in the
+    // browser history or the reverse proxy log.
+    try {
+      const res = await api("/api/audit/export?format=csv&" + auditQuery(), { raw: true });
+      const blob = await res.blob();
+      const a = el("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "audit-" + Date.now() + ".csv";
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast("已导出 " + kbLabel(blob.size), "ok");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  function kbLabel(bytes) {
+    const kb = Math.max(1, Math.round(bytes / 1024));
+    return kb + " KB";
+  }
+
+  function openAudit() {
+    open("ovAudit");
+    $("auditVerdict").textContent = "";
+    loadAudit();
+  }
+
+  $("btnAudit").onclick = openAudit;
+  $("btnAuditRefresh").onclick = () => { readAuditFilters(); loadAudit(); };
+  $("btnAuditApply").onclick = () => { readAuditFilters(); loadAudit(); };
+  $("btnAuditVerify").onclick = verifyAuditChain;
+  $("btnAuditCsv").onclick = exportAuditCsv;
+  ["auditActor", "auditReq"].forEach((id) => {
+    $(id).addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { readAuditFilters(); loadAudit(); }
+    });
+  });
+  ["auditStatus", "auditWindow"].forEach((id) => {
+    $(id).addEventListener("change", () => { readAuditFilters(); loadAudit(); });
+  });
   $("btnTheme").onclick = () => cycleTheme();
 
   /* ------------------------------------------------------------ shortcuts */
@@ -1989,6 +2132,7 @@
       case "?": e.preventDefault(); open("ovHelp"); break;
       case "t": e.preventDefault(); cycleTheme(); break;
       case "j": e.preventDefault(); $("btnJobs").click(); break;
+      case "u": e.preventDefault(); $("btnAudit").click(); break;
       case "f": e.preventDefault(); $("filterInput").focus(); $("filterInput").select(); break;
       default: break;
     }
@@ -2184,6 +2328,7 @@
     $("btnLogs").hidden = true;
     $("btnStats").hidden = true;
     $("btnJobs").hidden = true;
+    $("btnAudit").hidden = true;
     $("btnKeys").hidden = true;
     $("btnUpdate").hidden = true;
     $("btnMaint").hidden = true;

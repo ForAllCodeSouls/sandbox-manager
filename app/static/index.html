@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=173" />
+<link rel="stylesheet" href="/static/app.css?v=175" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -43,6 +43,7 @@
     <button id="btnRec" class="ghost" title="浏览器终端的 asciinema 录像">录制</button>
     <button id="btnUpdate" class="ghost" title="检查并拉取新版本镜像">更新</button>
     <button id="btnLogs" class="ghost">日志</button>
+    <button id="btnAudit" class="ghost" title="审计：谁在什么时候调了什么（u）">审计</button>
     <button id="btnKey" class="ghost">API Key</button>
     <button id="btnTheme" class="ghost icon" title="主题：暗 / 亮 / 跟随系统（再点一下切换）"><span id="themeIcon">◐</span></button>
     <button id="btnNew" class="primary">+ 新建沙箱</button>
@@ -466,6 +467,41 @@
   </div>
 </div>
 
+<!-- ================= audit trail ================= -->
+<div class="overlay" id="ovAudit">
+  <div class="modal wide" style="width:min(920px,96vw)">
+    <div class="modal-head"><h2>审计</h2><span class="sub" id="auditSub"></span><button class="close" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="hint">每一次带密钥的调用都在这里，按哈希链串起来——改过一行，下面的「校验」立刻红。只读账号也能看的是 <code>/api/audit</code>，导出走同一个筛选条件。</div>
+      <div class="audit-filters">
+        <input id="auditActor" placeholder="actor（如 bootstrap）" aria-label="按 actor 过滤" />
+        <select id="auditStatus" aria-label="按响应状态过滤">
+          <option value="">全部状态</option>
+          <option value="2xx">2xx 成功</option>
+          <option value="4xx">4xx 客户端错误</option>
+          <option value="5xx">5xx 服务端错误</option>
+        </select>
+        <select id="auditWindow" aria-label="时间范围">
+          <option value="">全部时间</option>
+          <option value="900">最近 15 分钟</option>
+          <option value="3600">最近 1 小时</option>
+          <option value="86400">最近 24 小时</option>
+        </select>
+        <input id="auditReq" placeholder="请求号 request_id" aria-label="按请求号过滤" />
+        <button id="btnAuditApply" class="ghost">筛选</button>
+        <button id="btnAuditVerify" class="ghost">校验哈希链</button>
+        <button id="btnAuditCsv" class="ghost">导出 CSV</button>
+      </div>
+      <div class="hint" id="auditVerdict"></div>
+      <div class="stat-table" id="auditTable" style="margin-top:10px"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="hint">点任意一行的时间可以复制它的 request_id，贴进日志的 grep 里就能把那次调用的 traceback 捞出来</span>
+      <button id="btnAuditRefresh" class="ghost">刷新</button>
+    </div>
+  </div>
+</div>
+
 <!-- ================= shortcuts help ================= -->
 <div class="overlay" id="ovHelp">
   <div class="modal" style="width:min(520px,100%)">
@@ -478,6 +514,7 @@
         <div><kbd>Ctrl</kbd>+<kbd>K</kbd> <b>命令面板</b></div>
         <div><kbd>t</kbd> <b>切换主题</b></div>
         <div><kbd>j</kbd> <b>后台任务</b></div>
+        <div><kbd>u</kbd> <b>审计</b></div>
         <div><kbd>?</kbd> <b>这份帮助</b></div>
         <div><kbd>Esc</kbd> <b>关闭弹窗</b></div>
       </div>
@@ -487,6 +524,6 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=173"></script>
+<script defer src="/static/app.js?v=175"></script>
 </body>
 </html>

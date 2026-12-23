@@ -78,6 +78,7 @@ from .models import (
     RestoreRequest,
 )
 from .sandbox import SandboxError, manager, scrub, ssh_command
+from .store import status_bounds
 
 logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL, logging.INFO),
@@ -589,8 +590,19 @@ def api_audit_verify(limit: Optional[int] = Query(default=None, ge=1, le=200000)
 
 @app.get("/api/audit", dependencies=[Depends(require_admin)])
 def api_audit(limit: int = Query(default=100, ge=1, le=500), actor: Optional[str] = None,
-              req: Optional[str] = None) -> dict:
-    rows = manager.store.audit_tail(limit, actor, req)
+              req: Optional[str] = None, since: Optional[int] = None,
+              until: Optional[int] = None,
+              status: Optional[str] = Query(default=None, description="404 or 4xx")) -> dict:
+    """Recent API calls, newest first.
+
+    The console's audit panel filters by actor, request id, time window and class
+    of answer; all of it is server side so the browser never pulls 500 rows to
+    throw 480 of them away.
+    """
+    try:
+        rows = manager.store.audit_tail(limit, actor, req, since=since, until=until, status=status)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"items": rows, "count": len(rows)}
 
 
@@ -1264,10 +1276,20 @@ def audit_export(
     until: Optional[int] = None,
     actor: Optional[str] = None,
     req: Optional[str] = None,
+    status: Optional[str] = Query(default=None, description="404 or 4xx"),
     limit: int = Query(default=50000, ge=1, le=100000),
 ) -> Response:
+    if status:
+        # Validate before streaming: a bad filter must be a 400, not a traceback
+        # halfway through the CSV body.
+        try:
+            status_bounds(status)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if format == "json":
-        rows = manager.store.audit_range(since=since, until=until, actor=actor, limit=limit, req=req)
+        rows = manager.store.audit_range(
+            since=since, until=until, actor=actor, limit=limit, req=req, status=status
+        )
         return JSONResponse({"items": rows, "count": len(rows)})
     fields = ["id", "ts", "actor", "scope", "ip", "req", "method", "path", "status", "ms"]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -1289,7 +1311,7 @@ def audit_export(
         buffer.seek(0)
         buffer.truncate(0)
         emitted = 0
-        for row in manager.store.audit_iter(since=since, until=until, actor=actor):
+        for row in manager.store.audit_iter(since=since, until=until, actor=actor, status=status):
             writer.writerow(_safe(row))
             yield buffer.getvalue().encode()
             buffer.seek(0)
