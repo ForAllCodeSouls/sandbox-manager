@@ -141,6 +141,18 @@ class SandboxInfo(BaseModel):
     template: Optional[str] = None
     # docker HEALTHCHECK state (healthy/unhealthy/starting/unknown), when present
     health: Optional[str] = None
+    # operator bookkeeping: free-form key/value labels + a one-line note, kept in
+    # the database only (docker labels are frozen at container creation).
+    labels: dict = Field(default_factory=dict)
+    note: Optional[str] = None
+
+
+class SandboxPatch(BaseModel):
+    """Everything an operator may change after the fact. Absent = leave alone."""
+
+    name: Optional[str] = Field(None, min_length=1, max_length=64)
+    note: Optional[str] = None
+    labels: Optional[dict] = None
 
 
 class SandboxPublic(BaseModel):

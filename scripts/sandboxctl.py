@@ -93,20 +93,57 @@ def cmd_create(args) -> None:
 
 
 def cmd_list(args) -> None:
-    items = _request("GET", "/api/sandboxes") or []
+    query = {}
+    if getattr(args, "label", None):
+        query["label"] = args.label
+    if getattr(args, "q", None):
+        query["q"] = args.q
+    path = "/api/sandboxes"
+    if query:
+        path += "?" + urllib.parse.urlencode(query)
+    items = _request("GET", path) or []
     if args.json:
         print(json.dumps(items, indent=2, ensure_ascii=False))
         return
     if not items:
         print("no live sandboxes")
         return
-    print(f"{'id':14} {'name':26} {'status':10} {'ttl_left':>9} {'ssh_port':>9}")
+    print(f"{'id':14} {'name':26} {'status':10} {'ttl_left':>9} {'ssh_port':>9}  marks")
     for item in items:
         port = (item.get("ssh") or {}).get("port") or "-"
+        marks = ", ".join(
+            f"{k}={v}" if v else k for k, v in sorted((item.get("labels") or {}).items())
+        )
+        if item.get("note"):
+            marks = (marks + " | " if marks else "") + item["note"]
         print(
             f"{item['id']:14} {item['name']:26} {item['status']:10} "
-            f"{item['ttl_remaining']:>9} {str(port):>9}"
+            f"{item['ttl_remaining']:>9} {str(port):>9}  {marks}"
         )
+
+
+def cmd_label(args) -> None:
+    """Merge --set into the existing labels so one flag cannot wipe the rest."""
+    info = _request("GET", f"/api/sandboxes/{args.sid}")
+    labels = dict(info.get("labels") or {})
+    body: dict = {}
+    if args.name is not None:
+        body["name"] = args.name
+    if args.note is not None:
+        body["note"] = args.note
+    if args.set or args.unset:
+        for pair in args.set or []:
+            key, _, value = pair.partition("=")
+            labels[key.strip()] = value.strip()
+        for key in args.unset or []:
+            labels.pop(key.strip(), None)
+        body["labels"] = labels
+    if not body:
+        print("nothing to change: pass --name / --note / --set k=v / --unset k", file=sys.stderr)
+        sys.exit(2)
+    row = _request("PATCH", f"/api/sandboxes/{args.sid}", body=body)
+    marks = ", ".join(f"{k}={v}" if v else k for k, v in sorted((row.get("labels") or {}).items()))
+    print(f"{row['name']}  labels=[{marks}]  note={row.get('note') or '-'}")
 
 
 def cmd_info(args) -> None:
@@ -216,7 +253,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("list", help="list sandboxes")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--label", default=None, metavar="K=V", help="only sandboxes carrying this label")
+    p.add_argument("--q", default=None, metavar="TEXT", help="substring of the name or the note")
     p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("label", help="rename / annotate a sandbox")
+    p.add_argument("sid")
+    p.add_argument("--name", default=None)
+    p.add_argument("--note", default=None)
+    p.add_argument("--set", action="append", metavar="K=V", help="add or overwrite one label")
+    p.add_argument("--unset", action="append", metavar="K", help="remove one label")
+    p.set_defaults(func=cmd_label)
 
     p = sub.add_parser("info", help="inspect one sandbox")
     p.add_argument("sid")

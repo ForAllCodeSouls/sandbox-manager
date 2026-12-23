@@ -152,6 +152,49 @@ def _clean_label_key(key: str) -> str:
     return _sanitize(key)[:40] or "label"
 
 
+LABEL_LIMIT = 20
+
+
+def _load_labels(raw: Optional[str]) -> dict:
+    """labels_json back into a dict; a corrupt row must not break the listing."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        log.debug("unreadable labels_json: %r", raw)
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {str(k): str(v) for k, v in parsed.items()}
+
+
+def _check_labels(pairs: dict) -> dict:
+    """Operator labels are bookkeeping, so they are validated, not sanitised.
+
+    A silently rewritten key ("gpu" -> "gpu-2") is worse than a 400: the person
+    who typed it would keep filtering by the old name and never find it. Keys
+    hold to [A-Za-z0-9_.-], 32 chars; values are free text up to 64 chars.
+    """
+    if not isinstance(pairs, dict):
+        raise SandboxError("labels must be an object of key/value strings", 400)
+    if len(pairs) > LABEL_LIMIT:
+        raise SandboxError(f"at most {LABEL_LIMIT} labels", 400)
+    clean: dict = {}
+    for key, value in pairs.items():
+        name = str(key).strip()
+        if not name or len(name) > 32 or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+            raise SandboxError(
+                f"label key {key!r} must be 1-32 chars of letters, digits, dot, dash or underscore",
+                400,
+            )
+        text = str(value).strip() if value is not None else ""
+        if len(text) > 64:
+            raise SandboxError(f"label {name!r} value is longer than 64 chars", 400)
+        clean[name] = text
+    return clean
+
+
 def _snapshot_name(name: str) -> Optional[str]:
     """Map a tar member (`work/app.py`) to the path inside the sandbox."""
     if name.startswith("work/"):
@@ -947,6 +990,8 @@ class SandboxManager:
             ssh=ssh,
             image=record.get("image") or config.IMAGE,
             template=record.get("template") or "base",
+            labels=_load_labels(record.get("labels_json")),
+            note=record.get("note"),
         )
 
     def public_info(self, record: dict) -> SandboxPublic:
@@ -1317,6 +1362,36 @@ class SandboxManager:
         self.store.update_expires(sid, expires_at)
         record["expires_at"] = expires_at
         return self._to_info(record)
+
+    def patch(
+        self,
+        sid: str,
+        name: Optional[str] = None,
+        note: Optional[str] = None,
+        labels: Optional[dict] = None,
+    ) -> SandboxInfo:
+        """Change the bookkeeping fields. None means "leave it as it is"."""
+        self._must_get(sid)
+        new_name: Optional[str] = None
+        new_note: Optional[str] = None
+        labels_json: Optional[str] = None
+        if name is not None:
+            new_name = name.strip()
+            if not new_name:
+                raise SandboxError("name must not be empty", 400)
+            if len(new_name) > 64:
+                raise SandboxError("name is longer than 64 chars", 400)
+            for other in self.store.list():
+                if other["id"] != sid and other["name"] == new_name:
+                    raise SandboxError(f"another sandbox is already called {new_name!r}", 409)
+        if note is not None:
+            new_note = note.strip()
+            if len(new_note) > 200:
+                raise SandboxError("note is longer than 200 chars", 400)
+        if labels is not None:
+            labels_json = json.dumps(_check_labels(labels), sort_keys=True)
+        self.store.update_meta(sid, name=new_name, note=new_note, labels_json=labels_json)
+        return self._to_info(self._must_get(sid))
 
     # ---------------------------------------------------------------- file ops
 

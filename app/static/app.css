@@ -224,6 +224,21 @@
     background: var(--sheen-2);
   }
   .chip b { color: var(--cyan); font-weight: 500; }
+  /* operator labels: clickable, distinguishable from the resource chips */
+  .chip.lab { cursor: pointer; color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 34%, var(--line)); }
+  .chip.lab:hover { background: color-mix(in srgb, var(--cyan) 12%, transparent); }
+  .chip.lab.plus { color: var(--dim); border-style: dashed; border-color: var(--line); }
+  .chip.lab.plus:hover { color: var(--text); }
+  .card h3.editable { cursor: text; }
+  .card h3.editable:hover { text-decoration: underline dotted var(--line-strong); text-underline-offset: 4px; }
+  .note {
+    margin: -6px 0 14px; font-size: 12px; color: var(--muted); cursor: text;
+    border-left: 2px solid color-mix(in srgb, var(--cyan) 40%, transparent);
+    padding-left: 8px; line-height: 1.5;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .note:hover { color: var(--text); }
+  .note.blank { border-left-color: var(--line); color: var(--dim); }
 
   .ttl { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 7px; }
   .ttl .label { color: var(--muted); font-size: 12px; }
