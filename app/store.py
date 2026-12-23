@@ -115,7 +115,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
     created_at INTEGER NOT NULL,
     size_bytes INTEGER NOT NULL,
     path       TEXT NOT NULL,              -- local archive under the data dir
-    remote     TEXT                        -- s3://bucket/key when uploaded
+    remote     TEXT,                       -- s3://bucket/key when uploaded
+    sha256     TEXT                        -- digest of the archive at creation
 );
 CREATE INDEX IF NOT EXISTS idx_snap_sandbox ON snapshots(sandbox_id);
 
@@ -201,6 +202,10 @@ class Store:
         for column in ("prev", "hash"):
             if column not in audit_columns:
                 self._conn.execute(f"ALTER TABLE audit ADD COLUMN {column} TEXT")
+        snap_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(snapshots)")}
+        if "sha256" not in snap_columns:
+            # Older rows keep NULL: "digest never recorded", not "digest matches".
+            self._conn.execute("ALTER TABLE snapshots ADD COLUMN sha256 TEXT")
         self._audit_head = self._read_audit_head()
         # The database holds ssh keys and share-token hashes: owner-only.
         try:
@@ -729,8 +734,8 @@ class Store:
     def add_snapshot(self, row: dict) -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT INTO snapshots (id, sandbox_id, label, created_at, size_bytes, path, remote) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO snapshots (id, sandbox_id, label, created_at, size_bytes, path, remote, sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     row["id"],
                     row["sandbox_id"],
@@ -739,6 +744,7 @@ class Store:
                     int(row["size_bytes"]),
                     row["path"],
                     row.get("remote"),
+                    row.get("sha256"),
                 ),
             )
             self._conn.commit()

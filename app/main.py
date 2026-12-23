@@ -36,6 +36,7 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
 from fastapi.responses import (
@@ -148,9 +149,32 @@ app = FastAPI(
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
+def _error_body(request: Request, detail) -> dict:
+    """Error payload with the request id welded on.
+
+    The console shows `detail` in a toast; without the id the user has no way to
+    point at the exact line in /api/logs or the audit trail for the failure.
+    """
+    body = {"detail": detail}
+    rid = getattr(request.state, "request_id", None)
+    if rid:
+        body["request_id"] = rid
+    return body
+
+
 @app.exception_handler(SandboxError)
-async def sandbox_error_handler(_request: Request, exc: SandboxError) -> JSONResponse:
-    return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
+async def sandbox_error_handler(request: Request, exc: SandboxError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content=_error_body(request, str(exc)))
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    # Same shape FastAPI used to produce, so existing clients keep working.
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=_error_body(request, exc.detail),
+        headers=getattr(exc, "headers", None),
+    )
 
 
 @app.middleware("http")

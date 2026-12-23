@@ -567,6 +567,8 @@ curl -s -X POST $API/api/sandboxes \
 | `SANDBOX_BACKUP_MAX_BYTES` | `10737418240`（10 GiB） | 所有备份的总字节上限，超了先删最旧的；0 = 不限 |
 | `SANDBOX_S3_BUCKET` / `SANDBOX_S3_PREFIX` / `SANDBOX_S3_REGION` / `SANDBOX_S3_ENDPOINT` / `SANDBOX_S3_ACCESS_KEY` / `SANDBOX_S3_SECRET_KEY` | 空 | 填了就把快照额外传 S3（MinIO / R2 用 endpoint）；本地档丢了会自动从 S3 回拉，删除快照会同步删远端对象 |
 
+每个快照在 `snapshots.sha256` 里留一份自己的摘要（创建后按 1 MiB 块读一遍算出）。恢复或克隆前会重新算一次：对不上就 **409 拒绝覆盖**，本地那份坏档直接删掉，下次还能从 S3 干净地重拉一遍。早期建的快照没有摘要，行里是 `NULL`，恢复时跳过校验而不是判失败。控制台快照表里「摘要」列显示前 10 位，鼠标悬停看全文。
+
 ### 7.7 更新与反代
 
 | 变量 | 默认 | 说明 |

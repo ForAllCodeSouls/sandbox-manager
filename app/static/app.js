@@ -4,6 +4,11 @@
   const SHARE_MODE = location.pathname.startsWith("/s/");
   const SHARE_TOKEN = SHARE_MODE ? decodeURIComponent(location.pathname.split("/")[2] || "") : null;
 
+  // Declared before `state`: loadCmdHistory() runs inside that object literal,
+  // and a const read from its temporal dead zone throws — which the loader's own
+  // try/catch swallowed, so the saved history silently came back empty.
+  const CMD_HISTORY_KEY = "sbx_cmd_history";
+
   const state = {
     apiKey: localStorage.getItem("sbx_key") || "",
     list: [],
@@ -34,8 +39,6 @@
 
   // The 命令 box is used in bursts ("docker ps", "ls -al", curl probes). Keeping
   // the last 100 lines in localStorage costs nothing and saves retyping.
-  const CMD_HISTORY_KEY = "sbx_cmd_history";
-
   function loadCmdHistory() {
     try {
       const raw = JSON.parse(localStorage.getItem(CMD_HISTORY_KEY) || "[]");
@@ -99,8 +102,18 @@
     }
     if (!res.ok) {
       let detail = res.statusText;
-      try { const j = await res.json(); if (j && j.detail) detail = j.detail; } catch (e) {}
-      throw new ApiError(detail, res.status);
+      let rid = res.headers.get("x-request-id") || "";
+      try {
+        const j = await res.json();
+        if (j && j.detail) detail = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+        if (j && j.request_id) rid = j.request_id;
+      } catch (e) {}
+      const err = new ApiError(detail, res.status);
+      err.requestId = rid;
+      // Server-side faults are the ones the user has to quote to an operator;
+      // 4xx messages are usually self-explanatory and stay clean.
+      if (rid && res.status >= 500) err.message = detail + "（追踪号 " + rid + "）";
+      throw err;
     }
     if (etag && tag) ETAGS[path] = tag;
     if (raw) return res;
@@ -660,11 +673,21 @@
       const res = await api("/api/sandboxes/" + snaps.item.id + "/snapshots");
       const rows = res.items || [];
       if (!rows.length) { table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有快照。</div>'; return; }
+      const head = el("tr", "jobs-head");
+      ["创建时间", "标签", "大小", "摘要", "操作"].forEach((text) => {
+        head.appendChild(el("td", text === "大小" || text === "摘要" || text === "操作" ? "num" : "", text));
+      });
+      table.appendChild(head);
       rows.slice().reverse().forEach((row) => {
         const tr = el("tr");
         tr.appendChild(el("td", "name", new Date(row.created_at * 1000).toLocaleString()));
         tr.appendChild(el("td", "", (row.label || "—") + (row.remote ? " · S3" : "")));
         tr.appendChild(el("td", "num", fmtBytes(row.size_bytes)));
+        const dig = el("td", "num name", row.sha256 ? row.sha256.slice(0, 10) : "—");
+        dig.title = row.sha256
+          ? "sha256 " + row.sha256 + "\n恢复前会重新校验，不一致就拒绝覆盖"
+          : "早期快照没有记录摘要，恢复时跳过校验";
+        tr.appendChild(dig);
         const ops = el("td", "num");
         const restore = el("button", "tiny", "恢复");
         restore.onclick = async () => {
@@ -2010,6 +2033,9 @@
       $("termCmd").value = state.history[state.histIdx] || "";
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
+      // Without the guard an empty history turned ArrowDown into "clear the box",
+      // which looked like a lost keystroke rather than a no-op.
+      if (!state.history.length) return;
       state.histIdx = Math.min(state.history.length, state.histIdx + 1);
       $("termCmd").value = state.history[state.histIdx] || "";
     } else if (e.key === "l" && (e.ctrlKey || e.metaKey)) {

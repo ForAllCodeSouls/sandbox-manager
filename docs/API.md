@@ -10,7 +10,9 @@ curl -H "X-API-Key: $KEY" ...
 key 分三个 scope，从低到高：**read**（看）→ **write**（改/跑命令/传文件）→ **admin**（建沙箱、删沙箱、密钥、维护、审计）。
 下表“scope”列写的就是最低要求；分享链接用的是独立的 `share` 凭证，见“分享”一节。
 
-响应格式：成功直接返回 JSON 对象；失败统一 `{"detail": "..."}`，并把 HTTP 状态码设对（400 参数、401 未认证、403 scope 不够、404 不存在、409 冲突、413 太大、429 限流）。
+响应格式：成功直接返回 JSON 对象；失败统一 `{"detail": "...", "request_id": "..."}`，并把 HTTP 状态码设对（400 参数、401 未认证、403 scope 不够、404 不存在、409 冲突、413 太大、429 限流）。
+
+`request_id` 就是响应头 `X-Request-Id` 的值：客户端自己带 `X-Request-Id: <8～64 位字母数字>` 就沿用它，否则服务端生成一个。同一个 id 同时写进审计行的 `req` 列和访问日志，报障时把它贴出来，`GET /api/logs` 和 `GET /api/audit?actor=` 里都能直接对上；控制台在 5xx 时会把「追踪号」追加进错误提示。
 
 ---
 
@@ -151,6 +153,14 @@ curl -s -X DELETE "$API/api/sandboxes/$SID/files?path=/workspace/ui-renamed" \
 配了 `SANDBOX_S3_BUCKET` 时，快照除了落在 `/data/snapshots`，还会上传到 `s3://bucket/prefix/<沙箱>/<文件>`；`DELETE` 会连远端对象一起删。
 
 `diff` 返回 `added` / `removed`（前 500 条）、`added_total` / `removed_total`，以及 `truncated`——当沙箱文件超过 2 万个时它为 `true`，说明总数只是下限。
+
+每份快照的 `sha256` 是打档时算的摘要，恢复 / 克隆前会重算一遍比对：
+
+```bash
+curl -s $API/api/sandboxes/$SID/snapshots -H "Authorization: Bearer $KEY" | jq '.items[] | {id, size_bytes, sha256}'
+# 摘要对不上 → 409，且 detail 里带 expected / got 前 12 位
+# 本地坏档会被删掉；有 remote 的话下一次恢复会重新从 S3 拉一份干净的
+```
 
 ```bash
 # 打点 → 改坏 → 回滚
@@ -342,7 +352,7 @@ curl -s -X POST $API/api/update -H "Authorization: Bearer $KEY" \
 | 401 | 没带 key 或 key 错 | 检查 `Authorization` / `X-API-Key` |
 | 403 | scope 不够；分享链接越权 | 换 write/admin key |
 | 404 | 沙箱、快照、备份不存在 | 先列一遍 |
-| 409 | 并发上限、快照撞车 | 删旧沙箱或稍后重试 |
+| 409 | 并发上限、快照撞车、快照摘要对不上 | 删旧沙箱或稍后重试；摘要不对就重新打一份 |
 | 413 | 上传/反代请求体超限 | 拆包或调大上限 |
 | 429 | jobs 排队满 / 触发限流 | 等 `Retry-After` |
 | 500 | 服务端异常 | `GET /api/logs?tail=120` 抓 traceback |

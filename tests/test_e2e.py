@@ -474,6 +474,12 @@ def main() -> None:
           r.json()["path"])
     r = api.get(f"/api/sandboxes/{msid}/snapshots", headers=AUTH)
     check("snapshot listed", r.json()["count"] == 1)
+    snap_row = r.json()["items"][0]
+    check("snapshot records a sha256 digest",
+          isinstance(snap_row.get("sha256"), str) and len(snap_row["sha256"]) == 64, snap_row)
+    archive_path = os.path.join(str(TMP / "snapshots"), msid, Path(snap_row["path"]).name)
+    check("digest matches the archive on disk",
+          sandbox.snapshots.digest(archive_path) == snap_row["sha256"])
     api.put(f"/api/sandboxes/{msid}/files", headers=AUTH,
             params={"path": "after.txt"}, content=b"mutated")
     r = api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": snap_id})
@@ -489,6 +495,18 @@ def main() -> None:
         guard.release()
     check("restore refuses a foreign snapshot id",
           api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": "deadbeef"}).status_code == 404)
+    backup = archive_path + ".bak"
+    shutil.copyfile(archive_path, backup)
+    with open(archive_path, "ab") as fh:
+        fh.write(b"tampered")
+    bad = api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": snap_id})
+    check("restore refuses an archive whose digest no longer matches",
+          bad.status_code == 409 and "checksum" in bad.text, bad.text[:200])
+    check("error bodies carry the request id", bool(bad.json().get("request_id")), bad.text[:200])
+    shutil.move(backup, archive_path)
+    missing = api.get("/api/snapshots/nosuchsnap/download", headers=AUTH)
+    check("a 404 body also carries a request id",
+          missing.status_code == 404 and bool(missing.json().get("request_id")), missing.text[:200])
     r = api.get(f"/api/snapshots/{snap_id}/download", headers=AUTH)
     check("snapshot downloads", r.status_code == 200 and len(r.content) > 0)
     r = api.post(f"/api/sandboxes/{msid}/snapshots?async=true", headers=AUTH, json={"label": "async"})
