@@ -18,10 +18,14 @@ import logging
 import secrets
 import threading
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from urllib.parse import urlencode
 
 from . import config
+
+if TYPE_CHECKING:  # type-only: never imported at runtime, so `cryptography`
+    # stays optional for deployments that do not use single sign-on.
+    from cryptography.hazmat.primitives.asymmetric import rsa
 
 log = logging.getLogger("sandbox.oidc")
 
