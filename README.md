@@ -548,10 +548,14 @@ curl -s -X POST $API/api/sandboxes \
 | `SANDBOX_DISK_WARN_PERCENT` | `80` | 磁盘水位告警线 |
 | `SANDBOX_IDLE_STOP` | `true` | 长时间无操作原地 `stop` |
 | `SANDBOX_IDLE_SECONDS` / `SANDBOX_IDLE_CHECK` | `1800` / `60` | 空闲阈值与扫描间隔 |
+| `SANDBOX_DRIFT_CHECK` | `300` | 每多少秒把数据库和 docker 对一次账，0 = 不查（见下） |
+| `SANDBOX_DRIFT_AUTOREPAIR` | `false` | 发现漂移就自动修——**会删卷**，所以默认关 |
 
 `/metrics` 里除了计数器和 gauge，还有一条自研的耗时直方图 `sandbox_manager_request_seconds`：0.005 到 30 秒共 12 个桶，外加 `_sum` / `_count`，标准的 `histogram_quantile(0.95, ...)` 直接能算。它的 `path` 标签只取路径的**固定形状**（`/api/sandboxes/:id/files`），沙箱 id 一律替换成 `:id`——否则每个沙箱都会长出一条新时间线，Prometheus 的基数会被拖爆。埋点用的桶阶梯是写死的，所以序列数只随端点数量增长，不随流量增长。
 
 快照也有自己的三条 gauge：`sandbox_manager_snapshots_stored`、`_bytes`、`_without_digest`。最后一条是给 1.6.6 之前建的档用的——那些行没有 `sha256`，恢复时只能跳过校验；这个数不为 0 就说明该重新打一份了。三个数都来自一条 `SELECT COUNT/SUM` 聚合，不会因为快照多是去扫表。
+
+漂移的三条 gauge（`sandbox_manager_drift_missing` / `_orphan_containers` / `_orphan_volumes`）读的是**上一次巡检的结果**，不在 scrape 里去扫全宿主的容器和卷——否则 Prometheus 每 15 秒抓一次就等于每 15 秒做一次全量 docker 查询。要看实时值就手动 `GET /api/maintenance/drift?fresh=true`。为什么需要它：数据库里的记录和 docker 里的容器是两份状态，有人在宿主上 `docker rm -f` 之后，控制台照样列出那个沙箱，但每次 exec 都 404，看起来像管理器的锅。
 
 ### 7.6 快照、录制与备份
 
@@ -1083,6 +1087,7 @@ tar -xzf bundle-xxxxxxxx.tar.gz -C restored/
 | `readyz` 503 | docker 不可达 / 磁盘满 | `docker info`、`df -h`，看 `/api/logs` |
 | 429 Too Many Requests | 限流（默认每 IP 1200/分钟） | 等 60 秒，或调大 `SANDBOX_IP_RPM` |
 | 更新后版本没变 | 镜像还没构建完 / digest 没更新 | `GET /api/update` 看 `remote_digest`；CI 完成后重试 |
+| 列表里有沙箱，`exec`/文件全 404 | 容器被人在外面删了（漂移） | `POST /api/maintenance/reconcile` 看一眼，确认后 `?repair=true`；见 `docs/OPERATIONS.md` 7.1 |
 
 排障顺序建议：`/api/logs?tail=120`（manager 日志）→ `docker compose logs manager` → 容器日志 `GET /api/sandboxes/{id}/logs` → 最后才怀疑浏览器。
 

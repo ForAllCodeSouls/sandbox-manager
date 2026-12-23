@@ -195,6 +195,12 @@ IDLE_CHECK = _int("SANDBOX_IDLE_CHECK", 60)
 # How many runtime image tags (ghcr.io/.../sandbox-runtime:*) to keep around.
 KEEP_IMAGES = _int("SANDBOX_KEEP_IMAGES", 2)
 DISK_WARN_PERCENT = _int("SANDBOX_DISK_WARN_PERCENT", 80)
+# How often to compare the database with the docker engine (0 disables).
+# A row whose container vanished is a 404 on every exec that looks like a bug in
+# the manager, so it is worth noticing within minutes rather than at next restart.
+DRIFT_CHECK = _int("SANDBOX_DRIFT_CHECK", 300)
+# Never on by default: repairing deletes volumes, and volumes are user data.
+DRIFT_AUTOREPAIR = _bool("SANDBOX_DRIFT_AUTOREPAIR", False)
 COMPOSE_PATH = _str("SANDBOX_COMPOSE_PATH", "/data/compose.rendered.yaml")
 NODE_NAME = _str("SANDBOX_NODE", "local")
 

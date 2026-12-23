@@ -312,6 +312,80 @@ class SandboxManager:
                 except DockerException:
                     log.warning("could not remove orphan volume %s", volume.name)
 
+    # ---------------------------------------------------------------- drift
+
+    def drift(self, repair: bool = False) -> dict:
+        """Compare the database with what the engine actually holds.
+
+        Startup reconciles once, but a manager that runs for weeks needs the same
+        answer on demand: a container can be removed by hand, by a stray
+        ``docker system prune``, or by a daemon that restarted with a different
+        data root. In all three cases the row stays and every exec on it turns
+        into a 404 that looks like a bug in the manager, not like a missing
+        container.
+
+        Read-only by default. ``repair=True`` runs the same cleanup startup does,
+        which is destructive (it deletes volumes), so it is never implicit.
+        """
+        live = {r["id"]: r for r in self.store.list()}
+        missing: list[dict] = []
+        orphans: list[str] = []
+        orphan_volumes: list[str] = []
+        try:
+            for record in live.values():
+                try:
+                    self.client.containers.get(record["container_id"])
+                except NotFound:
+                    missing.append({
+                        "id": record["id"],
+                        "name": record["name"],
+                        "container_id": record["container_id"],
+                        "expires_at": record["expires_at"],
+                    })
+            for container in self.client.containers.list(
+                all=True, filters={"label": f"{MANAGED_LABEL}=true"}
+            ):
+                owner = (container.labels or {}).get(SANDBOX_LABEL)
+                if owner and owner not in live:
+                    orphans.append(container.name)
+            for volume in self.client.volumes.list(filters={"label": f"{MANAGED_LABEL}=true"}):
+                owner = (volume.attrs.get("Labels") or {}).get(SANDBOX_LABEL)
+                if owner and owner not in live:
+                    orphan_volumes.append(volume.name)
+        except DockerException as exc:
+            raise SandboxError(f"cannot inspect the docker engine: {scrub(exc)}", 500) from exc
+        report = {
+            "checked_at": time.time(),
+            "sandboxes": len(live),
+            "missing": missing,
+            "orphan_containers": sorted(orphans),
+            "orphan_volumes": sorted(orphan_volumes),
+            "drifted": bool(missing or orphans or orphan_volumes),
+            "repaired": False,
+        }
+        if repair and report["drifted"]:
+            self._reconcile()
+            self._sweep_orphan_containers()
+            self._sweep_orphan_volumes()
+            report["repaired"] = True
+            log.warning(
+                "drift repaired: %d missing rows, %d orphan containers, %d orphan volumes",
+                len(missing), len(orphans), len(orphan_volumes),
+            )
+        self._last_drift = {
+            "checked_at": report["checked_at"],
+            "sandboxes": report["sandboxes"],
+            "missing": len(missing),
+            "orphan_containers": len(orphans),
+            "orphan_volumes": len(orphan_volumes),
+            "drifted": report["drifted"],
+        }
+        return report
+
+    def last_drift(self) -> Optional[dict]:
+        """The GC loop's last look, or None when it has not run yet."""
+        return getattr(self, "_last_drift", None)
+
     @staticmethod
     def _is_mutable(ref: str) -> bool:
         """True when ``ref`` points at a tag that can move (`:latest`, or no tag at all)."""
@@ -1387,6 +1461,7 @@ class SandboxManager:
         last_idle = 0.0
         last_backup = 0.0
         last_disk = 0.0
+        last_drift = 0.0
         while True:
             try:
                 await asyncio.to_thread(self.collect_garbage)
@@ -1394,6 +1469,23 @@ class SandboxManager:
                 if now - last_idle >= config.IDLE_CHECK:
                     await asyncio.to_thread(self._idle_sweep)
                     last_idle = now
+                if config.DRIFT_CHECK > 0 and now - last_drift >= config.DRIFT_CHECK:
+                    try:
+                        report = await asyncio.to_thread(
+                            self.drift, config.DRIFT_AUTOREPAIR
+                        )
+                    except SandboxError as exc:
+                        log.warning("drift check skipped: %s", exc)
+                    else:
+                        if report["drifted"]:
+                            notify.alert(
+                                "drift",
+                                missing=len(report["missing"]),
+                                orphan_containers=len(report["orphan_containers"]),
+                                orphan_volumes=len(report["orphan_volumes"]),
+                                repaired=report["repaired"],
+                            )
+                    last_drift = now
                 if config.DISK_WARN_PERCENT > 0 and now - last_disk >= 300:
                     report = await asyncio.to_thread(self.disk_report)
                     if report.get("disk_pressure"):

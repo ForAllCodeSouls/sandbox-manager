@@ -132,6 +132,9 @@ _HELP = {
     "sandbox_manager_jobs_pending": "Jobs waiting for a worker",
     "sandbox_manager_jobs_inflight": "Jobs currently running",
     "sandbox_manager_jobs_failed": "Jobs that ended in failure",
+    "sandbox_manager_drift_missing": "Sandbox rows whose container no longer exists",
+    "sandbox_manager_drift_orphan_containers": "Managed containers with no database row",
+    "sandbox_manager_drift_orphan_volumes": "Managed volumes owned by a gone sandbox",
     "sandbox_manager_request_seconds": "Wall time spent serving a request, by path family",
 }
 

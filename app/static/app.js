@@ -770,6 +770,55 @@
   }
 
   /* ------------------------------------------------------------ maintenance */
+  function driftLine(block) {
+    // "一致" is the only good answer; anything else names the three ways the
+    // database and the engine can disagree.
+    if (!block) return "—";
+    const s = block.summary;
+    if (!s) return "还没扫过（每 " + Math.round((block.check_seconds || 0) / 60) + " 分钟自动扫一次）";
+    if (!s.drifted) return s.repaired ? "已修复 · 看护 " + s.sandboxes + " 个沙箱" : "一致 · 看护 " + s.sandboxes + " 个沙箱";
+    const bits = [];
+    if (s.missing && s.missing.length) bits.push(s.missing.length + " 个沙箱的容器不见了");
+    if (s.orphan_containers && s.orphan_containers.length) bits.push(s.orphan_containers.length + " 个无主容器");
+    if (s.orphan_volumes && s.orphan_volumes.length) bits.push(s.orphan_volumes.length + " 个无主卷");
+    return "漂移：" + bits.join(" · ") + (block.autorepair ? "（自动修复已开）" : "（未自动修复）");
+  }
+
+  function driftVerdict(report) {
+    if (!report.drifted) {
+      return report.repaired
+        ? { text: "修好了：现在 " + report.sandboxes + " 个沙箱，容器、卷、记录三方对得上", tone: "ok" }
+        : { text: "一致：" + report.sandboxes + " 个沙箱，容器、卷、记录三方对得上", tone: "ok" };
+    }
+    const bits = [];
+    report.missing.forEach((m) => bits.push(m.name + " → " + m.id + " 的容器不存在"));
+    report.orphan_containers.forEach((n) => bits.push("无主容器 " + n));
+    report.orphan_volumes.forEach((n) => bits.push("无主卷 " + n));
+    return {
+      text: (report.repaired ? "已修复：" : "发现漂移（还没动）：") + bits.join("；"),
+      tone: report.repaired ? "ok" : "warn",
+    };
+  }
+
+  let driftLast = null;
+
+  async function runDrift(repair) {
+    const out = $("driftOut");
+    out.style.color = "var(--muted)";
+    out.textContent = repair ? "正在修复（会删除无主卷）…" : "正在比对数据库和 docker…";
+    try {
+      const report = await api("/api/maintenance/reconcile" + (repair ? "?repair=true" : ""), { method: "POST", json: {} });
+      driftLast = report;
+      const verdict = driftVerdict(report);
+      out.style.color = verdict.tone === "ok" ? "var(--green)" : "var(--amber)";
+      out.textContent = verdict.text;
+      loadMaint();
+    } catch (err) {
+      out.style.color = "var(--red)";
+      out.textContent = "自检失败：" + err.message;
+    }
+  }
+
   async function loadMaint() {
     const table = $("maintTable");
     table.textContent = "加载中（docker df 需要几秒）…";
@@ -794,6 +843,7 @@
             (res.metric_history.last_sample_at ? " · 最近 " + clockTime(res.metric_history.last_sample_at) : "")
           : "关闭"],
         ["备份", res.backups && res.backups.enabled ? "每 " + Math.round(res.backups.interval_seconds / 3600) + " 小时 · 保留 " + res.backups.keep + " 份 · 现有 " + res.backups.items.length : "关闭"],
+        ["漂移", driftLine(res.drift)],
       ];
       rows.forEach(function (pair) {
         try {
@@ -903,6 +953,11 @@
   $("btnMaint").onclick = () => { open("ovMaint"); loadMaint(); loadBackups(); };
   $("btnPruneDry").onclick = () => runPrune(true);
   $("btnPruneNow").onclick = () => runPrune(false);
+  $("btnDriftCheck").onclick = () => runDrift(false);
+  $("btnDriftRepair").onclick = () => {
+    if (!confirm("修复会删掉没有记录对应的容器和卷，卷里的数据不会回来。继续？")) return;
+    runDrift(true);
+  };
 
   /* ------------------------------------------------------------ stats */
   let statsTimer = null;
