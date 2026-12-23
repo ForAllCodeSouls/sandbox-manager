@@ -409,10 +409,20 @@ def prometheus(request: Request) -> Response:
     extra = {
         "sandbox_manager_sandboxes": totals["total"],
         "sandbox_manager_sandboxes_running": totals["running"],
+        "sandbox_manager_sandboxes_paused": totals.get("paused", 0),
         "sandbox_manager_jobs_pending": jobs.pending(),
         "sandbox_manager_jobs_inflight": jobs.inflight(),
         "sandbox_manager_jobs_failed": jobs.failed(),
     }
+    try:
+        snaps = manager.store.snapshot_stats()
+        extra["sandbox_manager_snapshots_stored"] = snaps["count"]
+        extra["sandbox_manager_snapshots_bytes"] = snaps["bytes"]
+        # Rows written before 1.6.6 have no digest; a non-zero value here is the
+        # operator's cue to re-snapshot the ones that matter.
+        extra["sandbox_manager_snapshots_without_digest"] = snaps["unsigned"]
+    except Exception:  # noqa: BLE001
+        log.debug("metrics: could not aggregate snapshots", exc_info=True)
     try:
         extra["sandbox_manager_backup_age_seconds"] = manager.backup_age()
     except Exception:  # noqa: BLE001
@@ -1040,9 +1050,19 @@ def cancel_job(job_id: str) -> dict:
 
 
 @app.get("/api/metrics/history", dependencies=[Depends(require_read)])
-def metrics_history(points: int = Query(default=120, ge=1, le=720)) -> dict:
-    """The in-process ring buffer the console draws its sparklines from."""
-    return history.series(points)
+def metrics_history(request: Request, response: Response, points: int = Query(default=120, ge=1, le=720)):
+    """The in-process ring buffer the console draws its sparklines from.
+
+    The ring only moves once per sample interval, so the console polls it far
+    more often than it changes; the validator makes the repeated polls free.
+    """
+    payload = history.series(points)
+    tag = _etag(payload)
+    response.headers["ETag"] = tag
+    response.headers["Cache-Control"] = "private, no-cache"
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304)
+    return payload
 
 
 @app.get("/api/snapshots/{snap_id}/download", dependencies=[Depends(require_admin)])
@@ -1109,6 +1129,7 @@ def maintenance_report() -> dict:
             "dir": config.RECORD_DIR,
             "count": len(manager.recordings()),
         },
+        "snapshots": manager.store.snapshot_stats(),
         "side_channels": notify.sink_state(),
         "metric_history": {
             "enabled": ring["enabled"],

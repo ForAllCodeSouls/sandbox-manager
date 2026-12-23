@@ -760,6 +760,16 @@ class Store:
             rows = self._conn.execute(query, args).fetchall()
         return [dict(r) for r in rows]
 
+    def snapshot_stats(self) -> dict:
+        """One aggregate row instead of walking every snapshot on each scrape."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes, "
+                "COALESCE(SUM(CASE WHEN sha256 IS NULL THEN 1 ELSE 0 END), 0) AS unsigned "
+                "FROM snapshots"
+            ).fetchone()
+        return {"count": int(row["count"]), "bytes": int(row["bytes"]), "unsigned": int(row["unsigned"])}
+
     def get_snapshot(self, snap_id: str) -> Optional[dict]:
         with self._lock:
             row = self._conn.execute("SELECT * FROM snapshots WHERE id = ?", (snap_id,)).fetchone()

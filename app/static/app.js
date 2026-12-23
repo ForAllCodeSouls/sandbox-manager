@@ -1553,7 +1553,9 @@
   async function loadHistory() {
     if (SHARE_MODE) return;
     try {
-      const res = await api("/api/metrics/history?points=90");
+      const res = await api("/api/metrics/history?points=90", { etag: true });
+      // 304: same samples as last poll, the canvas already shows them.
+      if (res === NOT_MODIFIED) return;
       if (res && res.enabled === false) {
         // Sampling turned off server-side (SANDBOX_HISTORY_INTERVAL=0): three
         // permanently flat lines would be a lie, so the strip goes away.

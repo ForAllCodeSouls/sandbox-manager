@@ -38,7 +38,8 @@ curl -s $API/api/info -H "Authorization: Bearer $KEY" | jq '{version, node, call
 | `sandbox_manager_requests_total` | counter | 按 `method` / `status`（`2xx`…）计数 |
 | `sandbox_manager_request_seconds_bucket{path,method}` | histogram | 12 个桶（`0.005`…`30`）+ `_sum` / `_count`；`path` 是掩码后的路径形状，`/api/sandboxes/<id>/files` 变成 `/api/sandboxes/:id/files` |
 | `sandbox_manager_auth_failures_total` | counter | 401 / 403 / 429 |
-| `sandbox_manager_sandboxes{,_running}` / `_jobs_*` | gauge | 当前沙箱数与任务队列水位 |
+| `sandbox_manager_sandboxes{,_running,_paused}` / `_jobs_*` | gauge | 当前沙箱数（按 docker 状态拆 running / paused）、任务队列水位 |
+| `sandbox_manager_snapshots_stored` / `_bytes` / `_without_digest` | gauge | 快照档案数量、总字节、以及 1.6.6 之前没记摘要的老档数量 |
 
 ```promql
 histogram_quantile(0.95, sum by (le) (rate(sandbox_manager_request_seconds_bucket[5m])))

@@ -421,6 +421,11 @@ def main() -> None:
     check("metrics count requests", "sandbox_manager_requests_total{" in r.text)
     r = api.get("/metrics?key=test-key")
     check("metrics expose the job queue", "sandbox_manager_jobs_pending" in r.text)
+    check("metrics expose the snapshot store",
+          "sandbox_manager_snapshots_stored " in r.text
+          and "sandbox_manager_snapshots_without_digest " in r.text, r.text[:200])
+    check("metrics break sandboxes down by docker state",
+          "sandbox_manager_sandboxes_paused " in r.text, r.text[:200])
     check("metrics accept ?key= for scrapers", r.status_code == 200 and "sandbox_manager_up 1" in r.text)
     r = api.get("/metrics", headers={"X-API-Key": "test-key"})
     check("metrics expose a latency histogram",
@@ -627,6 +632,15 @@ def main() -> None:
                                                    params={"points": 1}).json()["count"] == 1)
     check("history refuses a silly point count",
           api.get("/api/metrics/history", headers=AUTH, params={"points": 9999}).status_code == 422)
+    probe = api.get("/api/metrics/history", headers=AUTH, params={"points": 5})
+    hist_tag = probe.headers.get("etag")
+    check("history carries an etag", bool(hist_tag), str(probe.headers)[:160])
+    again = api.get("/api/metrics/history", headers={**AUTH, "If-None-Match": hist_tag},
+                    params={"points": 5})
+    check("an unchanged history answers 304 with no body",
+          again.status_code == 304 and again.content == b"", "%s %r" % (again.status_code, again.content[:40]))
+    check("maintenance aggregates the snapshot store",
+          isinstance(api.get("/api/maintenance", headers=AUTH).json().get("snapshots"), dict))
     check("maintenance reports the history cadence",
           api.get("/api/maintenance", headers=AUTH).json()["metric_history"]["enabled"] is True)
     maint_hist = api.get("/api/maintenance", headers=AUTH).json()["metric_history"]

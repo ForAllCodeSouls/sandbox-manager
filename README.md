@@ -547,6 +547,8 @@ curl -s -X POST $API/api/sandboxes \
 
 `/metrics` 里除了计数器和 gauge，还有一条自研的耗时直方图 `sandbox_manager_request_seconds`：0.005 到 30 秒共 12 个桶，外加 `_sum` / `_count`，标准的 `histogram_quantile(0.95, ...)` 直接能算。它的 `path` 标签只取路径的**固定形状**（`/api/sandboxes/:id/files`），沙箱 id 一律替换成 `:id`——否则每个沙箱都会长出一条新时间线，Prometheus 的基数会被拖爆。埋点用的桶阶梯是写死的，所以序列数只随端点数量增长，不随流量增长。
 
+快照也有自己的三条 gauge：`sandbox_manager_snapshots_stored`、`_bytes`、`_without_digest`。最后一条是给 1.6.6 之前建的档用的——那些行没有 `sha256`，恢复时只能跳过校验；这个数不为 0 就说明该重新打一份了。三个数都来自一条 `SELECT COUNT/SUM` 聚合，不会因为快照多是去扫表。
+
 ### 7.6 快照、录制与备份
 
 | 变量 | 默认 | 说明 |
