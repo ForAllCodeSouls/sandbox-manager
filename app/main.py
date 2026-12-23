@@ -91,6 +91,12 @@ INDEX_HTML = STATIC_DIR / "index.html"
 
 _redirect = tlsutil.RedirectServer()
 
+# Job handlers are registered by kind, not passed in at submit time, so a job
+# that was still queued when the manager restarted can be rebuilt from its saved
+# payload instead of turning into "interrupted by manager restart".
+jobs.register("snapshot", manager.snapshot_create)
+jobs.register("restore", manager.snapshot_restore)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -982,7 +988,7 @@ def create_snapshot(
     metrics.inc("sandbox_manager_snapshots_total")
     if background:
         try:
-            job_id = jobs.submit("snapshot", manager.snapshot_create, sid, req.label)
+            job_id = jobs.submit("snapshot", payload={"sid": sid, "label": req.label})
         except jobs.QueueFull as exc:
             raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "60"}) from exc
         return JSONResponse({"job_id": job_id, "state": "queued"}, status_code=202)
@@ -995,7 +1001,7 @@ def restore_snapshot(
 ) -> Response:
     if background:
         try:
-            job_id = jobs.submit("restore", manager.snapshot_restore, sid, req.snapshot_id)
+            job_id = jobs.submit("restore", payload={"sid": sid, "snap_id": req.snapshot_id})
         except jobs.QueueFull as exc:
             raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "60"}) from exc
         return JSONResponse({"job_id": job_id, "state": "queued"}, status_code=202)
@@ -1057,6 +1063,26 @@ def cancel_job(job_id: str) -> dict:
     except jobs.NotCancellable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return job
+
+
+@app.post("/api/jobs/{job_id}/retry", status_code=202, dependencies=[Depends(require_write)])
+def retry_job(job_id: str) -> dict:
+    """Re-run a finished job from its saved payload, as a new job.
+
+    A failed snapshot is usually a transient volume hiccup, not a bad request, so
+    the caller should not have to remember which sandbox and label it used. Jobs
+    submitted before the payload column existed have nothing to rebuild from and
+    answer 409 with that reason.
+    """
+    try:
+        job = jobs.retry(job_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="job not found") from exc
+    except jobs.QueueFull as exc:
+        raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "60"}) from exc
+    except (jobs.NotCancellable, jobs.NotRetryable) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"job_id": job["id"], "state": job["state"], "kind": job["kind"]}
 
 
 @app.get("/api/metrics/history", dependencies=[Depends(require_read)])

@@ -188,6 +188,7 @@ curl -s -X POST $API/api/sandboxes/$SID/clone -H "Authorization: Bearer $KEY" \
 | GET | `/api/jobs?state=queued,running` | read | 按状态过滤（逗号分隔，服务端筛，`kind=` 同理） |
 | GET | `/api/jobs/{id}` | read | 单任务详情和结果 |
 | POST | `/api/jobs/{id}/cancel` | write | 撤回一个 `queued` 任务；非 queued → 409，不存在 → 404 |
+| POST | `/api/jobs/{id}/retry` | write | 按存档参数重跑一个已结束（done / failed / cancelled）的任务，返回 202 + 新 `job_id`；没跑完 → 409，没存参数 → 409 |
 
 两个列表端点都按内容算 `ETag`（对 JSON 值做 sort_keys 后 sha256，取前 32 位），`Cache-Control: private, no-cache`：
 
@@ -204,12 +205,28 @@ curl -s -o /dev/null -w '%{http_code}\n' $API/api/sandboxes \
 ```json
 {"total": 12, "inflight": 1,
  "counts": {"queued": 1, "running": 0, "done": 9, "failed": 2, "cancelled": 0},
- "finished_avg_seconds": 4.8, "finished_median_seconds": 3.1}
+ "finished_avg_seconds": 4.8, "finished_median_seconds": 3.1, "resumed": 0}
 ```
 
-`count` 依旧表示「这次返回了几行」；`summary.total` 是内存里保留的全部任务数（最多 `MAX_JOBS=200` 条已结束记录）。耗时只统计 `done` / `failed`，撤回的任务不计入——它们没干活。`?kind=snapshot` 只筛 `items`，`summary` 始终是全局的。
+`count` 依旧表示「这次返回了几行」；`summary.total` 是内存里保留的全部任务数（最多 `MAX_JOBS=200` 条已结束记录）。耗时只统计 `done` / `failed`，撤回的任务不计入——它们没干活。`?kind=snapshot` 只筛 `items`，`summary` 始终是全局的。`resumed` 是「管理器重启时被自动接回来的那条」的条数。
+
+每个任务对象除了 `id / kind / state / created_at / started_at / finished_at / result / error`，还有三个跟崩溃恢复有关的字段：
+
+| 字段 | 含义 |
+|---|---|
+| `payload` | 重建这个任务的参数（如 `{"sid":"sbx-1a2b","label":"before-upgrade"}`）；老任务没有就是 `null`，这种任务不能重试 |
+| `attempts` | 被重启接回过几次；达到 `MAX_RESUME=1` 就判定为毒任务，不再自动重跑 |
+| `resumed` | 本次是不是重启后接回来的 |
 
 `snapshots`、`restore` 支持 `?async=true`，返回 202 + `job_id`。任务队列有背压：排队超过 `SANDBOX_JOB_MAX_PENDING`（默认 32）直接 429，并带 `Retry-After: 60`。
+
+**重启会接回来。** 任务提交时把参数按 JSON 存进 sqlite；管理器重启时（升级、`POST /api/update`、容器被重建），凡是还停在 `queued` / `running` 且有参数、`kind` 也有注册处理函数的任务，会用同一个 `id` 重新排队一次，`attempts` +1。同一条任务连续撞两次重启就停在 `failed`（`interrupted by manager restart`），不再重跑——否则一个必然崩的参数会变成无限重启循环。没有参数的老任务、以及没有注册处理函数的 `kind`，同样直接标 `failed`，不会假装还在跑。
+
+```bash
+# 失败的重跑一次（参数是存档里的，不用再记沙箱和标签）
+curl -s -X POST $API/api/jobs/<job_id>/retry -H "Authorization: Bearer $KEY" | jq .
+# {"job_id": "9f3c1d2a8b04", "state": "queued", "kind": "snapshot"}
+```
 
 撤回只对排队中的任务有效：`state` 变 `cancelled`，`error` 写 `cancelled by caller before it started`，worker 取到它时会直接跳过，不会碰卷。已经在跑的不给撤——写了一半的 tar 比多等几秒更糟。
 

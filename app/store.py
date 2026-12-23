@@ -128,7 +128,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     started_at  REAL,
     finished_at REAL,
     result_json TEXT,
-    error       TEXT
+    error       TEXT,
+    payload_json TEXT,                     -- kwargs to rebuild the job after a restart
+    attempts    INTEGER NOT NULL DEFAULT 0 -- restarts survived / retries taken
 );
 """
 
@@ -206,6 +208,15 @@ class Store:
         if "sha256" not in snap_columns:
             # Older rows keep NULL: "digest never recorded", not "digest matches".
             self._conn.execute("ALTER TABLE snapshots ADD COLUMN sha256 TEXT")
+        job_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(jobs)")}
+        if "payload_json" not in job_columns:
+            # Without the payload a queued job cannot be rebuilt after a
+            # restart; the column is additive so old rows just read as NULL.
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN payload_json TEXT")
+        if "attempts" not in job_columns:
+            self._conn.execute(
+                "ALTER TABLE jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
+            )
         self._audit_head = self._read_audit_head()
         # The database holds ssh keys and share-token hashes: owner-only.
         try:
@@ -272,10 +283,13 @@ class Store:
         with self._lock:
             self._conn.execute(
                 "INSERT INTO jobs (id, kind, state, created_at, started_at, finished_at, "
-                "result_json, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "result_json, error, payload_json, attempts) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET state=excluded.state, "
                 "started_at=excluded.started_at, finished_at=excluded.finished_at, "
-                "result_json=excluded.result_json, error=excluded.error",
+                "result_json=excluded.result_json, error=excluded.error, "
+                "payload_json=COALESCE(excluded.payload_json, jobs.payload_json), "
+                "attempts=excluded.attempts",
                 (
                     job["id"],
                     job["kind"],
@@ -285,6 +299,8 @@ class Store:
                     job.get("finished_at"),
                     job.get("result_json"),
                     job.get("error"),
+                    job.get("payload_json"),
+                    int(job.get("attempts") or 0),
                 ),
             )
             self._conn.commit()

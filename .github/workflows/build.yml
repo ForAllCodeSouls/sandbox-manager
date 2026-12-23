@@ -47,6 +47,11 @@ jobs:
           SANDBOX_API_KEY: test-key
         run: python3 tests/test_e2e.py
 
+      - name: Job queue restart/resume test
+        env:
+          SANDBOX_API_KEY: test-key
+        run: python3 tests/test_job_resume.py
+
   security:
     runs-on: ubuntu-latest
     permissions:
