@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=170" />
+<link rel="stylesheet" href="/static/app.css?v=171" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -81,6 +81,8 @@
       <h3>还没有沙箱</h3>
       <div>点右上角「+ 新建沙箱」，或者直接调接口：<br><br>
         <code>POST /api/sandboxes</code> → 拿 id 和 SSH 私钥 → <code>POST /api/sandboxes/{id}/exec</code>
+        <br><br>
+        <button id="btnFirstSandbox" class="primary">＋ 新建第一个沙箱</button>
         <br><br>
         <span class="hint">键盘：<kbd>n</kbd> 新建 · <kbd>r</kbd> 刷新 · <kbd>/</kbd> 或 <kbd>Ctrl</kbd>+<kbd>K</kbd> 命令面板 · <kbd>?</kbd> 快捷键</span>
       </div>
@@ -182,8 +184,10 @@
         <div class="term-input">
           <span class="prompt" id="termPrompt">$</span>
           <input id="termCmd" placeholder="ls -al /workspace" autocomplete="off" spellcheck="false" />
+          <button id="termHistBtn" class="ghost" title="最近 100 条命令（↑ 取最近一条）">历史</button>
           <button id="termRun" class="primary">运行</button>
         </div>
+        <div class="term-hist" id="termHist" hidden></div>
       </div>
       <div class="hint" style="margin-top:10px;color:var(--dim);font-size:11.5px">
         快捷键 Enter 执行 / ↑↓ 翻历史；长跑服务请用 <code style="font-family:var(--mono)">nohup ./srv &gt; /tmp/srv.log 2&gt;&amp;1 &amp;</code>
@@ -478,6 +482,6 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=170"></script>
+<script defer src="/static/app.js?v=171"></script>
 </body>
 </html>

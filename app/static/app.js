@@ -415,7 +415,15 @@
 
     if (!nodes.length) {
       const miss = el("div", "hint", "没有匹配「" + state.filter.trim() + "」的沙箱");
-      miss.style.cssText = "grid-column:1/-1;padding:16px 4px";
+      miss.style.cssText = "grid-column:1/-1;padding:16px 4px;display:flex;gap:10px;align-items:center";
+      const clear = el("button", "tiny", "清除筛选");
+      clear.onclick = () => {
+        state.filter = "";
+        $("filterInput").value = "";
+        renderGrid();
+        $("filterInput").focus();
+      };
+      miss.appendChild(clear);
       nodes.push(miss);
     }
     // replaceChildren keeps the node objects (and their handlers) intact, which
@@ -1059,8 +1067,42 @@
     $("termPrompt").textContent = "sandbox:/workspace $";
     $("termOut").innerHTML = "";
     appendLine("sys", "连接到 " + item.name + "（" + item.status + "），工作目录 /workspace");
+    renderTermHistory();
     open("ovTerm");
     setTimeout(() => $("termCmd").focus(), 60);
+  }
+
+  // A clickable history beats making people hammer ↑: the list shows the newest
+  // 12 with the full text in the title, and picking one fills the box instead of
+  // running it (half of a remembered command is usually an argument away).
+  function renderTermHistory() {
+    const box = $("termHist");
+    const rows = state.history.slice(-12).reverse();
+    box.innerHTML = "";
+    $("termHistBtn").disabled = !state.history.length;
+    if (!state.history.length) { box.hidden = true; return; }
+    rows.forEach((line, index) => {
+      const row = el("button", "term-hist-row", line);
+      row.type = "button";
+      row.title = line;
+      if (index === 0) row.classList.add("newest");
+      row.onclick = () => {
+        $("termCmd").value = line;
+        box.hidden = true;
+        $("termCmd").focus();
+      };
+      box.appendChild(row);
+    });
+    const clear = el("button", "term-hist-row clear", "清空历史");
+    clear.type = "button";
+    clear.onclick = () => {
+      state.history = [];
+      state.histIdx = 0;
+      saveCmdHistory();
+      renderTermHistory();
+      toast("已清空命令历史", "ok");
+    };
+    box.appendChild(clear);
   }
 
   function appendLine(kind, text) {
@@ -1082,6 +1124,7 @@
     if (state.history.length > 100) state.history = state.history.slice(-100);
     state.histIdx = state.history.length;
     saveCmdHistory();
+    if (!$("termHist").hidden) renderTermHistory();
     try {
       const result = await api(execPath(state.current.id), {
         method: "POST",
@@ -1975,6 +2018,9 @@
     await loadTemplates();
     if (state.apiKey) toast("已保存 API Key", "ok");  };
   $("btnNew").onclick = () => open("ovNew");
+  // Same dialog from the empty state: the first thing a new install shows
+  // should be a button, not only a sentence telling you where the button is.
+  $("btnFirstSandbox").onclick = () => open("ovNew");
   $("btnCreate").onclick = createSandbox;
 
   $("btnUpdate").onclick = async () => {
@@ -2048,6 +2094,16 @@
       appendLine("sys", "（屏幕已清空，沙箱里的历史和进程都没动）");
     }
   });
+
+  $("termHistBtn").onclick = () => {
+    const box = $("termHist");
+    if (box.hidden) {
+      renderTermHistory();
+      box.hidden = false;
+    } else {
+      box.hidden = true;
+    }
+  };
 
   const drop = $("dropZone");
   drop.onclick = () => $("filePick").click();

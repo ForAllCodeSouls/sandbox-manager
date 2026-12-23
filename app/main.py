@@ -1016,8 +1016,9 @@ def clone_sandbox(
 
 
 @app.get("/api/jobs", dependencies=[Depends(require_read)])
-def list_jobs(request: Request, response: Response, kind: Optional[str] = None):
-    rows = jobs.listing(kind)
+def list_jobs(request: Request, response: Response, kind: Optional[str] = None,
+              state: Optional[str] = None):
+    rows = jobs.listing(kind, state)
     # ``count`` keeps its old meaning (rows in this answer); ``summary`` is the
     # new, per-state view the console header reads.
     payload = {"items": rows, "count": len(rows), "summary": jobs.summary()}

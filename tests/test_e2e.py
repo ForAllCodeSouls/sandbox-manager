@@ -680,6 +680,13 @@ def main() -> None:
         summary = api.get("/api/jobs", headers=AUTH).json()["summary"]
         check("jobs answer carries a per-state summary",
               summary["total"] >= len(held) and summary["counts"]["queued"] >= 1, str(summary))
+        only_queued = api.get("/api/jobs", headers=AUTH, params={"state": "queued"}).json()
+        check("?state= filters server-side",
+              all(j["state"] == "queued" for j in only_queued["items"]) and only_queued["count"] >= 1,
+              str(only_queued)[:160])
+        two_states = api.get("/api/jobs", headers=AUTH, params={"state": "queued,running"}).json()
+        check("?state= accepts a list",
+              all(j["state"] in ("queued", "running") for j in two_states["items"]), str(two_states)[:160])
         check("the summary inflight equals queued plus running",
               summary["inflight"] == summary["counts"]["queued"] + summary["counts"]["running"], str(summary))
         check("summary durations are numbers or null",

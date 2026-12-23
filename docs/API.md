@@ -185,6 +185,7 @@ curl -s -X POST $API/api/sandboxes/$SID/clone -H "Authorization: Bearer $KEY" \
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
 | GET | `/api/jobs` | read | 任务列表（排队 / 运行 / 完成 / 失败 / 已撤回）+ `summary` 汇总；同样带 `ETag` / `304` |
+| GET | `/api/jobs?state=queued,running` | read | 按状态过滤（逗号分隔，服务端筛，`kind=` 同理） |
 | GET | `/api/jobs/{id}` | read | 单任务详情和结果 |
 | POST | `/api/jobs/{id}/cancel` | write | 撤回一个 `queued` 任务；非 queued → 409，不存在 → 404 |
 
