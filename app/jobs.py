@@ -170,11 +170,15 @@ def get(job_id: str) -> Optional[dict]:
         return dict(job) if job else None
 
 
-def listing(kind: Optional[str] = None) -> list[dict]:
+def listing(kind: Optional[str] = None, state: Optional[str] = None) -> list[dict]:
     with _LOCK:
         rows = [dict(j) for j in _JOBS.values()]
     if kind:
         rows = [r for r in rows if r["kind"] == kind]
+    if state:
+        # Comma separated so `?state=queued,running` is one round trip.
+        wanted = {part.strip() for part in state.split(",") if part.strip()}
+        rows = [r for r in rows if r["state"] in wanted]
     rows.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
     return rows
 

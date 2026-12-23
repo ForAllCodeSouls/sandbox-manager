@@ -4,6 +4,11 @@
   const SHARE_MODE = location.pathname.startsWith("/s/");
   const SHARE_TOKEN = SHARE_MODE ? decodeURIComponent(location.pathname.split("/")[2] || "") : null;
 
+  // Declared before `state`: loadCmdHistory() runs inside that object literal,
+  // and a const read from its temporal dead zone throws — which the loader's own
+  // try/catch swallowed, so the saved history silently came back empty.
+  const CMD_HISTORY_KEY = "sbx_cmd_history";
+
   const state = {
     apiKey: localStorage.getItem("sbx_key") || "",
     list: [],
@@ -34,8 +39,6 @@
 
   // The 命令 box is used in bursts ("docker ps", "ls -al", curl probes). Keeping
   // the last 100 lines in localStorage costs nothing and saves retyping.
-  const CMD_HISTORY_KEY = "sbx_cmd_history";
-
   function loadCmdHistory() {
     try {
       const raw = JSON.parse(localStorage.getItem(CMD_HISTORY_KEY) || "[]");
@@ -56,10 +59,16 @@
     constructor(message, status) { super(message); this.status = status; }
   }
 
+  // Returned by api() when the server answered 304: the caller keeps whatever it
+  // already had instead of parsing an empty body as a failure.
+  const NOT_MODIFIED = { notModified: true };
+  const ETAGS = {};
+
   async function api(path, opts = {}) {
-    const { method = "GET", json, body, raw = false, admin = true } = opts;
+    const { method = "GET", json, body, raw = false, admin = true, etag = false, meta = null } = opts;
     const headers = {};
     if (admin && state.apiKey) headers["Authorization"] = "Bearer " + state.apiKey;
+    if (etag && ETAGS[path]) headers["If-None-Match"] = ETAGS[path];
     let payload;
     if (json !== undefined) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(json); }
     else if (body !== undefined) { headers["Content-Type"] = "application/octet-stream"; payload = body; }
@@ -72,6 +81,7 @@
     try {
       res = await fetch(path, {
         method, headers, body: payload, credentials: "same-origin",
+        cache: "no-store",
         signal: controller ? controller.signal : undefined
       });
     } catch (err) {
@@ -83,12 +93,29 @@
     } finally {
       if (timer) clearTimeout(timer);
     }
+    const tag = res.headers.get("etag");
+    if (meta) { meta.status = res.status; meta.etag = tag || ""; }
     if (res.status === 401) throw new ApiError("API Key 无效或未填写", 401);
+    if (res.status === 304) {
+      if (tag) ETAGS[path] = tag;
+      return NOT_MODIFIED;
+    }
     if (!res.ok) {
       let detail = res.statusText;
-      try { const j = await res.json(); if (j && j.detail) detail = j.detail; } catch (e) {}
-      throw new ApiError(detail, res.status);
+      let rid = res.headers.get("x-request-id") || "";
+      try {
+        const j = await res.json();
+        if (j && j.detail) detail = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+        if (j && j.request_id) rid = j.request_id;
+      } catch (e) {}
+      const err = new ApiError(detail, res.status);
+      err.requestId = rid;
+      // Server-side faults are the ones the user has to quote to an operator;
+      // 4xx messages are usually self-explanatory and stay clean.
+      if (rid && res.status >= 500) err.message = detail + "（追踪号 " + rid + "）";
+      throw err;
     }
+    if (etag && tag) ETAGS[path] = tag;
     if (raw) return res;
     if (res.status === 204) return null;
     const ct = res.headers.get("content-type") || "";
@@ -334,10 +361,18 @@
     return card;
   }
 
+  // Everything a card shows. If none of it moved, the node is reused as-is, so
+  // the 15s poll no longer throws away the DOM under the user's pointer.
+  function cardSig(item) {
+    return [
+      item.id, item.name, item.status, item.cpus, item.memory,
+      (item.ssh && item.ssh.port) || "", item.expires_at || ""
+    ].join("\u0001");
+  }
+
   function renderGrid() {
     const grid = $("grid");
     const previous = new Set(state.renderedIds || []);
-    grid.innerHTML = "";
     const query = (state.filter || "").trim().toLowerCase();
     const visible = query
       ? state.list.filter((item) =>
@@ -347,6 +382,8 @@
     $("filters").hidden = !state.list.length;
     $("filterCount").textContent = query ? visible.length + " / " + state.list.length + " 个匹配" : "";
     if (!state.list.length) {
+      grid.innerHTML = "";
+      state.cards = new Map();
       $("empty").hidden = false;
       $("stats").hidden = true;
       $("trend").hidden = true;
@@ -356,12 +393,44 @@
     $("stats").hidden = false;
     if (spark.points.length) $("trend").hidden = false;
     state.renderedIds = state.list.map((s) => s.id);
-    if (!visible.length) {
+
+    // Keyed reconciliation: reuse the card node while its signature holds,
+    // rebuild only the ones that actually changed, then replaceChildren() to put
+    // them in order. Focus, hover state and any open child menu survive a poll.
+    const cards = state.cards || (state.cards = new Map());
+    const nodes = [];
+    visible.forEach((item) => {
+      const sig = cardSig(item);
+      const cached = cards.get(item.id);
+      if (cached && cached.sig === sig) {
+        nodes.push(cached.node);
+        return;
+      }
+      const node = cardFor(item, !previous.has(item.id));
+      cards.set(item.id, { sig: sig, node: node });
+      nodes.push(node);
+    });
+    const alive = new Set(state.list.map((s) => s.id));
+    Array.from(cards.keys()).forEach((id) => { if (!alive.has(id)) cards.delete(id); });
+
+    if (!nodes.length) {
       const miss = el("div", "hint", "没有匹配「" + state.filter.trim() + "」的沙箱");
-      miss.style.cssText = "grid-column:1/-1;padding:16px 4px";
-      grid.appendChild(miss);
+      miss.style.cssText = "grid-column:1/-1;padding:16px 4px;display:flex;gap:10px;align-items:center";
+      const clear = el("button", "tiny", "清除筛选");
+      clear.onclick = () => {
+        state.filter = "";
+        $("filterInput").value = "";
+        renderGrid();
+        $("filterInput").focus();
+      };
+      miss.appendChild(clear);
+      nodes.push(miss);
     }
-    visible.forEach((item) => grid.appendChild(cardFor(item, !previous.has(item.id))));
+    // replaceChildren keeps the node objects (and their handlers) intact, which
+    // innerHTML="" + appendChild would not.
+    if (typeof grid.replaceChildren === "function") grid.replaceChildren(...nodes);
+    else { grid.innerHTML = ""; nodes.forEach((node) => grid.appendChild(node)); }
+
     const running = state.list.filter((s) => s.status === "running").length;
     $("statRunning").innerHTML = running + "<span>个</span>";
     $("statTotal").innerHTML = state.list.length + "<span>个</span>";
@@ -409,9 +478,13 @@
         renderGrid();
         setConn(true, "分享模式");
       } else {
-        const list = await api("/api/sandboxes");
-        state.list = list;
-        renderGrid();
+        const list = await api("/api/sandboxes", { etag: true });
+        // 304 means the list is byte-identical to what is on screen: skip the
+        // re-render entirely rather than rebuilding the same cards.
+        if (list !== NOT_MODIFIED) {
+          state.list = list;
+          renderGrid();
+        }
         setConn(true, "已连接");
       }
       if (state.down) {
@@ -608,11 +681,21 @@
       const res = await api("/api/sandboxes/" + snaps.item.id + "/snapshots");
       const rows = res.items || [];
       if (!rows.length) { table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有快照。</div>'; return; }
+      const head = el("tr", "jobs-head");
+      ["创建时间", "标签", "大小", "摘要", "操作"].forEach((text) => {
+        head.appendChild(el("td", text === "大小" || text === "摘要" || text === "操作" ? "num" : "", text));
+      });
+      table.appendChild(head);
       rows.slice().reverse().forEach((row) => {
         const tr = el("tr");
         tr.appendChild(el("td", "name", new Date(row.created_at * 1000).toLocaleString()));
         tr.appendChild(el("td", "", (row.label || "—") + (row.remote ? " · S3" : "")));
         tr.appendChild(el("td", "num", fmtBytes(row.size_bytes)));
+        const dig = el("td", "num name", row.sha256 ? row.sha256.slice(0, 10) : "—");
+        dig.title = row.sha256
+          ? "sha256 " + row.sha256 + "\n恢复前会重新校验，不一致就拒绝覆盖"
+          : "早期快照没有记录摘要，恢复时跳过校验";
+        tr.appendChild(dig);
         const ops = el("td", "num");
         const restore = el("button", "tiny", "恢复");
         restore.onclick = async () => {
@@ -984,8 +1067,42 @@
     $("termPrompt").textContent = "sandbox:/workspace $";
     $("termOut").innerHTML = "";
     appendLine("sys", "连接到 " + item.name + "（" + item.status + "），工作目录 /workspace");
+    renderTermHistory();
     open("ovTerm");
     setTimeout(() => $("termCmd").focus(), 60);
+  }
+
+  // A clickable history beats making people hammer ↑: the list shows the newest
+  // 12 with the full text in the title, and picking one fills the box instead of
+  // running it (half of a remembered command is usually an argument away).
+  function renderTermHistory() {
+    const box = $("termHist");
+    const rows = state.history.slice(-12).reverse();
+    box.innerHTML = "";
+    $("termHistBtn").disabled = !state.history.length;
+    if (!state.history.length) { box.hidden = true; return; }
+    rows.forEach((line, index) => {
+      const row = el("button", "term-hist-row", line);
+      row.type = "button";
+      row.title = line;
+      if (index === 0) row.classList.add("newest");
+      row.onclick = () => {
+        $("termCmd").value = line;
+        box.hidden = true;
+        $("termCmd").focus();
+      };
+      box.appendChild(row);
+    });
+    const clear = el("button", "term-hist-row clear", "清空历史");
+    clear.type = "button";
+    clear.onclick = () => {
+      state.history = [];
+      state.histIdx = 0;
+      saveCmdHistory();
+      renderTermHistory();
+      toast("已清空命令历史", "ok");
+    };
+    box.appendChild(clear);
   }
 
   function appendLine(kind, text) {
@@ -1007,6 +1124,7 @@
     if (state.history.length > 100) state.history = state.history.slice(-100);
     state.histIdx = state.history.length;
     saveCmdHistory();
+    if (!$("termHist").hidden) renderTermHistory();
     try {
       const result = await api(execPath(state.current.id), {
         method: "POST",
@@ -1478,7 +1596,9 @@
   async function loadHistory() {
     if (SHARE_MODE) return;
     try {
-      const res = await api("/api/metrics/history?points=90");
+      const res = await api("/api/metrics/history?points=90", { etag: true });
+      // 304: same samples as last poll, the canvas already shows them.
+      if (res === NOT_MODIFIED) return;
       if (res && res.enabled === false) {
         // Sampling turned off server-side (SANDBOX_HISTORY_INTERVAL=0): three
         // permanently flat lines would be a lie, so the strip goes away.
@@ -1710,7 +1830,8 @@
   async function loadJobs() {
     const table = $("jobsTable");
     try {
-      const res = await api("/api/jobs");
+      const res = await api("/api/jobs", { etag: true });
+      if (res === NOT_MODIFIED) return;  // nothing moved since the last poll
       const summary = res.summary || null;
       const all = res.items || [];
       const rows = (jobsView.filter === "all" ? all : all.filter((j) => j.state === jobsView.filter)).slice(0, 40);
@@ -1897,6 +2018,9 @@
     await loadTemplates();
     if (state.apiKey) toast("已保存 API Key", "ok");  };
   $("btnNew").onclick = () => open("ovNew");
+  // Same dialog from the empty state: the first thing a new install shows
+  // should be a button, not only a sentence telling you where the button is.
+  $("btnFirstSandbox").onclick = () => open("ovNew");
   $("btnCreate").onclick = createSandbox;
 
   $("btnUpdate").onclick = async () => {
@@ -1957,6 +2081,9 @@
       $("termCmd").value = state.history[state.histIdx] || "";
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
+      // Without the guard an empty history turned ArrowDown into "clear the box",
+      // which looked like a lost keystroke rather than a no-op.
+      if (!state.history.length) return;
       state.histIdx = Math.min(state.history.length, state.histIdx + 1);
       $("termCmd").value = state.history[state.histIdx] || "";
     } else if (e.key === "l" && (e.ctrlKey || e.metaKey)) {
@@ -1967,6 +2094,16 @@
       appendLine("sys", "（屏幕已清空，沙箱里的历史和进程都没动）");
     }
   });
+
+  $("termHistBtn").onclick = () => {
+    const box = $("termHist");
+    if (box.hidden) {
+      renderTermHistory();
+      box.hidden = false;
+    } else {
+      box.hidden = true;
+    }
+  };
 
   const drop = $("dropZone");
   drop.onclick = () => $("filePick").click();

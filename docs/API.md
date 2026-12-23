@@ -10,7 +10,9 @@ curl -H "X-API-Key: $KEY" ...
 key 分三个 scope，从低到高：**read**（看）→ **write**（改/跑命令/传文件）→ **admin**（建沙箱、删沙箱、密钥、维护、审计）。
 下表“scope”列写的就是最低要求；分享链接用的是独立的 `share` 凭证，见“分享”一节。
 
-响应格式：成功直接返回 JSON 对象；失败统一 `{"detail": "..."}`，并把 HTTP 状态码设对（400 参数、401 未认证、403 scope 不够、404 不存在、409 冲突、413 太大、429 限流）。
+响应格式：成功直接返回 JSON 对象；失败统一 `{"detail": "...", "request_id": "..."}`，并把 HTTP 状态码设对（400 参数、401 未认证、403 scope 不够、404 不存在、409 冲突、413 太大、429 限流）。
+
+`request_id` 就是响应头 `X-Request-Id` 的值：客户端自己带 `X-Request-Id: <8～64 位字母数字>` 就沿用它，否则服务端生成一个。同一个 id 同时写进审计行的 `req` 列和访问日志，报障时把它贴出来，`GET /api/logs` 和 `GET /api/audit?actor=` 里都能直接对上；控制台在 5xx 时会把「追踪号」追加进错误提示。
 
 ---
 
@@ -36,7 +38,8 @@ curl -s $API/api/info -H "Authorization: Bearer $KEY" | jq '{version, node, call
 | `sandbox_manager_requests_total` | counter | 按 `method` / `status`（`2xx`…）计数 |
 | `sandbox_manager_request_seconds_bucket{path,method}` | histogram | 12 个桶（`0.005`…`30`）+ `_sum` / `_count`；`path` 是掩码后的路径形状，`/api/sandboxes/<id>/files` 变成 `/api/sandboxes/:id/files` |
 | `sandbox_manager_auth_failures_total` | counter | 401 / 403 / 429 |
-| `sandbox_manager_sandboxes{,_running}` / `_jobs_*` | gauge | 当前沙箱数与任务队列水位 |
+| `sandbox_manager_sandboxes{,_running,_paused}` / `_jobs_*` | gauge | 当前沙箱数（按 docker 状态拆 running / paused）、任务队列水位 |
+| `sandbox_manager_snapshots_stored` / `_bytes` / `_without_digest` | gauge | 快照档案数量、总字节、以及 1.6.6 之前没记摘要的老档数量 |
 
 ```promql
 histogram_quantile(0.95, sum by (le) (rate(sandbox_manager_request_seconds_bucket[5m])))
@@ -49,7 +52,7 @@ histogram_quantile(0.95, sum by (le) (rate(sandbox_manager_request_seconds_bucke
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
 | POST | `/api/sandboxes` | write | 创建。返回 `id`、`ssh` 命令，**私钥只返回这一次** |
-| GET | `/api/sandboxes` | read | 列出存活沙箱（含剩余 TTL、状态） |
+| GET | `/api/sandboxes` | read | 列出存活沙箱（含剩余 TTL、状态）；响应带 `ETag`，`If-None-Match` 命中回 `304` 空体 |
 | GET | `/api/sandboxes/{id}` | read | 单个沙箱详情 |
 | GET | `/api/sandboxes/{id}/stats` | read | 实时 CPU / 内存 / pids / 磁盘 |
 | POST | `/api/sandboxes/{id}/renew` | write | 续期，`{"ttl_seconds": 3600}` |
@@ -152,6 +155,14 @@ curl -s -X DELETE "$API/api/sandboxes/$SID/files?path=/workspace/ui-renamed" \
 
 `diff` 返回 `added` / `removed`（前 500 条）、`added_total` / `removed_total`，以及 `truncated`——当沙箱文件超过 2 万个时它为 `true`，说明总数只是下限。
 
+每份快照的 `sha256` 是打档时算的摘要，恢复 / 克隆前会重算一遍比对：
+
+```bash
+curl -s $API/api/sandboxes/$SID/snapshots -H "Authorization: Bearer $KEY" | jq '.items[] | {id, size_bytes, sha256}'
+# 摘要对不上 → 409，且 detail 里带 expected / got 前 12 位
+# 本地坏档会被删掉；有 remote 的话下一次恢复会重新从 S3 拉一份干净的
+```
+
 ```bash
 # 打点 → 改坏 → 回滚
 curl -s -X POST $API/api/sandboxes/$SID/snapshots -H "Authorization: Bearer $KEY" \
@@ -173,9 +184,20 @@ curl -s -X POST $API/api/sandboxes/$SID/clone -H "Authorization: Bearer $KEY" \
 
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
-| GET | `/api/jobs` | read | 任务列表（排队 / 运行 / 完成 / 失败 / 已撤回）+ `summary` 汇总 |
+| GET | `/api/jobs` | read | 任务列表（排队 / 运行 / 完成 / 失败 / 已撤回）+ `summary` 汇总；同样带 `ETag` / `304` |
+| GET | `/api/jobs?state=queued,running` | read | 按状态过滤（逗号分隔，服务端筛，`kind=` 同理） |
 | GET | `/api/jobs/{id}` | read | 单任务详情和结果 |
 | POST | `/api/jobs/{id}/cancel` | write | 撤回一个 `queued` 任务；非 queued → 409，不存在 → 404 |
+
+两个列表端点都按内容算 `ETag`（对 JSON 值做 sort_keys 后 sha256，取前 32 位），`Cache-Control: private, no-cache`：
+
+```bash
+tag=$(curl -sI $API/api/sandboxes -H "Authorization: Bearer $KEY" | tr -d '\r' | awk -F': ' 'tolower($1)=="etag"{print $2}')
+curl -s -o /dev/null -w '%{http_code}\n' $API/api/sandboxes \
+  -H "Authorization: Bearer $KEY" -H "If-None-Match: $tag"   # 304，没有变化
+```
+
+内容一变（建了 / 删了 / TTL 续了）哈希就变，客户端自然拿到 200 和新列表；控制台就是靠它把「没变化的轮询」压成一次空响应。
 
 `GET /api/jobs` 的响应除了 `{items, count}` 还带一个 `summary`：
 
@@ -332,7 +354,7 @@ curl -s -X POST $API/api/update -H "Authorization: Bearer $KEY" \
 | 401 | 没带 key 或 key 错 | 检查 `Authorization` / `X-API-Key` |
 | 403 | scope 不够；分享链接越权 | 换 write/admin key |
 | 404 | 沙箱、快照、备份不存在 | 先列一遍 |
-| 409 | 并发上限、快照撞车 | 删旧沙箱或稍后重试 |
+| 409 | 并发上限、快照撞车、快照摘要对不上 | 删旧沙箱或稍后重试；摘要不对就重新打一份 |
 | 413 | 上传/反代请求体超限 | 拆包或调大上限 |
 | 429 | jobs 排队满 / 触发限流 | 等 `Retry-After` |
 | 500 | 服务端异常 | `GET /api/logs?tail=120` 抓 traceback |

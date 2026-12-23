@@ -349,6 +349,28 @@
   .term-input input:focus { border: none; background: transparent; }
   .term-input button { padding: 6px 14px; font-size: 12.5px; }
 
+/* History popover under the input: newest first, one click fills the box. */
+.term-input #termHistBtn {
+  color: #9fb3c8; border: 1px solid rgba(255,255,255,0.14);
+  background: rgba(255,255,255,0.05); padding: 6px 10px;
+}
+.term-input #termHistBtn:hover:not(:disabled) { color: #fff; background: rgba(127,231,255,0.16); }
+.term-input #termHistBtn:disabled { opacity: 0.4; cursor: default; }
+.term-hist {
+  max-height: 184px; overflow: auto; padding: 6px;
+  border-top: 1px solid rgba(255,255,255,0.06);
+  background: rgba(0,0,0,0.22); display: flex; flex-direction: column; gap: 2px;
+}
+.term-hist-row {
+  text-align: left; width: 100%; border: 0; background: transparent;
+  font-family: var(--mono); font-size: 12.2px; color: var(--text-dim, #cfd9e4);
+  padding: 5px 8px; border-radius: 7px; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.term-hist-row:hover, .term-hist-row:focus-visible { background: rgba(127,231,255,0.12); color: #fff; }
+.term-hist-row.newest { color: #7fe7ff; }
+.term-hist-row.clear { color: #ff9d9d; margin-top: 2px; }
+
   /* ---------------------------------------------------------------- misc */
   .logbox {
     margin: 0; padding: 14px; border-radius: 12px; background: var(--logbox-bg);

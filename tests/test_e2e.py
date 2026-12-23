@@ -364,6 +364,22 @@ def main() -> None:
     check("audit records calls with actors",
           r.status_code == 200 and any(item["path"] == "/api/sandboxes" for item in r.json()["items"]), r.text)
     check("audit is admin only", api.get("/api/audit", headers={"Authorization": "Bearer nope"}).status_code == 401)
+    etag = api.get("/api/sandboxes", headers=AUTH).headers.get("etag")
+    check("sandbox list carries an etag", bool(etag), str(etag))
+    r304 = api.get("/api/sandboxes", headers=dict(AUTH, **{"If-None-Match": etag}))
+    check("unchanged sandbox list answers 304", r304.status_code == 304 and not r304.content, str(r304.status_code))
+    changed = api.post("/api/sandboxes", headers=AUTH, json={"name": "etag-probe", "ttl_seconds": 120})
+    check("create for the etag test", changed.status_code == 201, changed.text[:120])
+    probe = changed.json()["id"]
+    r = api.get("/api/sandboxes", headers=dict(AUTH, **{"If-None-Match": etag}))
+    check("a changed list ignores the old etag", r.status_code == 200 and r.headers.get("etag") != etag,
+          str(r.status_code))
+    check("cleanup etag probe", api.delete(f"/api/sandboxes/{probe}", headers=AUTH).status_code == 204)
+    jobs_tag = api.get("/api/jobs", headers=AUTH).headers.get("etag")
+    check("job list carries an etag", bool(jobs_tag), str(jobs_tag))
+    jobs_304 = api.get("/api/jobs", headers=dict(AUTH, **{"If-None-Match": jobs_tag}))
+    check("unchanged job list answers 304", jobs_304.status_code == 304, str(jobs_304.status_code))
+
     r = api.get("/api/audit/verify", headers=AUTH)
     check("audit hash chain verifies", r.status_code == 200 and r.json()["ok"] is True and r.json()["checked"] > 0,
           r.text[:120])
@@ -405,6 +421,11 @@ def main() -> None:
     check("metrics count requests", "sandbox_manager_requests_total{" in r.text)
     r = api.get("/metrics?key=test-key")
     check("metrics expose the job queue", "sandbox_manager_jobs_pending" in r.text)
+    check("metrics expose the snapshot store",
+          "sandbox_manager_snapshots_stored " in r.text
+          and "sandbox_manager_snapshots_without_digest " in r.text, r.text[:200])
+    check("metrics break sandboxes down by docker state",
+          "sandbox_manager_sandboxes_paused " in r.text, r.text[:200])
     check("metrics accept ?key= for scrapers", r.status_code == 200 and "sandbox_manager_up 1" in r.text)
     r = api.get("/metrics", headers={"X-API-Key": "test-key"})
     check("metrics expose a latency histogram",
@@ -458,6 +479,12 @@ def main() -> None:
           r.json()["path"])
     r = api.get(f"/api/sandboxes/{msid}/snapshots", headers=AUTH)
     check("snapshot listed", r.json()["count"] == 1)
+    snap_row = r.json()["items"][0]
+    check("snapshot records a sha256 digest",
+          isinstance(snap_row.get("sha256"), str) and len(snap_row["sha256"]) == 64, snap_row)
+    archive_path = os.path.join(str(TMP / "snapshots"), msid, Path(snap_row["path"]).name)
+    check("digest matches the archive on disk",
+          sandbox.snapshots.digest(archive_path) == snap_row["sha256"])
     api.put(f"/api/sandboxes/{msid}/files", headers=AUTH,
             params={"path": "after.txt"}, content=b"mutated")
     r = api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": snap_id})
@@ -473,6 +500,18 @@ def main() -> None:
         guard.release()
     check("restore refuses a foreign snapshot id",
           api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": "deadbeef"}).status_code == 404)
+    backup = archive_path + ".bak"
+    shutil.copyfile(archive_path, backup)
+    with open(archive_path, "ab") as fh:
+        fh.write(b"tampered")
+    bad = api.post(f"/api/sandboxes/{msid}/restore", headers=AUTH, json={"snapshot_id": snap_id})
+    check("restore refuses an archive whose digest no longer matches",
+          bad.status_code == 409 and "checksum" in bad.text, bad.text[:200])
+    check("error bodies carry the request id", bool(bad.json().get("request_id")), bad.text[:200])
+    shutil.move(backup, archive_path)
+    missing = api.get("/api/snapshots/nosuchsnap/download", headers=AUTH)
+    check("a 404 body also carries a request id",
+          missing.status_code == 404 and bool(missing.json().get("request_id")), missing.text[:200])
     r = api.get(f"/api/snapshots/{snap_id}/download", headers=AUTH)
     check("snapshot downloads", r.status_code == 200 and len(r.content) > 0)
     r = api.post(f"/api/sandboxes/{msid}/snapshots?async=true", headers=AUTH, json={"label": "async"})
@@ -593,6 +632,15 @@ def main() -> None:
                                                    params={"points": 1}).json()["count"] == 1)
     check("history refuses a silly point count",
           api.get("/api/metrics/history", headers=AUTH, params={"points": 9999}).status_code == 422)
+    probe = api.get("/api/metrics/history", headers=AUTH, params={"points": 5})
+    hist_tag = probe.headers.get("etag")
+    check("history carries an etag", bool(hist_tag), str(probe.headers)[:160])
+    again = api.get("/api/metrics/history", headers={**AUTH, "If-None-Match": hist_tag},
+                    params={"points": 5})
+    check("an unchanged history answers 304 with no body",
+          again.status_code == 304 and again.content == b"", "%s %r" % (again.status_code, again.content[:40]))
+    check("maintenance aggregates the snapshot store",
+          isinstance(api.get("/api/maintenance", headers=AUTH).json().get("snapshots"), dict))
     check("maintenance reports the history cadence",
           api.get("/api/maintenance", headers=AUTH).json()["metric_history"]["enabled"] is True)
     maint_hist = api.get("/api/maintenance", headers=AUTH).json()["metric_history"]
@@ -632,6 +680,13 @@ def main() -> None:
         summary = api.get("/api/jobs", headers=AUTH).json()["summary"]
         check("jobs answer carries a per-state summary",
               summary["total"] >= len(held) and summary["counts"]["queued"] >= 1, str(summary))
+        only_queued = api.get("/api/jobs", headers=AUTH, params={"state": "queued"}).json()
+        check("?state= filters server-side",
+              all(j["state"] == "queued" for j in only_queued["items"]) and only_queued["count"] >= 1,
+              str(only_queued)[:160])
+        two_states = api.get("/api/jobs", headers=AUTH, params={"state": "queued,running"}).json()
+        check("?state= accepts a list",
+              all(j["state"] in ("queued", "running") for j in two_states["items"]), str(two_states)[:160])
         check("the summary inflight equals queued plus running",
               summary["inflight"] == summary["counts"]["queued"] + summary["counts"]["running"], str(summary))
         check("summary durations are numbers or null",

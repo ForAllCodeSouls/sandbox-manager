@@ -125,6 +125,13 @@ _HELP = {
     "sandbox_manager_terminal_sessions_total": "Browser terminal sessions opened",
     "sandbox_manager_sandboxes": "Sandboxes currently recorded",
     "sandbox_manager_sandboxes_running": "Sandboxes currently running",
+    "sandbox_manager_sandboxes_paused": "Sandboxes currently paused by a freeze",
+    "sandbox_manager_snapshots_stored": "Snapshot archives recorded in the database",
+    "sandbox_manager_snapshots_bytes": "Total size of the recorded snapshot archives",
+    "sandbox_manager_snapshots_without_digest": "Snapshots stored before digests were recorded",
+    "sandbox_manager_jobs_pending": "Jobs waiting for a worker",
+    "sandbox_manager_jobs_inflight": "Jobs currently running",
+    "sandbox_manager_jobs_failed": "Jobs that ended in failure",
     "sandbox_manager_request_seconds": "Wall time spent serving a request, by path family",
 }
 

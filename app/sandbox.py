@@ -802,8 +802,14 @@ class SandboxManager:
     def status_counts(self) -> dict:
         """Cheap totals for /metrics: no per-container probing."""
         mapping = self._status_map()
-        running = sum(1 for status in mapping.values() if status == "running")
-        return {"total": self.store.count(), "running": running}
+        # docker's own vocabulary: running / paused / exited / created. Anything
+        # new lands in "other" so a scrape never shows a total smaller than the
+        # sum of its parts.
+        buckets = {"running": 0, "paused": 0, "exited": 0, "other": 0}
+        for status in mapping.values():
+            key = status if status in buckets else "other"
+            buckets[key] += 1
+        return {"total": self.store.count(), **buckets}
 
     def list(self) -> list[SandboxInfo]:
         mapping = self._status_map()

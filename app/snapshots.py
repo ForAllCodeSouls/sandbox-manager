@@ -13,6 +13,7 @@ makes a snapshot survive the host being replaced.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import posixpath
@@ -167,6 +168,24 @@ def _upload(local: str, sandbox_id: str) -> Optional[str]:
         return None
 
 
+def digest(path: str) -> Optional[str]:
+    """sha256 of an archive, or None when it cannot be read.
+
+    Reading in 1 MiB chunks keeps a multi-gigabyte workspace from turning into a
+    multi-gigabyte allocation; snapshots are taken once and restored rarely, so
+    the extra pass over the file is cheaper than the risk of restoring a
+    truncated tar over a live workspace.
+    """
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
 def create(client, record: dict, label: Optional[str] = None, self_id: Optional[str] = None) -> dict:
     """Snapshot both volumes of one sandbox and record it."""
     sandbox_id = record["id"]
@@ -218,6 +237,7 @@ def create(client, record: dict, label: Optional[str] = None, self_id: Optional[
         "size_bytes": size,
         "path": target,
         "remote": remote,
+        "sha256": digest(target),
     }
     log.info("snapshot %s of %s: %s bytes", snap_id, sandbox_id, size)
     return row
@@ -237,6 +257,7 @@ def restore(
     source and the volumes belong to the new sandbox.
     """
     archive = snapshot["path"]
+    pulled = False
     if not os.path.exists(archive):
         remote = snapshot.get("remote")
         if not remote:
@@ -245,6 +266,24 @@ def restore(
             raise SnapshotError(
                 f"snapshot archive is gone locally and could not be pulled from {remote}",
                 404,
+            )
+        pulled = True
+    expected = snapshot.get("sha256")
+    if expected:
+        actual = digest(archive)
+        if actual != expected:
+            # A half-written archive restored over a live workspace is the one
+            # failure mode that loses data, so refuse it and drop the bad copy:
+            # a snapshot with a remote can be pulled again cleanly next try.
+            if pulled:
+                try:
+                    os.unlink(archive)
+                except OSError:
+                    pass
+            raise SnapshotError(
+                "snapshot archive failed its checksum "
+                f"(expected {expected[:12]}…, got {(actual or 'unreadable')[:12]}…)",
+                409,
             )
     sandbox_id = record["id"]
     archive_sid = archive_owner or sandbox_id

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
+import json
 import uuid
 from urllib.parse import urlsplit
 import re
@@ -34,6 +36,7 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
 from fastapi.responses import (
@@ -146,9 +149,32 @@ app = FastAPI(
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
+def _error_body(request: Request, detail) -> dict:
+    """Error payload with the request id welded on.
+
+    The console shows `detail` in a toast; without the id the user has no way to
+    point at the exact line in /api/logs or the audit trail for the failure.
+    """
+    body = {"detail": detail}
+    rid = getattr(request.state, "request_id", None)
+    if rid:
+        body["request_id"] = rid
+    return body
+
+
 @app.exception_handler(SandboxError)
-async def sandbox_error_handler(_request: Request, exc: SandboxError) -> JSONResponse:
-    return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
+async def sandbox_error_handler(request: Request, exc: SandboxError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content=_error_body(request, str(exc)))
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    # Same shape FastAPI used to produce, so existing clients keep working.
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=_error_body(request, exc.detail),
+        headers=getattr(exc, "headers", None),
+    )
 
 
 @app.middleware("http")
@@ -199,6 +225,17 @@ UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 _HEX_ID = re.compile(r"^(?:[0-9a-f]{8,}|sbx_[0-9a-zA-Z]+|\d+)$")
+
+
+def _etag(payload) -> str:
+    """Strong validator over the JSON shape, stable across dict ordering.
+
+    Hashing the serialised body would mean serialising twice; hashing the value
+    with sorted keys gives the same answer for the same content and costs one
+    dict walk.
+    """
+    raw = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
+    return '"' + hashlib.sha256(raw.encode()).hexdigest()[:32] + '"'
 
 
 def path_family(path: str) -> str:
@@ -372,10 +409,20 @@ def prometheus(request: Request) -> Response:
     extra = {
         "sandbox_manager_sandboxes": totals["total"],
         "sandbox_manager_sandboxes_running": totals["running"],
+        "sandbox_manager_sandboxes_paused": totals.get("paused", 0),
         "sandbox_manager_jobs_pending": jobs.pending(),
         "sandbox_manager_jobs_inflight": jobs.inflight(),
         "sandbox_manager_jobs_failed": jobs.failed(),
     }
+    try:
+        snaps = manager.store.snapshot_stats()
+        extra["sandbox_manager_snapshots_stored"] = snaps["count"]
+        extra["sandbox_manager_snapshots_bytes"] = snaps["bytes"]
+        # Rows written before 1.6.6 have no digest; a non-zero value here is the
+        # operator's cue to re-snapshot the ones that matter.
+        extra["sandbox_manager_snapshots_without_digest"] = snaps["unsigned"]
+    except Exception:  # noqa: BLE001
+        log.debug("metrics: could not aggregate snapshots", exc_info=True)
     try:
         extra["sandbox_manager_backup_age_seconds"] = manager.backup_age()
     except Exception:  # noqa: BLE001
@@ -674,8 +721,17 @@ def list_templates() -> dict:
 
 
 @app.get("/api/sandboxes", response_model=list[SandboxInfo], dependencies=[Depends(require_read)])
-def list_sandboxes(request: Request) -> list[SandboxInfo]:
-    return [_rehost(info, request) for info in manager.list()]
+def list_sandboxes(request: Request, response: Response):
+    payload = [_rehost(info, request).model_dump() for info in manager.list()]
+    # The console polls this every 15s and seldom sees a change. A content hash
+    # answers "nothing new" with 304 and an empty body, which matters most on the
+    # reverse-proxied deployments where every poll crosses the WAN.
+    tag = _etag(payload)
+    response.headers["etag"] = tag
+    response.headers["cache-control"] = "private, no-cache"
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304, headers={"etag": tag, "cache-control": "private, no-cache"})
+    return payload
 
 
 @app.post("/api/sandboxes", status_code=201)
@@ -960,11 +1016,18 @@ def clone_sandbox(
 
 
 @app.get("/api/jobs", dependencies=[Depends(require_read)])
-def list_jobs(kind: Optional[str] = None) -> dict:
-    rows = jobs.listing(kind)
+def list_jobs(request: Request, response: Response, kind: Optional[str] = None,
+              state: Optional[str] = None):
+    rows = jobs.listing(kind, state)
     # ``count`` keeps its old meaning (rows in this answer); ``summary`` is the
     # new, per-state view the console header reads.
-    return {"items": rows, "count": len(rows), "summary": jobs.summary()}
+    payload = {"items": rows, "count": len(rows), "summary": jobs.summary()}
+    tag = _etag(payload)
+    response.headers["etag"] = tag
+    response.headers["cache-control"] = "private, no-cache"
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304, headers={"etag": tag, "cache-control": "private, no-cache"})
+    return payload
 
 
 @app.get("/api/jobs/{job_id}", dependencies=[Depends(require_read)])
@@ -988,9 +1051,19 @@ def cancel_job(job_id: str) -> dict:
 
 
 @app.get("/api/metrics/history", dependencies=[Depends(require_read)])
-def metrics_history(points: int = Query(default=120, ge=1, le=720)) -> dict:
-    """The in-process ring buffer the console draws its sparklines from."""
-    return history.series(points)
+def metrics_history(request: Request, response: Response, points: int = Query(default=120, ge=1, le=720)):
+    """The in-process ring buffer the console draws its sparklines from.
+
+    The ring only moves once per sample interval, so the console polls it far
+    more often than it changes; the validator makes the repeated polls free.
+    """
+    payload = history.series(points)
+    tag = _etag(payload)
+    response.headers["ETag"] = tag
+    response.headers["Cache-Control"] = "private, no-cache"
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304)
+    return payload
 
 
 @app.get("/api/snapshots/{snap_id}/download", dependencies=[Depends(require_admin)])
@@ -1057,6 +1130,7 @@ def maintenance_report() -> dict:
             "dir": config.RECORD_DIR,
             "count": len(manager.recordings()),
         },
+        "snapshots": manager.store.snapshot_stats(),
         "side_channels": notify.sink_state(),
         "metric_history": {
             "enabled": ring["enabled"],
