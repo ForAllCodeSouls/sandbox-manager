@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=166" />
+<link rel="stylesheet" href="/static/app.css?v=167" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -53,6 +53,12 @@
       <div class="stat"><div class="k">运行中</div><div class="v" id="statRunning">0<span>个</span></div></div>
       <div class="stat"><div class="k">总计</div><div class="v" id="statTotal">0<span>个</span></div></div>
       <div class="stat"><div class="k">最久剩余</div><div class="v" id="statTtl">—</div></div>
+    </section>
+
+    <section id="filters" class="filterbar" hidden>
+      <input id="filterInput" type="search" autocomplete="off" spellcheck="false"
+             placeholder="筛选：名称或 id（按 f 聚焦，Esc 清空）" aria-label="筛选沙箱" />
+      <span class="hint" id="filterCount"></span>
     </section>
 
     <section id="trend" class="trend" hidden>
@@ -439,6 +445,10 @@
     <div class="modal-head"><h2>后台任务</h2><span class="sub" id="jobsSub"></span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <div class="hint">快照和恢复在后台线程池里跑（默认 2 个并发）。排队中的任务可以撤回，已经跑起来的不会被打断——写了一半的 tar 比等待更糟。</div>
+      <div class="jobs-bar">
+        <div id="jobsChips" class="jobchips" role="group" aria-label="按状态筛选任务"></div>
+        <span class="hint" id="jobsHint">打开期间每 5 秒自动刷新</span>
+      </div>
       <div class="stat-table" id="jobsTable" style="margin-top:10px"></div>
     </div>
     <div class="modal-foot">
@@ -463,10 +473,11 @@
         <div><kbd>Esc</kbd> <b>关闭弹窗</b></div>
       </div>
       <div class="hint" style="margin-top:14px">输入框里打字时快捷键不生效；命令面板里 <kbd>↑</kbd><kbd>↓</kbd> 选择、<kbd>Enter</kbd> 执行。</div>
+      <div class="hint" style="margin-top:8px">「命令」小窗里 <kbd>↑</kbd><kbd>↓</kbd> 翻历史（保留最近 100 条）、<kbd>Ctrl</kbd>+<kbd>L</kbd> 清屏。</div>
     </div>
   </div>
 </div>
 
-<script defer src="/static/app.js?v=166"></script>
+<script defer src="/static/app.js?v=167"></script>
 </body>
 </html>

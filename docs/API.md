@@ -160,9 +160,19 @@ curl -s -X POST $API/api/sandboxes/$SID/clone -H "Authorization: Bearer $KEY" \
 
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
-| GET | `/api/jobs` | read | 任务列表（排队 / 运行 / 完成 / 失败 / 已撤回） |
+| GET | `/api/jobs` | read | 任务列表（排队 / 运行 / 完成 / 失败 / 已撤回）+ `summary` 汇总 |
 | GET | `/api/jobs/{id}` | read | 单任务详情和结果 |
 | POST | `/api/jobs/{id}/cancel` | write | 撤回一个 `queued` 任务；非 queued → 409，不存在 → 404 |
+
+`GET /api/jobs` 的响应除了 `{items, count}` 还带一个 `summary`：
+
+```json
+{"total": 12, "inflight": 1,
+ "counts": {"queued": 1, "running": 0, "done": 9, "failed": 2, "cancelled": 0},
+ "finished_avg_seconds": 4.8, "finished_median_seconds": 3.1}
+```
+
+`count` 依旧表示「这次返回了几行」；`summary.total` 是内存里保留的全部任务数（最多 `MAX_JOBS=200` 条已结束记录）。耗时只统计 `done` / `failed`，撤回的任务不计入——它们没干活。`?kind=snapshot` 只筛 `items`，`summary` 始终是全局的。
 
 `snapshots`、`restore` 支持 `?async=true`，返回 202 + `job_id`。任务队列有背压：排队超过 `SANDBOX_JOB_MAX_PENDING`（默认 32）直接 429，并带 `Retry-After: 60`。
 
@@ -177,13 +187,15 @@ curl -s -X POST $API/api/sandboxes/$SID/clone -H "Authorization: Bearer $KEY" \
 | GET | `/api/metrics/history` | read | `?points=1..720`（默认 120），返回环形缓冲里的采样点 |
 
 ```json
-{"interval": 20, "capacity": 720, "count": 90,
+{"interval": 20, "capacity": 720, "count": 90, "enabled": true, "running": true,
  "items": [{"t": 1798055067, "sandboxes": 3, "running": 2, "jobs_queued": 0,
             "jobs_running": 1, "rss_bytes": 41234432, "cpu_percent": 1.8,
             "data_used_percent": 41.2}]}
 ```
 
 采样间隔与容量由 `SANDBOX_HISTORY_INTERVAL` / `SANDBOX_HISTORY_POINTS` 控制。只有便宜指标：不调 `docker stats`，逐容器数字请按需走 `/api/sandboxes/{id}/stats`。`rss_bytes` / `cpu_percent` 在非 Linux 上为 `null`。
+
+`enabled` 是配置项（`SANDBOX_HISTORY_INTERVAL > 0`），`running` 是采样线程是否活着；两者不一致说明线程没起来，看 `GET /api/maintenance` 的 `metric_history.last_sample_at` 就能判断最后一次采样时间。
 
 ---
 

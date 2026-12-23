@@ -95,11 +95,9 @@ def pending() -> int:
 
 def submit(kind: str, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> str:
     # Unbounded submission is how a queue of 2 GB tars eats the box: refuse
-    # early with a backpressure signal instead of growing forever.
-    if pending() >= config.JOB_MAX_PENDING:
-        raise QueueFull(
-            f"too many background jobs queued ({config.JOB_MAX_PENDING}); retry later"
-        )
+    # early with a backpressure signal instead of growing forever. The count and
+    # the insert share one lock, so two callers arriving at the limit together
+    # cannot both slip past it.
     job_id = uuid.uuid4().hex[:12]
     record = {
         "id": job_id,
@@ -112,6 +110,11 @@ def submit(kind: str, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> s
         "error": None,
     }
     with _LOCK:
+        queued = sum(1 for j in _JOBS.values() if j["state"] == "queued")
+        if queued >= config.JOB_MAX_PENDING:
+            raise QueueFull(
+                f"too many background jobs queued ({config.JOB_MAX_PENDING}); retry later"
+            )
         _JOBS[job_id] = record
         _trim()
     _persist(record)
@@ -165,6 +168,37 @@ def inflight() -> int:
     """Queued plus running, i.e. everything still owed to a caller."""
     with _LOCK:
         return sum(1 for j in _JOBS.values() if j["state"] in ("queued", "running"))
+
+
+def summary() -> dict:
+    """Counts per state plus how long the finished ones took.
+
+    The console header wants "3 个任务 · 1 排队 · 1 运行" without walking 200
+    records in JavaScript, and an average duration is the only honest way to
+    answer "is this snapshot slower than usual?".
+    """
+    with _LOCK:
+        rows = list(_JOBS.values())
+    counts = {"queued": 0, "running": 0, "done": 0, "failed": 0, "cancelled": 0}
+    durations: list[float] = []
+    for job in rows:
+        state = job["state"]
+        counts[state] = counts.get(state, 0) + 1
+        if state in ("done", "failed", "cancelled"):
+            began = job.get("started_at") or job.get("created_at")
+            ended = job.get("finished_at")
+            if began and ended and ended >= began and state != "cancelled":
+                durations.append(ended - began)
+    durations.sort()
+    average = round(sum(durations) / len(durations), 2) if durations else None
+    median = durations[len(durations) // 2] if durations else None
+    return {
+        "total": len(rows),
+        "counts": counts,
+        "inflight": counts["queued"] + counts["running"],
+        "finished_avg_seconds": average,
+        "finished_median_seconds": median,
+    }
 
 
 def cancel(job_id: str) -> dict:
