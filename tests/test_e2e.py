@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -508,6 +509,100 @@ def main() -> None:
         snapmod._s3_client = old_client  # type: ignore[assignment]
     check("maintenance reports snapshot offload",
           api.get("/api/maintenance", headers=AUTH).json()["snapshot_remote"]["enabled"] is False)
+
+    # 13c. clone: a new sandbox seeded from a snapshot ------------------------
+    api.put(f"/api/sandboxes/{msid}/files", headers=AUTH,
+            params={"path": "clone-me.txt"}, content=b"cloned bytes")
+    src_snap = api.post(f"/api/sandboxes/{msid}/snapshots", headers=AUTH,
+                        json={"label": "clone-src"}).json()["id"]
+    r = api.post(f"/api/sandboxes/{msid}/clone", headers=AUTH,
+                 json={"snapshot_id": src_snap, "name": "cloned", "ttl_seconds": 300})
+    check("clone returns 201", r.status_code == 201, r.text[:200])
+    clone = r.json()
+    source = api.get(f"/api/sandboxes/{msid}", headers=AUTH).json()
+    check("clone is a different sandbox", clone["id"] != msid and clone["id"], str(clone)[:120])
+    check("clone carries its own volumes",
+          clone["workspace_volume"] != source["workspace_volume"]
+          and clone["home_volume"] != source["home_volume"], str(clone["workspace_volume"]))
+    check("clone gets a fresh ssh keypair",
+          clone["ssh"]["private_key"].startswith("-----BEGIN OPENSSH"), str(clone["ssh"])[:80])
+    check("clone is named after the request", "-cloned-" in clone["name"], clone["name"])
+    r = api.get(f"/api/sandboxes/{clone['id']}/files", headers=AUTH, params={"path": "clone-me.txt"})
+    check("clone inherited the snapshot contents", r.status_code == 200 and r.content == b"cloned bytes",
+          r.text[:120])
+    check("clone refuses an unknown snapshot",
+          api.post(f"/api/sandboxes/{msid}/clone", headers=AUTH,
+                   json={"snapshot_id": "deadbeef"}).status_code == 404)
+    other = api.post("/api/sandboxes", headers=AUTH, json={"name": "other", "ttl_seconds": 120}).json()["id"]
+    foreign_snap = api.post(f"/api/sandboxes/{other}/snapshots", headers=AUTH,
+                            json={"label": "foreign"}).json()["id"]
+    check("clone refuses a snapshot of another sandbox",
+          api.post(f"/api/sandboxes/{msid}/clone", headers=AUTH,
+                   json={"snapshot_id": foreign_snap}).status_code == 400)
+    check("clone refuses a missing sandbox",
+          api.post("/api/sandboxes/nosuchbox/clone", headers=AUTH,
+                   json={"snapshot_id": src_snap}).status_code == 404)
+    api.delete(f"/api/sandboxes/{clone['id']}", headers=AUTH)
+    api.delete(f"/api/sandboxes/{other}", headers=AUTH)
+    api.delete(f"/api/snapshots/{src_snap}", headers=AUTH)
+
+    # 13d. metric history ring ------------------------------------------------
+    hist = api.get("/api/metrics/history", headers=AUTH, params={"points": 5})
+    check("history endpoint answers", hist.status_code == 200 and "items" in hist.json(), hist.text[:120])
+    check("history carries a cadence and a capacity",
+          hist.json()["interval"] >= 0 and hist.json()["capacity"] >= 10, str(hist.json())[:120])
+    check("history already has a point from the sampler", hist.json()["count"] >= 1, hist.text[:120])
+    point = hist.json()["items"][-1]
+    check("a history point carries the cheap gauges",
+          {"t", "sandboxes", "running", "jobs_queued", "jobs_running", "rss_bytes",
+           "cpu_percent", "data_used_percent"} <= set(point), str(point))
+    check("history honours the point cap", api.get("/api/metrics/history", headers=AUTH,
+                                                   params={"points": 1}).json()["count"] == 1)
+    check("history refuses a silly point count",
+          api.get("/api/metrics/history", headers=AUTH, params={"points": 9999}).status_code == 422)
+    check("maintenance reports the history cadence",
+          api.get("/api/maintenance", headers=AUTH).json()["metric_history"]["enabled"] is True)
+
+    # 13e. cancelling a queued job -------------------------------------------
+    from app import jobs as jobs_mod
+
+    gate = threading.Event()
+
+    def _slow() -> dict:
+        gate.wait(10)
+        return {"ok": True}
+
+    held = [jobs_mod.submit("selftest", _slow) for _ in range(config.JOB_WORKERS + 2)]
+    try:
+        deadline = time.time() + 5
+        running = 0
+        queued: list[dict] = []
+        while time.time() < deadline:
+            rows = {j["id"]: j for j in api.get("/api/jobs", headers=AUTH).json()["items"]}
+            running = sum(1 for j in rows.values() if j["state"] == "running")
+            queued = [j for j in rows.values() if j["state"] == "queued"]
+            if running >= config.JOB_WORKERS and queued:
+                break
+            time.sleep(0.1)
+        check("the pool is full so one job waits", running >= 1 and bool(queued), f"running={running}")
+        victim = queued[0]["id"]
+        r = api.post(f"/api/jobs/{victim}/cancel", headers=AUTH)
+        check("cancel answers with the withdrawn job",
+              r.status_code == 200 and r.json()["state"] == "cancelled", r.text[:160])
+        check("cancelled job records why", "cancel" in (r.json()["error"] or ""))
+        check("cancelling twice is a 409",
+              api.post(f"/api/jobs/{victim}/cancel", headers=AUTH).status_code == 409)
+        check("cancelling an unknown job is 404",
+              api.post("/api/jobs/nope/cancel", headers=AUTH).status_code == 404)
+        check("a cancelled job is never reported done",
+              api.get(f"/api/jobs/{victim}", headers=AUTH).json()["state"] == "cancelled")
+    finally:
+        gate.set()
+        for jid in held:
+            for _ in range(40):
+                if api.get(f"/api/jobs/{jid}", headers=AUTH).json()["state"] != "running":
+                    break
+                time.sleep(0.05)
 
     check("destroy metrics sandbox", api.delete(f"/api/sandboxes/{msid}", headers=AUTH).status_code == 204)
 

@@ -70,6 +70,14 @@ class RestoreRequest(BaseModel):
     snapshot_id: str = Field(min_length=6, max_length=32)
 
 
+class CloneRequest(BaseModel):
+    """Fork a sandbox out of one of its own snapshots."""
+
+    snapshot_id: str = Field(min_length=6, max_length=32)
+    name: Optional[str] = Field(default=None, max_length=40)
+    ttl_seconds: Optional[int] = Field(default=None, ge=0, le=7 * 24 * 3600)
+
+
 class TLSRequest(BaseModel):
     hosts: list[str] = Field(default_factory=list, max_length=8)
     regenerate: bool = Field(default=False, description="Overwrite the existing pair.")

@@ -218,6 +218,12 @@ AUDIT_SINK = _str("SANDBOX_AUDIT_SINK")  # POST {"items": [...]} per batch
 ALERT_WEBHOOK = _str("SANDBOX_ALERT_WEBHOOK")  # POST one JSON object per event
 WEBHOOK_TIMEOUT = _int("SANDBOX_WEBHOOK_TIMEOUT", 8)
 
+# --- in-process metric history (console sparklines) --------------------------
+# Cheap gauges only: counts, the manager's own rss/cpu, statvfs of the data dir.
+# 0 seconds disables sampling entirely.
+HISTORY_INTERVAL = _int("SANDBOX_HISTORY_INTERVAL", 20)
+HISTORY_POINTS = _int("SANDBOX_HISTORY_POINTS", 720)
+
 # --- terminal recording (asciinema v2 cast files) -----------------------------
 RECORD_ENABLED = _bool("SANDBOX_RECORD_TERMINAL", True)
 RECORD_DIR = _str("SANDBOX_RECORD_DIR", "/data/recordings")
