@@ -418,7 +418,13 @@ curl -s -X POST $API/api/sandboxes \
 | 卡片 | 续 1h | 延长存活时间 |
 | 卡片 | 销毁 | 立刻删除容器 + 卷 + 网络 |
 
-顶栏下面的三块「运行中 / 任务队列 / 数据盘」是最近 30 分钟左右的手绘曲线：manager 每 20 秒采一个便宜的点（沙箱数、任务数、自己进程的 RSS/CPU、数据盘占用），只存在内存里，重启就从空白重新画。它不叫 docker 逐容器取 stats，所以看曲线本身不会把机器压更忙。
+顶栏下面的三块「运行中 / 任务队列 / 数据盘」是最近 30 分钟左右的手绘曲线：manager 每 20 秒采一个便宜的点（沙箱数、任务数、自己进程的 RSS/CPU、数据盘占用），只存在内存里，重启就从空白重新画。它不叫 docker 逐容器取 stats，所以看曲线本身不会把机器压更忙。采样线程关掉（`SANDBOX_HISTORY_INTERVAL=0`）时这三块会整体消失，而不是画三条假的水平线。
+
+沙箱多了以后，曲线下面有一条筛选框：输名称或 id 就只留匹配的卡片，右边显示「命中 / 总数」。按 `f` 直接跳进去，`Esc` 清空。筛选只影响显示，统计数字仍然是全部沙箱。
+
+「任务」面板里：顶部一行是状态筛选（全部 / 排队 / 运行中 / 完成 / 失败 / 已撤回）和平均耗时，打开时每 5 秒自动刷新，关掉就停——不会在后台偷偷请求。只有「排队」的行有取消按钮，点一下就是从队列里撤回。
+
+「命令」小窗保留最近 100 条命令（存在浏览器里），`↑` `↓` 翻历史，`Ctrl`+`L` 只清屏、不动沙箱里的任何东西。
 
 分享链接长这样：`http://<host>:55221/s/<token>`。对方打开是**分享模式**：只能执行命令和读写文件，看不到私钥、不能删、不能续期、不能新建。重新生成会让旧链接立即失效。
 
@@ -432,6 +438,7 @@ curl -s -X POST $API/api/sandboxes \
 | `r` | 刷新列表 |
 | `/` 或 `Ctrl`+`K`（mac 上 `⌘`+`K`） | 命令面板 |
 | `j` | 后台任务面板 |
+| `f` | 聚焦筛选框（`Esc` 清空并退出） |
 | `t` | 切换主题 |
 | `?` | 快捷键帮助 |
 | `Esc` | 关掉当前弹窗 |
@@ -783,9 +790,14 @@ curl -s -X POST $API/api/sandboxes/<id>/clone \
 # 看队列
 curl -s $API/api/jobs -H "Authorization: Bearer $KEY" | jq '.items[] | {id,kind,state}'
 
+# 队列的汇总（按状态计数 + 已完成任务的平均/中位耗时）
+curl -s $API/api/jobs -H "Authorization: Bearer $KEY" | jq '.summary'
+
 # 撤回一个还没开始跑的任务（queued → cancelled）
 curl -s -X POST $API/api/jobs/<job_id>/cancel -H "Authorization: Bearer $KEY" | jq .state
 ```
+
+`summary` 的形状固定：`{total, inflight, counts:{queued,running,done,failed,cancelled}, finished_avg_seconds, finished_median_seconds}`。`count` 仍然是「这次返回了几行」，老脚本不会被打断。已撤回的任务不计入耗时统计——它们根本没干活。
 
 只有 `queued` 能撤。已经在跑的返回 **409**——写了一半的 tar 或解了一半的卷比多等几秒更糟。任务不存在 → 404。
 
@@ -795,7 +807,9 @@ curl -s -X POST $API/api/jobs/<job_id>/cancel -H "Authorization: Bearer $KEY" | 
 curl -s "$API/api/metrics/history?points=60" -H "Authorization: Bearer $KEY" | jq '{interval, capacity, count, last: .items[-1]}'
 ```
 
-`points` 取值 1–720（默认 120，超过 422）。每个点：`t` / `sandboxes` / `running` / `jobs_queued` / `jobs_running` / `rss_bytes` / `cpu_percent` / `data_used_percent`，拿不到的就是 `null`。`read` scope 即可。
+`points` 取值 1–720（默认 120，超过 422）。每个点：`t` / `sandboxes` / `running` / `jobs_queued` / `jobs_running` / `rss_bytes` / `cpu_percent` / `data_used_percent`，拿不到的就是 `null`。响应里还有 `enabled`（配置开没开）、`running`（采样线程活不活）和 `capacity`（实际环大小）。`read` scope 即可。
+
+`GET /api/maintenance` 的 `metric_history` 会给出同样的判断，多一个 `last_sample_at`：如果 `enabled` 是 true 但 `running` 是 false 且没有 `last_sample_at`，说明采样线程没起来（通常是容器刚重启、lifespan 还没跑完），重启一次 manager 即可。
 
 ### 8.6 分享链接
 

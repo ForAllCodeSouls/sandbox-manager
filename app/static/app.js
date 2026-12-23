@@ -11,11 +11,13 @@
     shareSandbox: null,
     timer: null,
     refresh: null,
-    history: [],
+    history: loadCmdHistory(),
     histIdx: -1,
     ssh: null,
     sshShell: "bash",
-    busy: false
+    busy: false,
+    down: false,
+    filter: ""
   };
 
   const $ = (id) => document.getElementById(id);
@@ -25,6 +27,25 @@
     if (text !== undefined) node.textContent = text;
     return node;
   };
+
+  // The 命令 box is used in bursts ("docker ps", "ls -al", curl probes). Keeping
+  // the last 100 lines in localStorage costs nothing and saves retyping.
+  const CMD_HISTORY_KEY = "sbx_cmd_history";
+
+  function loadCmdHistory() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CMD_HISTORY_KEY) || "[]");
+      if (!Array.isArray(raw)) return [];
+      return raw.filter((line) => typeof line === "string" && line.trim()).slice(-100);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveCmdHistory() {
+    try { localStorage.setItem(CMD_HISTORY_KEY, JSON.stringify(state.history.slice(-100))); }
+    catch (e) { /* private mode */ }
+  }
 
   /* ------------------------------------------------------------ helpers */
   class ApiError extends Error {
@@ -38,11 +59,25 @@
     let payload;
     if (json !== undefined) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(json); }
     else if (body !== undefined) { headers["Content-Type"] = "application/octet-stream"; payload = body; }
+    // A fetch with no deadline is a UI that hangs forever behind a dead
+    // reverse proxy. Downloads and uploads get a longer rope than JSON calls.
+    const timeout = opts.timeout !== undefined ? opts.timeout : (raw || body !== undefined ? 300000 : 20000);
+    const controller = timeout > 0 && typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeout) : null;
     let res;
     try {
-      res = await fetch(path, { method, headers, body: payload, credentials: "same-origin" });
+      res = await fetch(path, {
+        method, headers, body: payload, credentials: "same-origin",
+        signal: controller ? controller.signal : undefined
+      });
     } catch (err) {
-      throw new ApiError("无法连接 manager：" + err.message, 0);
+      const timedOut = err && err.name === "AbortError";
+      throw new ApiError(
+        timedOut ? "请求超时（" + Math.round(timeout / 1000) + " 秒）" : "无法连接 manager：" + err.message,
+        0
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     if (res.status === 401) throw new ApiError("API Key 无效或未填写", 401);
     if (!res.ok) {
@@ -57,8 +92,17 @@
   }
 
   function toast(message, kind) {
+    const wrap = $("toasts");
+    if (!wrap) return;
+    // Four is the point where stacked toasts start covering the toolbar; the
+    // oldest one leaves instead of pushing the page down.
+    while (wrap.children.length >= 4) wrap.firstElementChild.remove();
     const node = el("div", "toast " + (kind || ""), message);
-    $("toasts").appendChild(node);
+    node.setAttribute("role", kind === "err" ? "alert" : "status");
+    node.setAttribute("aria-live", kind === "err" ? "assertive" : "polite");
+    node.title = "点击关闭";
+    node.onclick = () => node.remove();
+    wrap.appendChild(node);
     setTimeout(() => { node.style.opacity = "0"; node.style.transition = "opacity .3s"; }, 2600);
     setTimeout(() => node.remove(), 3000);
   }
@@ -77,8 +121,12 @@
   // in-page dialogs return a promise instead and match the console styling.
   function dialog({ title, body, value, okText, danger }) {
     return new Promise((resolve) => {
-      const ov = el("div", "overlay open");
+      const opener = document.activeElement;
+      const ov = el("div", "overlay open dlg");
       const box = el("div", "modal");
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-modal", "true");
+      box.setAttribute("aria-label", title);
       box.style.width = "min(440px, 100%)";
       const head = el("div", "modal-head");
       head.appendChild(el("h2", "", title));
@@ -109,12 +157,28 @@
       const done = (result) => {
         ov.remove();
         document.removeEventListener("keydown", onKey);
+        // Returning focus is what makes a keyboard flow feel finished instead
+        // of dumping the caret back on <body>.
+        if (opener && typeof opener.focus === "function") {
+          try { opener.focus(); } catch (e) { /* element left the DOM */ }
+        }
         resolve(result);
       };
       const onKey = (e) => {
-        if (e.key === "Escape") done(value !== undefined ? null : false);
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(value !== undefined ? null : false); }
         if (e.key === "Enter" && value !== undefined) { e.preventDefault(); done(input.value.trim() || null); }
       };
+      // Tab must not walk out of a modal and land on the page behind it.
+      box.addEventListener("keydown", (e) => {
+        if (e.key !== "Tab") return;
+        const items = Array.from(box.querySelectorAll("button, input, textarea, select"))
+          .filter((node) => !node.disabled && node.offsetParent !== null);
+        if (!items.length) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      });
       x.onclick = () => done(value !== undefined ? null : false);
       cancel.onclick = () => done(value !== undefined ? null : false);
       ok.onclick = () => done(value !== undefined ? (input.value.trim() || null) : true);
@@ -141,6 +205,7 @@
       const ov = b.closest(".overlay");
       if (ov.id === "ovTty") closeTty();
       if (ov.id === "ovStats" && statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+      if (ov.id === "ovJobs") stopJobsTimer();
       ov.classList.remove("open");
     }));
   document.querySelectorAll(".overlay").forEach((ov) =>
@@ -148,6 +213,7 @@
       if (e.target !== ov) return;
       if (ov.id === "ovTty") closeTty();
       if (ov.id === "ovStats" && statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+      if (ov.id === "ovJobs") stopJobsTimer();
       ov.classList.remove("open");
     }));
   document.querySelectorAll("[data-toggle]").forEach((t) =>
@@ -247,6 +313,14 @@
     const grid = $("grid");
     const previous = new Set(state.renderedIds || []);
     grid.innerHTML = "";
+    const query = (state.filter || "").trim().toLowerCase();
+    const visible = query
+      ? state.list.filter((item) =>
+          String(item.name || "").toLowerCase().indexOf(query) >= 0 ||
+          String(item.id || "").toLowerCase().indexOf(query) >= 0)
+      : state.list;
+    $("filters").hidden = !state.list.length;
+    $("filterCount").textContent = query ? visible.length + " / " + state.list.length + " 个匹配" : "";
     if (!state.list.length) {
       $("empty").hidden = false;
       $("stats").hidden = true;
@@ -257,7 +331,12 @@
     $("stats").hidden = false;
     if (spark.points.length) $("trend").hidden = false;
     state.renderedIds = state.list.map((s) => s.id);
-    state.list.forEach((item) => grid.appendChild(cardFor(item, !previous.has(item.id))));
+    if (!visible.length) {
+      const miss = el("div", "hint", "没有匹配「" + state.filter.trim() + "」的沙箱");
+      miss.style.cssText = "grid-column:1/-1;padding:16px 4px";
+      grid.appendChild(miss);
+    }
+    visible.forEach((item) => grid.appendChild(cardFor(item, !previous.has(item.id))));
     const running = state.list.filter((s) => s.status === "running").length;
     $("statRunning").innerHTML = running + "<span>个</span>";
     $("statTotal").innerHTML = state.list.length + "<span>个</span>";
@@ -306,14 +385,21 @@
         renderGrid();
         setConn(true, "已连接");
       }
+      if (state.down) {
+        state.down = false;
+        if (!quiet) toast("已重新连上 manager", "ok");
+      }
     } catch (err) {
+      const wasDown = state.down;
+      state.down = true;
       if (err.status === 401) {
         setConn(false, "需要 API Key");
         if (!quiet) open("ovKey");
         return;
       }
-      setConn(false, err.message);
-      if (!quiet) toast(err.message, "err");
+      setConn(false, err.status === 0 ? "无法连接" : "读取失败");
+      // Polling every 15s must not stack one identical toast per attempt.
+      if (!quiet || !wasDown) toast(err.message, "err");
     }
   }
 
@@ -336,6 +422,11 @@
     try {
       const info = await api("/api/sandboxes", { method: "POST", json: body });
       close("ovNew");
+      // A filter that hides the thing you just created reads as a failed create.
+      if (state.filter) {
+        state.filter = "";
+        $("filterInput").value = "";
+      }
       toast("沙箱 " + info.name + " 已创建", "ok");
       await loadList(true);
       if (info.ssh && info.ssh.private_key) {
@@ -440,9 +531,20 @@
     const jobId = submitted.job_id;
     if (!jobId) return submitted;
     const t0 = Date.now();
+    let misses = 0;
     for (;;) {
       await new Promise((r) => setTimeout(r, 1200));
-      const job = await api("/api/jobs/" + jobId);
+      let job;
+      try {
+        job = await api("/api/jobs/" + jobId);
+        misses = 0;
+      } catch (err) {
+        // The job lives on the server: a proxy hiccup or a restarting console
+        // must not be reported as "the snapshot failed". Three strikes only.
+        if (err.status === 404) throw err;
+        if (++misses <= 3) continue;
+        throw err;
+      }
       if (job.state === "done") { toast("完成（" + Math.round((Date.now() - t0) / 1000) + " 秒）", "ok"); if (reload) await loadSnaps(); return job.result; }
       if (job.state === "failed") { toast("失败：" + job.error, "err"); throw new Error(job.error); }
       if (job.state === "cancelled") { toast("任务已在队列里被撤回", "err"); throw new Error("cancelled"); }
@@ -572,6 +674,11 @@
         ["告警 webhook", res.side_channels && res.side_channels.alert_webhook ? "已配置" : "未配置"],
         ["端口反代", (res.proxy && res.proxy.enabled ? "开启" : "关闭") + (res.proxy && res.proxy.websocket ? " · WebSocket 透传" : "") + (res.proxy && res.proxy.rpm ? " · " + res.proxy.rpm + " rpm 限流" : "")],
         ["OIDC 登录", res.oidc && res.oidc.enabled ? "已启用 · 授予 " + res.oidc.grant_scope : "未启用"],
+        ["指标采样", res.metric_history && res.metric_history.enabled
+          ? "每 " + res.metric_history.interval_seconds + " 秒 · 保留 " + res.metric_history.points + " 点" +
+            (res.metric_history.running ? " · 运行中" : " · 采样线程未运行") +
+            (res.metric_history.last_sample_at ? " · 最近 " + clockTime(res.metric_history.last_sample_at) : "")
+          : "关闭"],
         ["备份", res.backups && res.backups.enabled ? "每 " + Math.round(res.backups.interval_seconds / 3600) + " 小时 · 保留 " + res.backups.keep + " 份 · 现有 " + res.backups.items.length : "关闭"],
       ];
       rows.forEach(function (pair) {
@@ -866,7 +973,9 @@
     out.appendChild(pending);
     out.scrollTop = out.scrollHeight;
     state.history.push(command);
+    if (state.history.length > 100) state.history = state.history.slice(-100);
     state.histIdx = state.history.length;
+    saveCmdHistory();
     try {
       const result = await api(execPath(state.current.id), {
         method: "POST",
@@ -1314,16 +1423,44 @@
     drawSpark($("sparkRun"), running, { min: 0, colorVar: "--cyan" });
     drawSpark($("sparkJobs"), jobs, { min: 0, colorVar: "--violet" });
     drawSpark($("sparkDisk"), disk, { min: 0, max: 100, colorVar: "--amber" });
+    // Canvas is opaque to screen readers; the label carries the same numbers.
+    const label = (id, text) => {
+      const node = $(id);
+      if (node) node.setAttribute("aria-label", text);
+    };
+    label("sparkRun", "最近运行中沙箱数量 " + (running[running.length - 1] == null ? "未知" : running[running.length - 1]));
+    label("sparkJobs", "最近后台任务数 " + jobs[jobs.length - 1]);
+    const lastDisk = disk.filter((v) => typeof v === "number").pop();
+    label("sparkDisk", "数据盘占用 " + (lastDisk == null ? "未知" : lastDisk + "%"));
     state.sparksDrawn = true;
+  }
+
+  function debounce(fn, wait) {
+    let handle = null;
+    return function () {
+      const args = arguments;
+      if (handle) clearTimeout(handle);
+      handle = setTimeout(() => { handle = null; fn.apply(null, args); }, wait);
+    };
   }
 
   async function loadHistory() {
     if (SHARE_MODE) return;
     try {
       const res = await api("/api/metrics/history?points=90");
+      if (res && res.enabled === false) {
+        // Sampling turned off server-side (SANDBOX_HISTORY_INTERVAL=0): three
+        // permanently flat lines would be a lie, so the strip goes away.
+        spark.points = [];
+        $("trend").hidden = true;
+        return;
+      }
       const items = (res.items || []).filter((p) => p && typeof p.t === "number");
       spark.points = items;
-      if (!items.length) return;
+      if (!items.length) {
+        $("trend").hidden = true;
+        return;
+      }
       const last = items[items.length - 1];
       const span = Math.max(1, Math.round((last.t - items[0].t) / 60));
       $("trend").hidden = !state.list.length;
@@ -1339,6 +1476,10 @@
       $("trend").hidden = true;
     }
   }
+
+  window.addEventListener("resize", debounce(() => {
+    if (state.sparksDrawn && spark.points.length) drawAllSparks();
+  }, 160));
 
   /* ------------------------------------------------------------ command palette */
   const palette = { items: [], index: 0 };
@@ -1409,7 +1550,10 @@
 
   function markPalette() {
     const rows = $("paletteList").querySelectorAll(".palette-item");
-    rows.forEach((row, i) => row.classList.toggle("on", i === palette.index));
+    rows.forEach((row, i) => {
+      row.classList.toggle("on", i === palette.index);
+      row.setAttribute("aria-selected", i === palette.index ? "true" : "false");
+    });
   }
 
   function renderPalette(query) {
@@ -1429,6 +1573,8 @@
     }
     matched.forEach((cmd, i) => {
       const row = el("div", "palette-item" + (i === palette.index ? " on" : ""));
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", i === palette.index ? "true" : "false");
       row.appendChild(el("span", "p-kind", cmd.kind || "act"));
       row.appendChild(el("span", "p-label", cmd.label));
       if (cmd.hint) {
@@ -1457,7 +1603,12 @@
     setTimeout(() => { try { cmd.run(); } catch (err) { toast(err.message, "err"); } }, 40);
   }
 
-  $("paletteInput").addEventListener("input", (e) => renderPalette(e.target.value.trim()));
+  $("paletteInput").addEventListener("input", (e) => {
+    // A new query is a new list; keeping the old cursor would run whatever
+    // happens to sit at that index now.
+    palette.index = 0;
+    renderPalette(e.target.value.trim());
+  });
   $("paletteInput").addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -1482,6 +1633,34 @@
   /* ------------------------------------------------------------ jobs panel */
   const JOB_STATES = { queued: "排队", running: "运行中", done: "完成", failed: "失败", cancelled: "已撤回" };
   const JOB_KINDS = { snapshot: "快照", restore: "恢复" };
+  const JOB_FILTERS = [
+    { key: "all", label: "全部" },
+    { key: "queued", label: "排队" },
+    { key: "running", label: "运行中" },
+    { key: "done", label: "完成" },
+    { key: "failed", label: "失败" },
+    { key: "cancelled", label: "已撤回" },
+  ];
+  const jobsView = { filter: "all", timer: null };
+
+  function stopJobsTimer() {
+    if (jobsView.timer) { clearInterval(jobsView.timer); jobsView.timer = null; }
+  }
+
+  function renderJobChips(summary) {
+    const box = $("jobsChips");
+    if (!box) return;
+    const counts = (summary && summary.counts) || {};
+    box.innerHTML = "";
+    JOB_FILTERS.forEach((f) => {
+      const count = f.key === "all" ? (summary && summary.total) || 0 : counts[f.key] || 0;
+      if (f.key !== "all" && !count && jobsView.filter !== f.key) return;
+      const btn = el("button", "chip-btn" + (jobsView.filter === f.key ? " on" : ""),
+        f.label + (count ? " " + count : ""));
+      btn.onclick = () => { jobsView.filter = f.key; loadJobs(); };
+      box.appendChild(btn);
+    });
+  }
 
   function shortDuration(seconds) {
     if (!seconds || seconds < 0) return "—";
@@ -1501,11 +1680,28 @@
     const table = $("jobsTable");
     try {
       const res = await api("/api/jobs");
-      const rows = (res.items || []).slice(0, 40);
-      $("jobsSub").textContent = (res.count || 0) + " 个任务 · 显示最近 " + rows.length;
+      const summary = res.summary || null;
+      const all = res.items || [];
+      const rows = (jobsView.filter === "all" ? all : all.filter((j) => j.state === jobsView.filter)).slice(0, 40);
+      renderJobChips(summary);
+      const bits = [(summary && summary.total) || all.length, "个任务"];
+      if (summary && summary.counts) {
+        if (summary.counts.queued) bits.push(summary.counts.queued + " 排队");
+        if (summary.counts.running) bits.push(summary.counts.running + " 运行");
+      }
+      if (summary && summary.finished_avg_seconds != null) {
+        bits.push("平均 " + shortDuration(summary.finished_avg_seconds));
+      }
+      $("jobsSub").textContent = bits.join(" · ");
       table.innerHTML = "";
       if (!rows.length) {
-        table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有后台任务。快照、恢复这类慢活儿会出现在这里。</div>';
+        const hint = document.createElement("div");
+        hint.className = "hint";
+        hint.style.cssText = "padding:10px 6px";
+        hint.textContent = jobsView.filter === "all"
+          ? "还没有后台任务。快照、恢复这类慢活儿会出现在这里。"
+          : "这个状态暂时没有任务。";
+        table.appendChild(hint);
         return;
       }
       const head = el("tr", "jobs-head");
@@ -1522,14 +1718,16 @@
         tr.appendChild(el("td", "num", clockTime(job.started_at || job.created_at)));
         const end = job.finished_at || (job.state === "running" ? Date.now() / 1000 : null);
         const began = job.started_at || job.created_at;
-        tr.appendChild(el("td", "num", end ? shortDuration(end - began) : "—"));
+        tr.appendChild(el("td", "num", end && began ? shortDuration(end - began) : "—"));
         const ops = el("td", "num");
         if (job.state === "queued") {
           const cancel = el("button", "tiny danger", "取消");
           cancel.onclick = () => cancelJob(job, cancel);
           ops.appendChild(cancel);
         } else if (job.state === "failed" && job.error) {
-          ops.appendChild(el("span", "hint", job.error.slice(0, 60)));
+          const span = el("span", "hint", job.error.slice(0, 60));
+          span.title = job.error;
+          ops.appendChild(span);
         } else if (job.state === "cancelled") {
           ops.appendChild(el("span", "hint", "已撤回"));
         }
@@ -1553,7 +1751,12 @@
     }
   }
 
-  $("btnJobs").onclick = () => { open("ovJobs"); loadJobs(); };
+  $("btnJobs").onclick = () => {
+    open("ovJobs");
+    loadJobs();
+    stopJobsTimer();
+    jobsView.timer = setInterval(() => { if ($("ovJobs").classList.contains("open")) loadJobs(); else stopJobsTimer(); }, 5000);
+  };
   $("btnJobsRefresh").onclick = () => loadJobs();
   $("btnTheme").onclick = () => cycleTheme();
 
@@ -1573,6 +1776,7 @@
     if (!ov) return false;
     if (ov.id === "ovTty") closeTty();
     if (ov.id === "ovStats" && statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+    if (ov.id === "ovJobs") stopJobsTimer();
     ov.classList.remove("open");
     return true;
   }
@@ -1585,6 +1789,9 @@
       return;
     }
     if (e.key === "Escape") {
+      // In-page dialogs own their Escape: they resolve their promise and then
+      // remove themselves, so the page must not also close what is behind them.
+      if (document.querySelector(".overlay.dlg")) return;
       if (closeTopOverlay()) e.preventDefault();
       return;
     }
@@ -1597,8 +1804,22 @@
       case "?": e.preventDefault(); open("ovHelp"); break;
       case "t": e.preventDefault(); cycleTheme(); break;
       case "j": e.preventDefault(); $("btnJobs").click(); break;
+      case "f": e.preventDefault(); $("filterInput").focus(); $("filterInput").select(); break;
       default: break;
     }
+  });
+
+  $("filterInput").addEventListener("input", debounce((e) => {
+    state.filter = e.target.value || "";
+    renderGrid();
+  }, 120));
+  $("filterInput").addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    e.target.value = "";
+    state.filter = "";
+    renderGrid();
+    e.target.blur();
   });
 
   async function loadInfo() {
@@ -1708,6 +1929,12 @@
       e.preventDefault();
       state.histIdx = Math.min(state.history.length, state.histIdx + 1);
       $("termCmd").value = state.history[state.histIdx] || "";
+    } else if (e.key === "l" && (e.ctrlKey || e.metaKey)) {
+      // Ctrl+L clears the scrollback locally, exactly like a real shell; it does
+      // not clear anything inside the sandbox.
+      e.preventDefault();
+      $("termOut").innerHTML = "";
+      appendLine("sys", "（屏幕已清空，沙箱里的历史和进程都没动）");
     }
   });
 

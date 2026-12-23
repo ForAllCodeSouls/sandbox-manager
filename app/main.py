@@ -133,7 +133,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.6.5",
+    version="1.6.6",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -468,7 +468,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.6.5",
+        "version": "1.6.6",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -932,7 +932,9 @@ def clone_sandbox(
 @app.get("/api/jobs", dependencies=[Depends(require_read)])
 def list_jobs(kind: Optional[str] = None) -> dict:
     rows = jobs.listing(kind)
-    return {"items": rows, "count": len(rows)}
+    # ``count`` keeps its old meaning (rows in this answer); ``summary`` is the
+    # new, per-state view the console header reads.
+    return {"items": rows, "count": len(rows), "summary": jobs.summary()}
 
 
 @app.get("/api/jobs/{job_id}", dependencies=[Depends(require_read)])
@@ -1007,6 +1009,7 @@ def sandbox_logs(
 
 @app.get("/api/maintenance", dependencies=[Depends(require_read)])
 def maintenance_report() -> dict:
+    ring = history.series(1)
     return {
         "disk": manager.disk_report(),
         "idle_stop": {"enabled": config.IDLE_STOP, "seconds": config.IDLE_SECONDS},
@@ -1026,9 +1029,11 @@ def maintenance_report() -> dict:
         },
         "side_channels": notify.sink_state(),
         "metric_history": {
-            "enabled": config.HISTORY_INTERVAL > 0,
-            "interval_seconds": config.HISTORY_INTERVAL,
-            "points": config.HISTORY_POINTS,
+            "enabled": ring["enabled"],
+            "running": ring["running"],
+            "interval_seconds": ring["interval"],
+            "points": ring["capacity"],
+            "last_sample_at": (ring["items"] or [{}])[-1].get("t"),
         },
         "proxy": {
             "enabled": config.PORT_PROXY_ENABLED,
@@ -1783,3 +1788,4 @@ async def share_upload(token: str, request: Request, path: str = Query(...)) -> 
         raise HTTPException(status_code=400, detail="empty body")
     written = await asyncio.to_thread(manager.write_file, record["id"], path, body, 0o644)
     return {"path": written, "bytes": len(body)}
+

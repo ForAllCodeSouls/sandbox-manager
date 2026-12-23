@@ -121,24 +121,49 @@ def sample(manager: Any = None) -> dict:
     return row
 
 
+def enabled() -> bool:
+    """Whether sampling is configured to run at all.
+
+    The sampler is a convenience, not a subsystem: ``SANDBOX_HISTORY_INTERVAL=0``
+    turns it off and the console hides the trend strip instead of drawing an
+    empty frame forever.
+    """
+    return int(config.HISTORY_INTERVAL) > 0
+
+
 def series(points: Optional[int] = None) -> dict:
     """The newest ``points`` samples (all of them when omitted)."""
     with _LOCK:
         rows = list(_SAMPLES)
+        capacity = int(_SAMPLES.maxlen or config.HISTORY_POINTS)
     if points is not None and points > 0:
         rows = rows[-points:]
     return {
         "interval": int(config.HISTORY_INTERVAL),
-        "capacity": int(config.HISTORY_POINTS),
+        "capacity": capacity,
         "count": len(rows),
+        "enabled": enabled(),
+        "running": _worker_alive(),
         "items": rows,
     }
 
 
+def _worker_alive() -> bool:
+    thread = _THREAD
+    return thread is not None and thread.is_alive()
+
+
 def reset() -> None:
-    """Drop everything; used by tests and by nothing else."""
+    """Drop everything; used by tests and by nothing else.
+
+    The CPU baseline is dropped too: keeping it would make the first point after
+    a reset report the CPU burnt while the ring was empty, which reads as a
+    spike that never happened.
+    """
+    global _last_cpu
     with _LOCK:
         _SAMPLES.clear()
+    _last_cpu = None
 
 
 def _loop() -> None:

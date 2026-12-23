@@ -575,6 +575,16 @@ def main() -> None:
           api.get("/api/metrics/history", headers=AUTH, params={"points": 9999}).status_code == 422)
     check("maintenance reports the history cadence",
           api.get("/api/maintenance", headers=AUTH).json()["metric_history"]["enabled"] is True)
+    maint_hist = api.get("/api/maintenance", headers=AUTH).json()["metric_history"]
+    check("maintenance says whether the sampler thread is alive", maint_hist["running"] is True, str(maint_hist))
+    check("maintenance knows when the last point was taken",
+          isinstance(maint_hist["last_sample_at"], int), str(maint_hist))
+    check("the history body admits sampling is on",
+          hist.json()["enabled"] is True and hist.json()["running"] is True, str(hist.json())[:160])
+    history_mod.reset()
+    check("a reset empties the ring and the cpu baseline",
+          api.get("/api/metrics/history", headers=AUTH).json()["count"] == 0
+          and history_mod._last_cpu is None)
     history_mod.stop()
 
     # 13e. cancelling a queued job -------------------------------------------
@@ -599,6 +609,14 @@ def main() -> None:
                 break
             time.sleep(0.1)
         check("the pool is full so one job waits", running >= 1 and bool(queued), f"running={running}")
+        summary = api.get("/api/jobs", headers=AUTH).json()["summary"]
+        check("jobs answer carries a per-state summary",
+              summary["total"] >= len(held) and summary["counts"]["queued"] >= 1, str(summary))
+        check("the summary inflight equals queued plus running",
+              summary["inflight"] == summary["counts"]["queued"] + summary["counts"]["running"], str(summary))
+        check("summary durations are numbers or null",
+              summary["finished_avg_seconds"] is None
+              or isinstance(summary["finished_avg_seconds"], (int, float)), str(summary))
         victim = queued[0]["id"]
         r = api.post(f"/api/jobs/{victim}/cancel", headers=AUTH)
         check("cancel answers with the withdrawn job",
