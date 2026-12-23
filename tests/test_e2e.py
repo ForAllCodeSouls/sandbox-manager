@@ -395,6 +395,25 @@ def main() -> None:
     check("log grep echoes the needle",
           api.get("/api/logs", headers=AUTH, params={"grep": "x"}).json().get("grep") == "x")
 
+    # Audit filters: the console never downloads 500 rows to discard 480 of them.
+    failures = api.get("/api/audit", headers=AUTH, params={"status": "4xx", "limit": 200}).json()
+    check("audit can be filtered by status class",
+          all(400 <= row["status"] <= 499 for row in failures["items"]) and failures["count"] >= 1,
+          str(failures)[:200])
+    check("an exact status code works too",
+          all(row["status"] == 401 for row in
+              api.get("/api/audit", headers=AUTH, params={"status": "401"}).json()["items"]))
+    check("a nonsense status filter is a 400",
+          api.get("/api/audit", headers=AUTH, params={"status": "9zz"}).status_code == 400)
+    check("a nonsense status filter on export is a 400 too",
+          api.get("/api/audit/export?format=csv&status=nope", headers=AUTH).status_code == 400)
+    future = api.get("/api/audit", headers=AUTH, params={"since": int(time.time()) + 3600}).json()
+    check("audit since= can look past the newest row", future["count"] == 0, str(future)[:120])
+    export = api.get("/api/audit/export?format=json&status=2xx&limit=50", headers=AUTH).json()
+    check("audit export honours the status filter",
+          export["count"] >= 1 and all(200 <= row["status"] <= 299 for row in export["items"]),
+          str(export)[:160])
+
     r = api.get("/api/audit/verify", headers=AUTH)
     check("audit hash chain verifies", r.status_code == 200 and r.json()["ok"] is True and r.json()["checked"] > 0,
           r.text[:120])
