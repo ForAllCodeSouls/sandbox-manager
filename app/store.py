@@ -10,8 +10,6 @@ import threading
 import time
 from typing import Iterator, Optional
 
-from cryptography.fernet import Fernet
-
 from . import config
 
 def hash_share_token(token: Optional[str]) -> Optional[str]:
@@ -24,11 +22,18 @@ def hash_share_token(token: Optional[str]) -> Optional[str]:
 ENC_PREFIX = "enc:v1:"
 
 
-def _fernet() -> Optional["Fernet"]:
-    """AES keys derived from SANDBOX_SECRET_KEY; None keeps legacy plaintext."""
+def _fernet():
+    """AES keys derived from SANDBOX_SECRET_KEY; None keeps legacy plaintext.
+
+    `cryptography` is imported here rather than at module scope: it is the
+    heaviest wheel in the image, and a manager that never seals a secret (no
+    SANDBOX_SECRET_KEY) never needs it.
+    """
     key = (config.SECRET_KEY or "").strip()
     if not key:
         return None
+    from cryptography.fernet import Fernet
+
     digest = hashlib.sha256(key.encode()).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
 

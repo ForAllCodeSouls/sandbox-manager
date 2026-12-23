@@ -8,10 +8,15 @@ LABEL org.opencontainers.image.title="sandbox-manager" \
       org.opencontainers.image.version="${BUILD_VERSION}" \
       org.opencontainers.image.source="https://github.com/${GITHUB_REPOSITORY}"
 
+# MALLOC_ARENA_MAX: glibc otherwise keeps a 64 MB arena reservation per thread it
+# thinks it needs. This is one small async service, so two arenas is plenty and
+# keeps RSS from creeping up under load.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_ROOT_USER_ACTION=ignore \
+    MALLOC_ARENA_MAX=2
 
 WORKDIR /app
 
@@ -24,6 +29,19 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.lock \
  && if [ "$MANAGER_WITH_S3" = "1" ]; then \
         pip install --no-cache-dir --require-hashes -r requirements-s3.lock; \
     fi
+
+# Nothing installs packages at runtime (an update is a new image), so pip and
+# its helpers are 13 MB of ballast in the final layer. Removing them is safe:
+# the entrypoint, the healthcheck and /api/update never shell out to pip.
+RUN rm -rf /usr/local/lib/python3.12/site-packages/pip \
+           /usr/local/lib/python3.12/site-packages/pip-*.dist-info \
+           /usr/local/lib/python3.12/site-packages/setuptools \
+           /usr/local/lib/python3.12/site-packages/setuptools-*.dist-info \
+           /usr/local/lib/python3.12/site-packages/_distutils_hack \
+           /usr/local/lib/python3.12/site-packages/pkg_resources \
+           /usr/local/lib/python3.12/site-packages/wheel \
+           /usr/local/lib/python3.12/site-packages/wheel-*.dist-info \
+ && rm -f /usr/local/lib/python3.12/site-packages/distutils-precedence.pth
 
 COPY app ./app
 COPY docker/entrypoint-manager.sh /usr/local/bin/entrypoint-manager.sh

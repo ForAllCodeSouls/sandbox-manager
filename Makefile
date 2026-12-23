@@ -1,4 +1,4 @@
-.PHONY: help sandbox-image up pull down restart logs build smoke test clean
+.PHONY: help sandbox-image up pull down restart logs build smoke test footprint clean
 
 help:
 	@echo "make sandbox-image  build the ephemeral sandbox image (sandbox-runtime:latest)"
@@ -8,6 +8,7 @@ help:
 	@echo "make logs           tail manager logs"
 	@echo "make smoke          create a sandbox, run a command, destroy it"
 	@echo "make test           run the end-to-end test with a fake docker engine"
+	@echo "make footprint      wheels on disk, import time, startup peak RSS"
 	@echo "make clean          remove manager + all sandbox containers/volumes/networks"
 
 sandbox-image:
@@ -39,6 +40,9 @@ smoke:
 
 test:
 	python3 tests/test_e2e.py
+
+footprint:
+	@python3 scripts/footprint.py --top 12
 
 clean:
 	-docker compose down -v

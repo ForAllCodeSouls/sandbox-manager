@@ -57,6 +57,12 @@ jobs:
           SANDBOX_API_KEY: test-key
         run: python3 tests/test_path_guard.py
 
+      # Not a gate, a receipt: the numbers printed here go into docs/FOOTPRINT.md.
+      - name: Footprint (wheels, import time, startup RSS)
+        env:
+          SANDBOX_API_KEY: test-key
+        run: python3 scripts/footprint.py --top 12
+
   security:
     runs-on: ubuntu-latest
     permissions:

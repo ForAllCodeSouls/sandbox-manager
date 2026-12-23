@@ -21,10 +21,6 @@ import time
 from typing import Optional
 from urllib.parse import urlencode
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
-
 from . import config
 
 log = logging.getLogger("sandbox.oidc")
@@ -66,13 +62,19 @@ def _b64url_decode(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
-def _public_key(jwk: dict) -> rsa.RSAPublicKey:
+def _public_key(jwk: dict) -> "rsa.RSAPublicKey":
+    # Imported where it is used: a deployment without OIDC never loads
+    # `cryptography`, which is the heaviest wheel in the image.
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
     n = int.from_bytes(_b64url_decode(jwk["n"]), "big")
     e = int.from_bytes(_b64url_decode(jwk["e"]), "big")
     return rsa.RSAPublicNumbers(e, n).public_key()
 
 
-def _jwks() -> dict[str, rsa.RSAPublicKey]:
+def _jwks() -> "dict[str, rsa.RSAPublicKey]":
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
     now = time.time()
     with _DISCOVERY_LOCK:
         if _JWKS["keys"] and now - float(_JWKS["at"] or 0) < _JWKS_TTL:
@@ -99,6 +101,10 @@ def _jwks() -> dict[str, rsa.RSAPublicKey]:
 
 def verify_id_token(token: str, nonce: Optional[str] = None) -> dict:
     """Check signature, issuer, audience, expiry and nonce; return the claims."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
     try:
         header_b64, payload_b64, signature_b64 = token.split(".")
         header = json.loads(_b64url_decode(header_b64))
