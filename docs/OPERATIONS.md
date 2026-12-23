@@ -187,6 +187,31 @@ curl -s "http://IP:55221/api/sandboxes/$NEW/files?path=marker.txt" -H "Authoriza
 | 快照 restore 后文件没变 | `restore` 会重启容器，等 3–5 秒 | 还在跑；快照选错沙箱 |
 | 备份 verify 报哈希不符 | 文件被改/传坏 | 重新打一份，别用这份 |
 | `readyz` 503 | `GET /api/logs` | DB 锁、卷权限、docker socket 不可用 |
+| 沙箱列表里有，但 exec/file 全 404 | `POST /api/maintenance/reconcile` | 容器被人删了（漂移），见 7.1 |
+
+### 7.1 exec 一直 404，但沙箱明明在列表里
+
+这是**漂移**：数据库里还有那行记录，docker 里那个容器已经不在了。常见于有人手动 `docker rm -f`、`docker system prune`、或宿主重启后容器没起来。
+
+先看，不动：
+
+```bash
+curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY" | jq .
+```
+
+`missing` 里列出「有记录、没容器」的沙箱；`orphan_containers` / `orphan_volumes` 是反过来「有容器/卷、没记录」。
+
+确认要清掉再修（**会删卷，卷里的数据回不来**）：
+
+```bash
+curl -s -X POST "$API/api/maintenance/reconcile?repair=true" -H "Authorization: Bearer $KEY" | jq .repaired
+```
+
+控制台「维护」面板里有同样的两个按钮：「自检漂移（只看）」「修复漂移」。
+
+想让它自己发现：`SANDBOX_DRIFT_CHECK=300`（默认，秒）会在 GC 循环里每 5 分钟对账一次，发现漂移就往告警 webhook 发一条。`SANDBOX_DRIFT_AUTOREPAIR=true` 才会自动修——默认关，因为修 = 删数据。
+
+`/metrics` 里的 `sandbox_manager_drift_*` 读的是上次巡检结果，不会拖慢 scrape。
 
 抓 traceback 的神器：
 

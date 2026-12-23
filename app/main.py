@@ -434,6 +434,13 @@ def prometheus(request: Request) -> Response:
         extra["sandbox_manager_backup_age_seconds"] = manager.backup_age()
     except Exception:  # noqa: BLE001
         pass
+    # Drift is read from the last GC pass, never measured here: a scrape must not
+    # walk every container and volume on the host.
+    drift = manager.last_drift()
+    if drift:
+        extra["sandbox_manager_drift_missing"] = drift["missing"]
+        extra["sandbox_manager_drift_orphan_containers"] = drift["orphan_containers"]
+        extra["sandbox_manager_drift_orphan_volumes"] = drift["orphan_volumes"]
     body = metrics.render(extra)
     return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
 
@@ -487,6 +494,8 @@ _ENDPOINT_HINTS = {
     "GET /api/recordings/{name}": "download one cast file",
     "GET /api/maintenance": "disk pressure, idle policy, backups, side channels",
     "POST /api/maintenance/prune": "dangling images + stale runtime tags (dry_run supported)",
+    "POST /api/maintenance/reconcile": "diff database vs docker engine (?repair=true fixes)",
+    "GET /api/maintenance/drift": "last drift reading (counts; ?fresh=true measures now)",
     "POST /api/maintenance/backup": "VACUUM INTO a sqlite copy, old ones rotated",
     "GET /api/maintenance/backups": "list the sqlite copies and full bundles",
     "GET /api/maintenance/backups/{name}": "download an archive (X-SHA256 header)",
@@ -1178,6 +1187,11 @@ def maintenance_report() -> dict:
             "count": len(manager.recordings()),
         },
         "snapshots": manager.store.snapshot_stats(),
+        "drift": {
+            "summary": manager.last_drift(),
+            "check_seconds": config.DRIFT_CHECK,
+            "autorepair": config.DRIFT_AUTOREPAIR,
+        },
         "side_channels": notify.sink_state(),
         "metric_history": {
             "enabled": ring["enabled"],
@@ -1244,6 +1258,24 @@ def maintenance_prune(req: PruneRequest) -> dict:
     return manager.prune(
         images=req.images, snapshots_too=req.snapshots, dry_run=req.dry_run
     )
+
+
+@app.post("/api/maintenance/reconcile", dependencies=[Depends(require_admin)])
+def maintenance_reconcile(repair: bool = Query(default=False)) -> dict:
+    """Compare the database with the engine; `?repair=true` also fixes it.
+
+    Without `repair` this is a pure read - it is what you call when a sandbox
+    whose card is on screen answers 404 on every exec.
+    """
+    return manager.drift(repair=repair)
+
+
+@app.get("/api/maintenance/drift", dependencies=[Depends(require_read)])
+def maintenance_drift(fresh: bool = Query(default=False)) -> dict:
+    """The GC loop's last drift reading, or a live one with `?fresh=true`."""
+    if fresh:
+        return manager.drift()
+    return {"summary": manager.last_drift(), "check_seconds": config.DRIFT_CHECK}
 
 
 # --------------------------------------------------------------------- recordings
@@ -1483,6 +1515,8 @@ _ENV_TO_ATTR = {
     "SANDBOX_IDLE_CHECK": "IDLE_CHECK",
     "SANDBOX_KEEP_IMAGES": "KEEP_IMAGES",
     "SANDBOX_DISK_WARN_PERCENT": "DISK_WARN_PERCENT",
+    "SANDBOX_DRIFT_CHECK": "DRIFT_CHECK",
+    "SANDBOX_DRIFT_AUTOREPAIR": "DRIFT_AUTOREPAIR",
     "SANDBOX_COMPOSE_PATH": "COMPOSE_PATH",
     "SANDBOX_NODE": "NODE_NAME",
     "SANDBOX_PORT_PROXY": "PORT_PROXY_ENABLED",

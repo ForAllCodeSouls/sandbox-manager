@@ -298,6 +298,8 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 | GET | `/api/maintenance/backups` | admin | 备份列表 |
 | GET | `/api/maintenance/backups/{name}` | admin | 下载备份，响应头带 `X-SHA256` |
 | POST | `/api/maintenance/backups/{name}/verify` | admin | 重新算哈希和 `.sha256` 比对 |
+| POST | `/api/maintenance/reconcile` | admin | 数据库和 docker 对账（只读）；`?repair=true` 才真的删 |
+| GET | `/api/maintenance/drift` | read | 上次巡检的读数；`?fresh=true` 立刻扫一遍 |
 | GET | `/api/audit` | admin | 最近调用（actor / 路径 / 状态 / 耗时 / request id）；`?limit=` `?actor=` `?req=<request_id>` `?since=&until=`（unix 秒）`?status=404` 或 `?status=4xx` 过滤 |
 | GET | `/api/audit/verify` | admin | 重算审计哈希链；`?limit=N` 只校验最近 N 行，返回 `ok` / `checked` / `legacy` / `legacy_hash_rows` / `window` / `head` / `broken_id` |
 | GET | `/api/audit/export` | admin | 导出 `csv` 或 `json`，支持 `since` / `until` / `actor` / `req` / `status` |
@@ -319,6 +321,41 @@ curl -sJO $API/api/maintenance/backups/sandbox-20261203T053340Z.db -H "Authoriza
 - **`legacy_hash_rows`** 统计仍用旧串接方式（字段用 `|` 拼）计算的陈旧行。1.6.6 起新行改成「每字段先写长度再写内容」，所以 `actor="a|B"` 与 `actor="a", path="B|C"` 不再撞哈希；旧行继续按旧算法通过，不需要重写历史。
 
 导出 CSV 走单独一条只读 sqlite 连接，流式吐出；一次导 10 万行也不会让写审计的那条连接卡在 `database is locked` 上。
+
+### 9.1 漂移对账（数据库说在，docker 说不在）
+
+数据库里的 `sandboxes` 行和 docker 里真实存在的容器是两份状态，它们会不同步：有人 `docker rm -f` 了一个沙箱、`docker volume prune` 扫掉了一个卷、或者宿主重启后部分容器没起来。这时代码不会崩，但**每次 exec 都 404**，看起来像是管理器的 bug。
+
+`POST /api/maintenance/reconcile` 把两份状态摆在一起：
+
+```bash
+# 只看，不动任何东西（默认）
+curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY" | jq .
+{
+  "checked_at": 1798065355.66,
+  "sandboxes": 7,
+  "missing": [
+    {"id": "df215ca139a9", "name": "sbx-df215ca1-df21",
+     "container_id": "c31f23e6…", "expires_at": 1798065655}
+  ],
+  "orphan_containers": ["sbx-orphan-test"],
+  "orphan_volumes": ["sbx-gone-workspace"],
+  "drifted": true,
+  "repaired": false
+}
+```
+
+| 字段 | 意思 |
+|---|---|
+| `missing` | 有记录、没容器。这个沙箱已经不可用了，`exec`/`files` 全是 404 |
+| `orphan_containers` | 带 `sandbox.managed=true` 标签、但没有任何记录指向它的容器 |
+| `orphan_volumes` | 同上，卷的版本。**里面可能还有用户数据** |
+| `drifted` | 上面三类任意一个非空 |
+| `repaired` | 这次调用是否真的做了删除 |
+
+`?repair=true` 会依次跑「删缺容器的行 + 删无主容器 + 删无主卷」，然后重新扫一遍返回结果。修复是**破坏性**的：删掉的卷回不来，所以默认关掉，只能手动点。
+
+自动巡检由 `SANDBOX_DRIFT_CHECK`（秒，默认 300，0 关闭）驱动，挂在 GC 循环里；需要自动修就开 `SANDBOX_DRIFT_AUTOREPAIR=true`。`/metrics` 里读的是**上次巡检的结果**（`sandbox_manager_drift_missing` / `_orphan_containers` / `_orphan_volumes`），不会在 scrape 时去扫全宿主。
 
 ---
 

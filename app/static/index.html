@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=175" />
+<link rel="stylesheet" href="/static/app.css?v=176" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -269,6 +269,11 @@
         <button id="btnPruneNow" class="primary">清理悬空镜像 + 过期快照</button>
       </div>
       <div class="hint" style="margin-top:10px" id="pruneOut"></div>
+      <div class="row" style="margin-top:10px">
+        <button id="btnDriftCheck" class="ghost">自检漂移（只看）</button>
+        <button id="btnDriftRepair" class="ghost">修复漂移</button>
+      </div>
+      <div class="hint" id="driftOut" style="margin-top:8px"></div>
       <div class="field" style="margin-top:16px">
         <label>数据库备份</label>
         <div class="row">
@@ -524,6 +529,6 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=175"></script>
+<script defer src="/static/app.js?v=176"></script>
 </body>
 </html>

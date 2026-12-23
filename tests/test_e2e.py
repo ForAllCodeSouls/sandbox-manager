@@ -806,6 +806,51 @@ def main() -> None:
           api.post(f"/api/jobs/{running_job}/retry", headers=AUTH).status_code == 409)
     hold.set()
 
+    # --- drift: the database and the engine can disagree -----------------------
+    # A container removed behind the manager's back used to surface only as a 404
+    # on every exec; now it is a named report.
+    ghost = api.post("/api/sandboxes", json={"ttl_seconds": 300}, headers=AUTH).json()
+    gid = ghost["id"]
+    clean = api.post("/api/maintenance/reconcile", headers=AUTH).json()
+    check("a consistent host reports no drift",
+          clean["drifted"] is False and clean["missing"] == [], str(clean)[:200])
+    check("reconcile reports how many sandboxes it looked at", clean["sandboxes"] >= 1, str(clean)[:120])
+
+    client_engine._drop_container(sandbox.manager._must_get(gid)["container_id"])
+    stale = api.post("/api/maintenance/reconcile", headers=AUTH).json()
+    check("a vanished container is reported as drift",
+          stale["drifted"] is True and any(m["id"] == gid for m in stale["missing"]),
+          str(stale)[:240])
+    check("the missing entry names the sandbox and its container",
+          all(m["name"] and m["container_id"] for m in stale["missing"]), str(stale["missing"])[:160])
+    check("a dry run leaves the row alone",
+          any(row["id"] == gid for row in api.get("/api/sandboxes", headers=AUTH).json()))
+
+    client_engine.containers.create(
+        config.IMAGE,
+        name="sbx-orphan-test",
+        labels={sandbox.MANAGED_LABEL: "true", sandbox.SANDBOX_LABEL: "sbx-gone-forever"},
+    )
+    found = api.post("/api/maintenance/reconcile", headers=AUTH).json()
+    check("a managed container with no row is an orphan",
+          "sbx-orphan-test" in found["orphan_containers"], str(found["orphan_containers"])[:160])
+
+    fixed = api.post("/api/maintenance/reconcile?repair=true", headers=AUTH).json()
+    check("repair reports that it repaired", fixed["repaired"] is True, str(fixed)[:120])
+    after = api.post("/api/maintenance/reconcile", headers=AUTH).json()
+    check("after repair nothing is missing", after["drifted"] is False, str(after)[:200])
+    check("the stale row is gone",
+          not any(row["id"] == gid for row in api.get("/api/sandboxes", headers=AUTH).json()))
+    check("the orphan container is gone",
+          "sbx-orphan-test" not in after["orphan_containers"], str(after)[:200])
+    check("the drift summary is readable without a fresh scan",
+          api.get("/api/maintenance/drift", headers=AUTH).json()["check_seconds"] == config.DRIFT_CHECK)
+    live_drift = api.get("/api/maintenance/drift?fresh=true", headers=AUTH).json()
+    check("?fresh=true measures instead of caching",
+          "drifted" in live_drift and live_drift["drifted"] is False, str(live_drift)[:160])
+    check("maintenance exposes the drift block",
+          "drift" in api.get("/api/maintenance", headers=AUTH).json())
+
     check("destroy metrics sandbox", api.delete(f"/api/sandboxes/{msid}", headers=AUTH).status_code == 204)
     # 13b. terminal tickets, local xterm assets, cache headers ---------------
     tsid = api.post("/api/sandboxes", headers=AUTH, json={"name": "term", "ttl_seconds": 300}).json()["id"]
