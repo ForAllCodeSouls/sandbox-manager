@@ -380,6 +380,21 @@ def main() -> None:
     jobs_304 = api.get("/api/jobs", headers=dict(AUTH, **{"If-None-Match": jobs_tag}))
     check("unchanged job list answers 304", jobs_304.status_code == 304, str(jobs_304.status_code))
 
+    tagged = api.get("/api/info", headers=AUTH)
+    rid = tagged.headers.get("x-request-id")
+    check("each response carries its request id", bool(rid), str(tagged.headers)[:160])
+    sandbox.manager.store.flush_audit()
+    by_req = api.get("/api/audit", headers=AUTH, params={"req": rid}).json()
+    check("audit can be pinned to one request id",
+          by_req["count"] >= 1 and all(row["req"] == rid for row in by_req["items"]), str(by_req)[:200])
+    check("an unknown request id matches nothing",
+          api.get("/api/audit", headers=AUTH, params={"req": "deadbeefcafe"}).json()["count"] == 0)
+    check("log grep drops non-matching lines",
+          api.get("/api/logs", headers=AUTH, params={"lines": 500,
+                                                    "grep": "zzz-never-logged"}).json()["count"] == 0)
+    check("log grep echoes the needle",
+          api.get("/api/logs", headers=AUTH, params={"grep": "x"}).json().get("grep") == "x")
+
     r = api.get("/api/audit/verify", headers=AUTH)
     check("audit hash chain verifies", r.status_code == 200 and r.json()["ok"] is True and r.json()["checked"] > 0,
           r.text[:120])

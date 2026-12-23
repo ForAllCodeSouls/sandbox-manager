@@ -1431,10 +1431,14 @@
     const out = $("logOut");
     out.classList.remove("err");
     out.textContent = "读取中…";
+    const needle = ($("logGrep").value || "").trim();
     try {
-      const result = await api("/api/logs?lines=300");
-      out.textContent = result.text || "(暂无日志)";
-      $("logSub").textContent = "最近 " + (result.count || 0) + " 行";
+      // Filtering server-side keeps the whole 2000-line ring searchable, not
+      // just whatever the browser happened to receive.
+      const qs = "/api/logs?lines=300" + (needle ? "&grep=" + encodeURIComponent(needle) : "");
+      const result = await api(qs);
+      out.textContent = result.text || (needle ? "没有包含「" + needle + "」的日志" : "(暂无日志)");
+      $("logSub").textContent = (needle ? "匹配 " + (result.count || 0) + " 行" : "最近 " + (result.count || 0) + " 行");
       out.scrollTop = out.scrollHeight;
     } catch (err) {
       out.classList.add("err");
@@ -2056,6 +2060,10 @@
 
   $("btnLogs").onclick = () => { open("ovLogs"); loadLogs(); };
   $("btnLogRefresh").onclick = loadLogs;
+  $("logGrep").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); loadLogs(); }
+    else if (e.key === "Escape") { e.stopPropagation(); e.target.value = ""; loadLogs(); }
+  });
   $("btnLogCopy").onclick = async () => {
     const text = $("logOut").textContent || "";
     if (!text.trim()) { toast("还没有日志", "err"); return; }

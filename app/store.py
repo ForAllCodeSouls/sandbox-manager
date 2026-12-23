@@ -692,15 +692,21 @@ class Store:
                 "window": [rows[0]["id"], rows[-1]["id"]] if rows else [],
                 "head": getattr(self, "_audit_head", "")}
 
-    def audit_tail(self, limit: int = 200, actor: Optional[str] = None) -> list[dict]:
+    def audit_tail(self, limit: int = 200, actor: Optional[str] = None,
+                   req: Optional[str] = None) -> list[dict]:
         self.flush_audit()
-        query = "SELECT * FROM audit"
-        args: tuple = ()
+        query = "SELECT * FROM audit WHERE 1=1"
+        args: list = []
         if actor:
-            query += " WHERE actor = ?"
-            args = (actor,)
+            query += " AND actor = ?"
+            args.append(actor)
+        if req:
+            # Joins the row to the X-Request-Id the console shows in an error
+            # toast, so one failing click becomes one query.
+            query += " AND req = ?"
+            args.append(req)
         query += " ORDER BY id DESC LIMIT ?"
-        args = args + (int(limit),)
+        args.append(int(limit))
         with self._lock:
             rows = self._conn.execute(query, args).fetchall()
         return [dict(r) for r in rows]
@@ -711,6 +717,7 @@ class Store:
         until: Optional[int] = None,
         actor: Optional[str] = None,
         limit: int = 50000,
+        req: Optional[str] = None,
     ) -> list[dict]:
         """Ascending slice of the audit table, for CSV export."""
         self.flush_audit()
@@ -725,6 +732,9 @@ class Store:
         if actor:
             query += " AND actor = ?"
             args.append(actor)
+        if req:
+            query += " AND req = ?"
+            args.append(req)
         query += " ORDER BY id LIMIT ?"
         args.append(int(limit))
         return list(self._walk(query, tuple(args)))

@@ -561,10 +561,18 @@ def api_info(request: Request) -> dict:
 
 
 @app.get("/api/logs", dependencies=[Depends(require_read)])
-def api_logs(lines: int = Query(default=300, ge=1, le=2000)) -> dict:
-    """Recent log lines, newest last. Handy for grabbing a traceback from the page."""
+def api_logs(lines: int = Query(default=300, ge=1, le=2000), grep: Optional[str] = None) -> dict:
+    """Recent log lines, newest last. Handy for grabbing a traceback from the page.
+
+    ``grep`` is a plain case-insensitive substring filter, applied after the tail
+    so it never has to scan the whole ring, and it is the fastest way to pull the
+    one traceback that mentions a sandbox id or a request id.
+    """
     rows = logbuf.tail(lines)
-    return {"lines": rows, "text": "\n".join(rows), "count": len(rows)}
+    if grep:
+        needle = grep.lower()
+        rows = [row for row in rows if needle in row.lower()]
+    return {"lines": rows, "text": "\n".join(rows), "count": len(rows), "grep": grep or None}
 
 
 @app.get("/api/audit/verify", dependencies=[Depends(require_admin)])
@@ -574,8 +582,9 @@ def api_audit_verify(limit: Optional[int] = Query(default=None, ge=1, le=200000)
 
 
 @app.get("/api/audit", dependencies=[Depends(require_admin)])
-def api_audit(limit: int = Query(default=100, ge=1, le=500), actor: Optional[str] = None) -> dict:
-    rows = manager.store.audit_tail(limit, actor)
+def api_audit(limit: int = Query(default=100, ge=1, le=500), actor: Optional[str] = None,
+              req: Optional[str] = None) -> dict:
+    rows = manager.store.audit_tail(limit, actor, req)
     return {"items": rows, "count": len(rows)}
 
 
@@ -1228,10 +1237,11 @@ def audit_export(
     since: Optional[int] = None,
     until: Optional[int] = None,
     actor: Optional[str] = None,
+    req: Optional[str] = None,
     limit: int = Query(default=50000, ge=1, le=100000),
 ) -> Response:
     if format == "json":
-        rows = manager.store.audit_range(since=since, until=until, actor=actor, limit=limit)
+        rows = manager.store.audit_range(since=since, until=until, actor=actor, limit=limit, req=req)
         return JSONResponse({"items": rows, "count": len(rows)})
     fields = ["id", "ts", "actor", "scope", "ip", "req", "method", "path", "status", "ms"]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
