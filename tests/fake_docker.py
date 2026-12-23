@@ -323,6 +323,25 @@ class FakeContainer:
     def _run_argv(self, argv: list[str], user: str, workdir: str | None):
         argv = list(argv)
 
+        # The manager asks the container to canonicalise a path before touching
+        # it (`sh -c 'realpath -m ...'`). Answer it the way a container would:
+        # resolve the symlink chain, then translate the answer back into
+        # container space. Without that translation a legit `/workspace/x` would
+        # come back as a host path and every file call would be refused; with it,
+        # a link pointing at the host's /etc comes back as `/etc` and the guard
+        # fires exactly like it does against a real daemon.
+        if len(argv) >= 5 and argv[0] == "sh" and argv[1] == "-c" and "realpath -m" in argv[2]:
+            asked = argv[4]
+            real = Path(os.path.realpath(self._translate(asked)))
+            for root, host in self._binds.items():
+                if root == "/":
+                    continue
+                base = Path(os.path.realpath(host))
+                if real == base or str(real).startswith(str(base) + os.sep):
+                    tail = str(real)[len(str(base)):]
+                    return [((root.rstrip("/") + tail).encode(), b"")], 0
+            return [(str(real).encode(), b"")], 0
+
         # `chown` is a no-op here; everything already belongs to the caller.
         if argv and argv[0] in {"chown", "chown -R"}:
             return [], 0

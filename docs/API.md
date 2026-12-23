@@ -166,6 +166,15 @@ curl -s -X DELETE "$API/api/sandboxes/$SID/files?path=/workspace/ui-renamed" \
 
 边界：`..` 越界一律 400；`/`、`/workspace`、`/home/sandbox` 这类挂载根拒绝删除；单请求上传上限 `SANDBOX_MAX_TRANSFER_BYTES`（默认 32 MB）。
 
+路径检查是两层的：字符串归一化之后，管理器还会让容器跑一次 `realpath` 再比一遍根。所以
+`ln -s /etc /workspace/out` 这种链接拿到的答案是
+
+```json
+{"detail": "/workspace/out/shadow resolves to /etc/shadow, outside /workspace and /home/sandbox", "request_id": "…"}
+```
+
+状态码 400。镜像里既没有 `realpath` 也没有 `readlink` 时，这一层退化成字面路径（等于只保留字符串检查）。
+
 ---
 
 ## 5. 快照与回滚

@@ -52,6 +52,11 @@ jobs:
           SANDBOX_API_KEY: test-key
         run: python3 tests/test_job_resume.py
 
+      - name: Path guard test (file api cannot leave the sandbox roots)
+        env:
+          SANDBOX_API_KEY: test-key
+        run: python3 tests/test_path_guard.py
+
   security:
     runs-on: ubuntu-latest
     permissions:
