@@ -12,6 +12,7 @@ plus the HTTP layer (auth, validation, raw body upload).
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import threading
@@ -366,6 +367,16 @@ def main() -> None:
     r = api.get("/api/audit/verify", headers=AUTH)
     check("audit hash chain verifies", r.status_code == 200 and r.json()["ok"] is True and r.json()["checked"] > 0,
           r.text[:120])
+    check("audit verify reports the checked window",
+          isinstance(r.json().get("window"), list) and len(r.json()["window"]) == 2
+          and r.json()["window"][0] <= r.json()["window"][1], r.text[:160])
+    check("audit verify counts legacy-scheme rows",
+          isinstance(r.json().get("legacy_hash_rows"), int), r.text[:160])
+    r = api.get("/api/audit/verify?limit=1", headers=AUTH)
+    window = r.json().get("window") or []
+    check("audit verify with a limit checks the newest row only",
+          r.status_code == 200 and r.json()["rows"] == 1 and len(window) == 2
+          and window[0] == window[1], r.text[:160])
     manager = sandbox.manager
     manager.store.flush_audit()
     manager.store._conn.execute(
@@ -395,6 +406,15 @@ def main() -> None:
     r = api.get("/metrics?key=test-key")
     check("metrics expose the job queue", "sandbox_manager_jobs_pending" in r.text)
     check("metrics accept ?key= for scrapers", r.status_code == 200 and "sandbox_manager_up 1" in r.text)
+    r = api.get("/metrics", headers={"X-API-Key": "test-key"})
+    check("metrics expose a latency histogram",
+          "sandbox_manager_request_seconds_bucket{" in r.text
+          and 'le="+Inf"' in r.text
+          and "sandbox_manager_request_seconds_count{" in r.text, r.text[:200])
+    families = set(re.findall(r'sandbox_manager_request_seconds_bucket\{path="([^"]+)"', r.text))
+    check("metrics mask ids out of the path label",
+          bool(families) and not any(re.search(r"[0-9a-f]{12}", name) for name in families),
+          str(sorted(families))[:200])
 
     check("the anonymous schema is gone", api.get("/openapi.json").status_code == 404)
     check("the anonymous docs page is gone", api.get("/docs").status_code == 404)

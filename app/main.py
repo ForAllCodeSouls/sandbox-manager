@@ -164,6 +164,11 @@ async def audit_and_metrics(request: Request, call_next):
     if path.startswith("/api/") or path.startswith("/ws/"):
         klass = f"{response.status_code // 100}xx"
         metrics.inc("sandbox_manager_requests_total", f'method="{request.method}",status="{klass}"')
+        metrics.observe(
+            "sandbox_manager_request_seconds",
+            time.time() - started,
+            f'path="{path_family(request.url.path)}",method="{request.method}"',
+        )
         if response.status_code in (401, 403, 429):
             metrics.inc("sandbox_manager_auth_failures_total")
         if config.AUDIT_ENABLED:
@@ -191,6 +196,31 @@ async def audit_and_metrics(request: Request, call_next):
 
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+_HEX_ID = re.compile(r"^(?:[0-9a-f]{8,}|sbx_[0-9a-zA-Z]+|\d+)$")
+
+
+def path_family(path: str) -> str:
+    """Collapse ids out of a path so the histogram stays a fixed series set.
+
+    Labelling by raw path would mint a new series per sandbox id and blow up
+    Prometheus; labelling by the first segment alone loses the difference
+    between a listing and an exec. Two levels with ids masked is the compromise
+    that still answers "which endpoint is slow".
+    """
+    parts = [segment for segment in path.split("/") if segment]
+    if not parts:
+        return "/"
+    if len(parts) > 1 and parts[0] == "api":
+        head = parts[:2]
+        tail = parts[2:]
+    else:
+        head = parts[:1]
+        tail = parts[1:]
+    masked = [":id" if _HEX_ID.match(segment) else segment for segment in tail]
+    family = "/" + "/".join(head + masked)
+    return family[:80]
 
 
 @app.middleware("http")

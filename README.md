@@ -426,6 +426,8 @@ curl -s -X POST $API/api/sandboxes \
 
 「命令」小窗保留最近 100 条命令（存在浏览器里），`↑` `↓` 翻历史，`Ctrl`+`L` 只清屏、不动沙箱里的任何东西。
 
+页面切到后台（另一个标签、最小化）时，所有轮询都会停下来：列表、曲线、任务面板一个请求都不发。切回来立刻补一次刷新，倒计时也当场重算，所以不会有「回来看到的是几分钟前的数字」这种错觉。提示条（toast）把鼠标放上去就暂停消失，移开再重新计时，最长同屏 4 条。
+
 分享链接长这样：`http://<host>:55221/s/<token>`。对方打开是**分享模式**：只能执行命令和读写文件，看不到私钥、不能删、不能续期、不能新建。重新生成会让旧链接立即失效。
 
 ### 5.1 键盘与命令面板
@@ -540,6 +542,8 @@ curl -s -X POST $API/api/sandboxes \
 | `SANDBOX_DISK_WARN_PERCENT` | `80` | 磁盘水位告警线 |
 | `SANDBOX_IDLE_STOP` | `true` | 长时间无操作原地 `stop` |
 | `SANDBOX_IDLE_SECONDS` / `SANDBOX_IDLE_CHECK` | `1800` / `60` | 空闲阈值与扫描间隔 |
+
+`/metrics` 里除了计数器和 gauge，还有一条自研的耗时直方图 `sandbox_manager_request_seconds`：0.005 到 30 秒共 12 个桶，外加 `_sum` / `_count`，标准的 `histogram_quantile(0.95, ...)` 直接能算。它的 `path` 标签只取路径的**固定形状**（`/api/sandboxes/:id/files`），沙箱 id 一律替换成 `:id`——否则每个沙箱都会长出一条新时间线，Prometheus 的基数会被拖爆。埋点用的桶阶梯是写死的，所以序列数只随端点数量增长，不随流量增长。
 
 ### 7.6 快照、录制与备份
 
@@ -842,8 +846,10 @@ curl -s $API/api/maintenance/backups -H "Authorization: Bearer $KEY" | jq '.item
 curl -s -X POST "$API/api/maintenance/backups/<name>/verify" -H "Authorization: Bearer $KEY" | jq .
 curl -sJO "$API/api/maintenance/backups/<name>" -H "Authorization: Bearer $KEY"
 
-# 审计哈希链校验（返回 ok / checked / broken_id）
+# 审计哈希链校验（返回 ok / checked / broken_id / window / legacy_hash_rows）
 curl -s $API/api/audit/verify -H "Authorization: Bearer $KEY" | jq .
+# 只查最近 500 行（怀疑刚被人动过时够用，也不用把两万行全算一遍）
+curl -s "$API/api/audit/verify?limit=500" -H "Authorization: Bearer $KEY" | jq .
 
 # 磁盘水位 + 清理（支持 dry_run）
 curl -s $API/api/maintenance -H "Authorization: Bearer $KEY" | jq .
