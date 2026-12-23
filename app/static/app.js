@@ -56,10 +56,16 @@
     constructor(message, status) { super(message); this.status = status; }
   }
 
+  // Returned by api() when the server answered 304: the caller keeps whatever it
+  // already had instead of parsing an empty body as a failure.
+  const NOT_MODIFIED = { notModified: true };
+  const ETAGS = {};
+
   async function api(path, opts = {}) {
-    const { method = "GET", json, body, raw = false, admin = true } = opts;
+    const { method = "GET", json, body, raw = false, admin = true, etag = false, meta = null } = opts;
     const headers = {};
     if (admin && state.apiKey) headers["Authorization"] = "Bearer " + state.apiKey;
+    if (etag && ETAGS[path]) headers["If-None-Match"] = ETAGS[path];
     let payload;
     if (json !== undefined) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(json); }
     else if (body !== undefined) { headers["Content-Type"] = "application/octet-stream"; payload = body; }
@@ -72,6 +78,7 @@
     try {
       res = await fetch(path, {
         method, headers, body: payload, credentials: "same-origin",
+        cache: "no-store",
         signal: controller ? controller.signal : undefined
       });
     } catch (err) {
@@ -83,12 +90,19 @@
     } finally {
       if (timer) clearTimeout(timer);
     }
+    const tag = res.headers.get("etag");
+    if (meta) { meta.status = res.status; meta.etag = tag || ""; }
     if (res.status === 401) throw new ApiError("API Key 无效或未填写", 401);
+    if (res.status === 304) {
+      if (tag) ETAGS[path] = tag;
+      return NOT_MODIFIED;
+    }
     if (!res.ok) {
       let detail = res.statusText;
       try { const j = await res.json(); if (j && j.detail) detail = j.detail; } catch (e) {}
       throw new ApiError(detail, res.status);
     }
+    if (etag && tag) ETAGS[path] = tag;
     if (raw) return res;
     if (res.status === 204) return null;
     const ct = res.headers.get("content-type") || "";
@@ -334,10 +348,18 @@
     return card;
   }
 
+  // Everything a card shows. If none of it moved, the node is reused as-is, so
+  // the 15s poll no longer throws away the DOM under the user's pointer.
+  function cardSig(item) {
+    return [
+      item.id, item.name, item.status, item.cpus, item.memory,
+      (item.ssh && item.ssh.port) || "", item.expires_at || ""
+    ].join("\u0001");
+  }
+
   function renderGrid() {
     const grid = $("grid");
     const previous = new Set(state.renderedIds || []);
-    grid.innerHTML = "";
     const query = (state.filter || "").trim().toLowerCase();
     const visible = query
       ? state.list.filter((item) =>
@@ -347,6 +369,8 @@
     $("filters").hidden = !state.list.length;
     $("filterCount").textContent = query ? visible.length + " / " + state.list.length + " 个匹配" : "";
     if (!state.list.length) {
+      grid.innerHTML = "";
+      state.cards = new Map();
       $("empty").hidden = false;
       $("stats").hidden = true;
       $("trend").hidden = true;
@@ -356,12 +380,36 @@
     $("stats").hidden = false;
     if (spark.points.length) $("trend").hidden = false;
     state.renderedIds = state.list.map((s) => s.id);
-    if (!visible.length) {
+
+    // Keyed reconciliation: reuse the card node while its signature holds,
+    // rebuild only the ones that actually changed, then replaceChildren() to put
+    // them in order. Focus, hover state and any open child menu survive a poll.
+    const cards = state.cards || (state.cards = new Map());
+    const nodes = [];
+    visible.forEach((item) => {
+      const sig = cardSig(item);
+      const cached = cards.get(item.id);
+      if (cached && cached.sig === sig) {
+        nodes.push(cached.node);
+        return;
+      }
+      const node = cardFor(item, !previous.has(item.id));
+      cards.set(item.id, { sig: sig, node: node });
+      nodes.push(node);
+    });
+    const alive = new Set(state.list.map((s) => s.id));
+    Array.from(cards.keys()).forEach((id) => { if (!alive.has(id)) cards.delete(id); });
+
+    if (!nodes.length) {
       const miss = el("div", "hint", "没有匹配「" + state.filter.trim() + "」的沙箱");
       miss.style.cssText = "grid-column:1/-1;padding:16px 4px";
-      grid.appendChild(miss);
+      nodes.push(miss);
     }
-    visible.forEach((item) => grid.appendChild(cardFor(item, !previous.has(item.id))));
+    // replaceChildren keeps the node objects (and their handlers) intact, which
+    // innerHTML="" + appendChild would not.
+    if (typeof grid.replaceChildren === "function") grid.replaceChildren(...nodes);
+    else { grid.innerHTML = ""; nodes.forEach((node) => grid.appendChild(node)); }
+
     const running = state.list.filter((s) => s.status === "running").length;
     $("statRunning").innerHTML = running + "<span>个</span>";
     $("statTotal").innerHTML = state.list.length + "<span>个</span>";
@@ -409,9 +457,13 @@
         renderGrid();
         setConn(true, "分享模式");
       } else {
-        const list = await api("/api/sandboxes");
-        state.list = list;
-        renderGrid();
+        const list = await api("/api/sandboxes", { etag: true });
+        // 304 means the list is byte-identical to what is on screen: skip the
+        // re-render entirely rather than rebuilding the same cards.
+        if (list !== NOT_MODIFIED) {
+          state.list = list;
+          renderGrid();
+        }
         setConn(true, "已连接");
       }
       if (state.down) {
@@ -1710,7 +1762,8 @@
   async function loadJobs() {
     const table = $("jobsTable");
     try {
-      const res = await api("/api/jobs");
+      const res = await api("/api/jobs", { etag: true });
+      if (res === NOT_MODIFIED) return;  // nothing moved since the last poll
       const summary = res.summary || null;
       const all = res.items || [];
       const rows = (jobsView.filter === "all" ? all : all.filter((j) => j.state === jobsView.filter)).slice(0, 40);

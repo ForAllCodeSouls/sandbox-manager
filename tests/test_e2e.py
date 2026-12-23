@@ -364,6 +364,22 @@ def main() -> None:
     check("audit records calls with actors",
           r.status_code == 200 and any(item["path"] == "/api/sandboxes" for item in r.json()["items"]), r.text)
     check("audit is admin only", api.get("/api/audit", headers={"Authorization": "Bearer nope"}).status_code == 401)
+    etag = api.get("/api/sandboxes", headers=AUTH).headers.get("etag")
+    check("sandbox list carries an etag", bool(etag), str(etag))
+    r304 = api.get("/api/sandboxes", headers=dict(AUTH, **{"If-None-Match": etag}))
+    check("unchanged sandbox list answers 304", r304.status_code == 304 and not r304.content, str(r304.status_code))
+    changed = api.post("/api/sandboxes", headers=AUTH, json={"name": "etag-probe", "ttl_seconds": 120})
+    check("create for the etag test", changed.status_code == 201, changed.text[:120])
+    probe = changed.json()["id"]
+    r = api.get("/api/sandboxes", headers=dict(AUTH, **{"If-None-Match": etag}))
+    check("a changed list ignores the old etag", r.status_code == 200 and r.headers.get("etag") != etag,
+          str(r.status_code))
+    check("cleanup etag probe", api.delete(f"/api/sandboxes/{probe}", headers=AUTH).status_code == 204)
+    jobs_tag = api.get("/api/jobs", headers=AUTH).headers.get("etag")
+    check("job list carries an etag", bool(jobs_tag), str(jobs_tag))
+    jobs_304 = api.get("/api/jobs", headers=dict(AUTH, **{"If-None-Match": jobs_tag}))
+    check("unchanged job list answers 304", jobs_304.status_code == 304, str(jobs_304.status_code))
+
     r = api.get("/api/audit/verify", headers=AUTH)
     check("audit hash chain verifies", r.status_code == 200 and r.json()["ok"] is True and r.json()["checked"] > 0,
           r.text[:120])

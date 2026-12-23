@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
+import json
 import uuid
 from urllib.parse import urlsplit
 import re
@@ -199,6 +201,17 @@ UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 _HEX_ID = re.compile(r"^(?:[0-9a-f]{8,}|sbx_[0-9a-zA-Z]+|\d+)$")
+
+
+def _etag(payload) -> str:
+    """Strong validator over the JSON shape, stable across dict ordering.
+
+    Hashing the serialised body would mean serialising twice; hashing the value
+    with sorted keys gives the same answer for the same content and costs one
+    dict walk.
+    """
+    raw = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
+    return '"' + hashlib.sha256(raw.encode()).hexdigest()[:32] + '"'
 
 
 def path_family(path: str) -> str:
@@ -674,8 +687,17 @@ def list_templates() -> dict:
 
 
 @app.get("/api/sandboxes", response_model=list[SandboxInfo], dependencies=[Depends(require_read)])
-def list_sandboxes(request: Request) -> list[SandboxInfo]:
-    return [_rehost(info, request) for info in manager.list()]
+def list_sandboxes(request: Request, response: Response):
+    payload = [_rehost(info, request).model_dump() for info in manager.list()]
+    # The console polls this every 15s and seldom sees a change. A content hash
+    # answers "nothing new" with 304 and an empty body, which matters most on the
+    # reverse-proxied deployments where every poll crosses the WAN.
+    tag = _etag(payload)
+    response.headers["etag"] = tag
+    response.headers["cache-control"] = "private, no-cache"
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304, headers={"etag": tag, "cache-control": "private, no-cache"})
+    return payload
 
 
 @app.post("/api/sandboxes", status_code=201)
@@ -960,11 +982,17 @@ def clone_sandbox(
 
 
 @app.get("/api/jobs", dependencies=[Depends(require_read)])
-def list_jobs(kind: Optional[str] = None) -> dict:
+def list_jobs(request: Request, response: Response, kind: Optional[str] = None):
     rows = jobs.listing(kind)
     # ``count`` keeps its old meaning (rows in this answer); ``summary`` is the
     # new, per-state view the console header reads.
-    return {"items": rows, "count": len(rows), "summary": jobs.summary()}
+    payload = {"items": rows, "count": len(rows), "summary": jobs.summary()}
+    tag = _etag(payload)
+    response.headers["etag"] = tag
+    response.headers["cache-control"] = "private, no-cache"
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304, headers={"etag": tag, "cache-control": "private, no-cache"})
+    return payload
 
 
 @app.get("/api/jobs/{job_id}", dependencies=[Depends(require_read)])

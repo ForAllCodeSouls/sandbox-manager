@@ -49,7 +49,7 @@ histogram_quantile(0.95, sum by (le) (rate(sandbox_manager_request_seconds_bucke
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
 | POST | `/api/sandboxes` | write | 创建。返回 `id`、`ssh` 命令，**私钥只返回这一次** |
-| GET | `/api/sandboxes` | read | 列出存活沙箱（含剩余 TTL、状态） |
+| GET | `/api/sandboxes` | read | 列出存活沙箱（含剩余 TTL、状态）；响应带 `ETag`，`If-None-Match` 命中回 `304` 空体 |
 | GET | `/api/sandboxes/{id}` | read | 单个沙箱详情 |
 | GET | `/api/sandboxes/{id}/stats` | read | 实时 CPU / 内存 / pids / 磁盘 |
 | POST | `/api/sandboxes/{id}/renew` | write | 续期，`{"ttl_seconds": 3600}` |
@@ -173,9 +173,19 @@ curl -s -X POST $API/api/sandboxes/$SID/clone -H "Authorization: Bearer $KEY" \
 
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
-| GET | `/api/jobs` | read | 任务列表（排队 / 运行 / 完成 / 失败 / 已撤回）+ `summary` 汇总 |
+| GET | `/api/jobs` | read | 任务列表（排队 / 运行 / 完成 / 失败 / 已撤回）+ `summary` 汇总；同样带 `ETag` / `304` |
 | GET | `/api/jobs/{id}` | read | 单任务详情和结果 |
 | POST | `/api/jobs/{id}/cancel` | write | 撤回一个 `queued` 任务；非 queued → 409，不存在 → 404 |
+
+两个列表端点都按内容算 `ETag`（对 JSON 值做 sort_keys 后 sha256，取前 32 位），`Cache-Control: private, no-cache`：
+
+```bash
+tag=$(curl -sI $API/api/sandboxes -H "Authorization: Bearer $KEY" | tr -d '\r' | awk -F': ' 'tolower($1)=="etag"{print $2}')
+curl -s -o /dev/null -w '%{http_code}\n' $API/api/sandboxes \
+  -H "Authorization: Bearer $KEY" -H "If-None-Match: $tag"   # 304，没有变化
+```
+
+内容一变（建了 / 删了 / TTL 续了）哈希就变，客户端自然拿到 200 和新列表；控制台就是靠它把「没变化的轮询」压成一次空响应。
 
 `GET /api/jobs` 的响应除了 `{items, count}` 还带一个 `summary`：
 
