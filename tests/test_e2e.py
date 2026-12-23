@@ -527,6 +527,9 @@ def main() -> None:
     check("clone gets a fresh ssh keypair",
           clone["ssh"]["private_key"].startswith("-----BEGIN OPENSSH"), str(clone["ssh"])[:80])
     check("clone is named after the request", "-cloned-" in clone["name"], clone["name"])
+    check("clone copies the shape of its source",
+          clone["cpus"] == source["cpus"] and clone["memory"] == source["memory"]
+          and clone["template"] == source["template"], str(clone)[:160])
     r = api.get(f"/api/sandboxes/{clone['id']}/files", headers=AUTH, params={"path": "clone-me.txt"})
     check("clone inherited the snapshot contents", r.status_code == 200 and r.content == b"cloned bytes",
           r.text[:120])
