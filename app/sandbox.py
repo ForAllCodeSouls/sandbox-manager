@@ -31,8 +31,6 @@ from pathlib import Path
 from typing import Optional
 
 import docker
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 from docker.types import LogConfig
 
@@ -81,6 +79,10 @@ def utc_iso(ts: float) -> str:
 
 
 def _new_ssh_keypair() -> tuple[str, str]:
+    # On demand: only sandboxes with an ssh endpoint need ed25519.
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
     key = ed25519.Ed25519PrivateKey.generate()
     private = key.private_bytes(
         encoding=serialization.Encoding.PEM,

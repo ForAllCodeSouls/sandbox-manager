@@ -24,6 +24,7 @@
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | 已经上线，要长期维护 | 巡检、升级、**回滚**、备份/恢复演练、迁移、容量、月检清单 |
 | [docs/AUDIT.md](docs/AUDIT.md) | 想确认「这套东西到底安不安全」 | 风险账本：路径 / 鉴权 / 注入 / 并发 / 误操作逐条，标注已修、已确认安全、接受，附复核命令 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 想知道下一步做什么 | P0/P1/P2 三档，每项写清用途、收益、成本、风险 |
+| [docs/FOOTPRINT.md](docs/FOOTPRINT.md) | 在意镜像多大、内存占多少 | 体积/内存实测：改了什么、省了多少 MB、为什么不再往下砍 |
 
 只想先跑起来：跳到 [方式 A](#方式-adocker-compose推荐90-的人用这个)，复制那 6 行命令就够了。
 
@@ -1169,6 +1170,7 @@ pip install -r requirements-dev.txt
 make test                      # 不需要 Docker 的端到端测试（进程内假引擎）
 ruff check app tests           # 代码规范
 python tests/test_path_guard.py  # 文件 API 的路径守卫（纯逻辑，无 docker）
+python scripts/footprint.py    # 体积/内存实测（wheels、import、峰值 RSS）
 ```
 
 依赖改动后要重新生成锁：`pip-compile --generate-hashes -o requirements.lock requirements.txt`（S3 额外包装在 `requirements-s3.lock`，默认镜像带 boto3，`docker build --build-arg MANAGER_WITH_S3=0` 可出精简版且不再支持 S3 快照）。

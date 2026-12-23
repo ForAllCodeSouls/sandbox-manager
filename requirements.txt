@@ -1,5 +1,10 @@
 fastapi>=0.116,<0.167
-uvicorn[standard]>=0.35,<0.56
+# plain uvicorn, not uvicorn[standard]: the extras drag in uvloop + httptools +
+# watchfiles + python-dotenv + pyyaml (~23 MB of wheels) for a loop and an http
+# parser this service does not need. asyncio + h11 carry the traffic fine, and
+# dropping uvloop also saves ~3 MB of RSS and 4 threads at runtime.
+# `--reload` and `.env` loading are development conveniences, not runtime needs.
+uvicorn>=0.35,<0.56
 docker>=7.2,<8
 cryptography>=45,<51
 # http client for the /p/{sandbox}/{port}/ proxy
