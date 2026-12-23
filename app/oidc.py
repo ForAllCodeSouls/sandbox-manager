@@ -77,8 +77,7 @@ def _public_key(jwk: dict) -> "rsa.RSAPublicKey":
 
 
 def _jwks() -> "dict[str, rsa.RSAPublicKey]":
-    from cryptography.hazmat.primitives.asymmetric import rsa
-
+    # `rsa` is only needed by `_public_key`, which imports it on first use.
     now = time.time()
     with _DISCOVERY_LOCK:
         if _JWKS["keys"] and now - float(_JWKS["at"] or 0) < _JWKS_TTL:
