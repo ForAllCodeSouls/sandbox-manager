@@ -130,6 +130,7 @@ curl -s -X DELETE "$API/api/sandboxes/$SID/files?path=/workspace/ui-renamed" \
 | GET | `/api/sandboxes/{id}/snapshots` | read | 列出该沙箱的存档 |
 | POST | `/api/sandboxes/{id}/snapshots` | write | 立刻打一份；`?async=true` 走后台任务（202 + `job_id`） |
 | POST | `/api/sandboxes/{id}/restore` | write | `{"snapshot_id": "..."}`，覆盖两个卷并重启容器；本地档丢失时自动从 S3 回拉 |
+| POST | `/api/sandboxes/{id}/clone` | write | `{"snapshot_id", "name"?, "ttl_seconds"?}` → 201，新沙箱 + 新私钥；源沙箱不动 |
 | GET | `/api/snapshots/{id}/download` | admin | 下载 tar.gz |
 | GET | `/api/snapshots/{id}/diff` | read | 与当前线上或另一份快照对比（`?other=`） |
 | DELETE | `/api/snapshots/{id}` | admin | 删档 |
@@ -146,16 +147,43 @@ curl -s -X POST $API/api/sandboxes/$SID/restore -H "Authorization: Bearer $KEY" 
   -H 'Content-Type: application/json' -d '{"snapshot_id":"<id>"}'
 ```
 
+**克隆**（`clone`）与回滚的区别：回滚是原地覆盖，克隆是拿同一份档再开一间。返回体与 `POST /api/sandboxes` 相同（含 `ssh.private_key`，只出现这一次）。模板沿用源沙箱，CPU / 内存 / 进程数也沿用；快照属于别的沙箱 → 400，快照或沙箱不存在 → 404，沙箱自带私有网络（`SANDBOX_ISOLATED_NETWORK=true`）→ 400。解包失败会自动删掉刚建的新沙箱再报错。
+
+```bash
+curl -s -X POST $API/api/sandboxes/$SID/clone -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"snapshot_id":"<id>","name":"second-env"}' | jq '{id,name,ssh:{port:.ssh.port}}'
+```
+
 ---
 
 ## 6. 后台任务（jobs）
 
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
-| GET | `/api/jobs` | read | 任务列表（排队 / 运行 / 完成 / 失败） |
+| GET | `/api/jobs` | read | 任务列表（排队 / 运行 / 完成 / 失败 / 已撤回） |
 | GET | `/api/jobs/{id}` | read | 单任务详情和结果 |
+| POST | `/api/jobs/{id}/cancel` | write | 撤回一个 `queued` 任务；非 queued → 409，不存在 → 404 |
 
 `snapshots`、`restore` 支持 `?async=true`，返回 202 + `job_id`。任务队列有背压：排队超过 `SANDBOX_JOB_MAX_PENDING`（默认 32）直接 429，并带 `Retry-After: 60`。
+
+撤回只对排队中的任务有效：`state` 变 `cancelled`，`error` 写 `cancelled by caller before it started`，worker 取到它时会直接跳过，不会碰卷。已经在跑的不给撤——写了一半的 tar 比多等几秒更糟。
+
+---
+
+## 6.1 指标历史
+
+| 方法 | 路径 | scope | 说明 |
+|---|---|---|---|
+| GET | `/api/metrics/history` | read | `?points=1..720`（默认 120），返回环形缓冲里的采样点 |
+
+```json
+{"interval": 20, "capacity": 720, "count": 90,
+ "items": [{"t": 1798055067, "sandboxes": 3, "running": 2, "jobs_queued": 0,
+            "jobs_running": 1, "rss_bytes": 41234432, "cpu_percent": 1.8,
+            "data_used_percent": 41.2}]}
+```
+
+采样间隔与容量由 `SANDBOX_HISTORY_INTERVAL` / `SANDBOX_HISTORY_POINTS` 控制。只有便宜指标：不调 `docker stats`，逐容器数字请按需走 `/api/sandboxes/{id}/stats`。`rss_bytes` / `cpu_percent` 在非 Linux 上为 `null`。
 
 ---
 

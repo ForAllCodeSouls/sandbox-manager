@@ -127,6 +127,34 @@ curl -s $API/api/maintenance/backups -H "Authorization: Bearer $KEY" | jq '.coun
 
 注意：**沙箱本身不迁移**。沙箱是容器 + 两个卷，跨机器搬需要 `docker save` / 卷打包，成本高；更实际的做法是新机重建，需要保留的东西在旧机上先 `snapshot`，把 tar 拷过去再 `restore` 到新沙箱。
 
+### 5.1 克隆自检（真机 2 分钟）
+
+`tests/test_e2e.py` 跑在假引擎上，能验证接口和卷的分配，但**验证不了归档里的字节**（假引擎把卷做成软链接镜像，tar 只能存到链接本身）。上线后按下面三步在真 daemon 上过一遍，克隆这条路就算真正验收了：
+
+```bash
+# 1) 一个装了东西的源沙箱 + 一份快照（把 KEY 和 IP 换成自己的）
+SRC=$(curl -s -X POST http://IP:55221/api/sandboxes \
+  -H "Authorization: Bearer KEY" -H 'Content-Type: application/json' \
+  -d '{"name":"clone-src","ttl_seconds":900}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+curl -s -X PUT "http://IP:55221/api/sandboxes/$SRC/files?path=marker.txt" \
+  -H "Authorization: Bearer KEY" --data-binary 'cloned bytes'
+SNAP=$(curl -s -X POST "http://IP:55221/api/sandboxes/$SRC/snapshots" \
+  -H "Authorization: Bearer KEY" -H 'Content-Type: application/json' \
+  -d '{"label":"smoke"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+
+# 2) 克隆
+NEW=$(curl -s -X POST "http://IP:55221/api/sandboxes/$SRC/clone" \
+  -H "Authorization: Bearer KEY" -H 'Content-Type: application/json' \
+  -d "{\"snapshot_id\":\"$SNAP\",\"name\":\"clone-dst\",\"ttl_seconds\":900}" \
+  | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+
+# 3) 归档的字节必须原样到位
+curl -s "http://IP:55221/api/sandboxes/$NEW/files?path=marker.txt" -H "Authorization: Bearer KEY"
+# 期望输出: cloned bytes
+```
+
+克隆出来如果不带源的东西（文件 404），先看 `docker logs` 里 `restored ... into ...` 那行的归档路径对不对——克隆是从**源沙箱的快照目录**取档，不是新沙箱的。
+
 ---
 
 ## 6. 容量与限额
@@ -139,6 +167,7 @@ curl -s $API/api/maintenance/backups -H "Authorization: Bearer $KEY" | jq '.coun
 | 快照 | `SANDBOX_SNAPSHOT_MAX_BYTES` / `TTL` | 单档 2 GB 上限，30 天过期 |
 | 备份 | `BACKUP_KEEP` / `BACKUP_MAX_BYTES` | 7 份 / 10 GiB，按库大小调整 |
 | 录制 | `RECORD_TTL` / `RECORD_KEEP` | 7 天 / 200 个 |
+| 指标历史 | `SANDBOX_HISTORY_INTERVAL` / `POINTS` | 只在内存里，720 × 20 秒 ≈ 4 小时，几十 KB；嫌吵设 0 |
 
 磁盘告警时优先 `POST /api/maintenance/prune {"images":true,"snapshots":true,"dry_run":true}` 看能回收多少，再决定真删。
 

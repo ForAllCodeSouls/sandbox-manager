@@ -146,20 +146,26 @@ class FakeContainer:
             host = client._volumes[vol_name].path if vol_name in client._volumes else Path(vol_name)
             self._binds[bind["bind"]] = Path(host)
         # Docker lets a command walk from a shared parent (tar -C /vol work home),
-        # so mirror that parent inside the fake engine with symlinks to the
-        # individual bind targets.
+        # so mirror that parent inside the fake engine. Ordinary commands see
+        # symlinks to the binds; a tar command gets real copies swapped in for
+        # the duration (see _materialise), because a tar of a symlink stores the
+        # link, not the volume's files.
+        self._mirrors: dict[str, tuple[Path, dict[str, Path]]] = {}
         for parent in {posixpath.dirname(root) for root in list(self._binds)}:
             if not parent or parent == "/" or parent in self._binds:
                 continue
             vroot = (self.dir / parent.lstrip("/")).resolve()
             vroot.mkdir(parents=True, exist_ok=True)
+            children: dict[str, Path] = {}
             for child, host in list(self._binds.items()):
                 if posixpath.dirname(child) != parent:
                     continue
                 host.mkdir(parents=True, exist_ok=True)
+                children[posixpath.basename(child)] = host
                 link = vroot / posixpath.basename(child)
                 if not link.exists() and not link.is_symlink():
                     link.symlink_to(host, target_is_directory=True)
+            self._mirrors[parent] = (vroot, children)
             self._binds[parent] = vroot
         self.attrs["Mounts"] = [
             {"Source": str(host), "Destination": bind}
@@ -286,6 +292,34 @@ class FakeContainer:
                 return host / rest if rest else host
         return self.dir / posixpath.normpath(path).lstrip("/")
 
+    def _materialise(self) -> list[tuple[Path, Path]]:
+        """Swap the mirror's symlinks for real copies (so tar archives files)."""
+        swapped: list[tuple[Path, Path]] = []
+        for vroot, children in self._mirrors.values():
+            for name, host in children.items():
+                link = vroot / name
+                if link.is_symlink():
+                    link.unlink()
+                if not link.exists():
+                    host.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(host, link, dirs_exist_ok=True, symlinks=True)
+                swapped.append((link, host))
+        return swapped
+
+    def _dematerialise(self, swapped: list[tuple[Path, Path]], writeback: bool) -> None:
+        """Copy any extraction back into the volume, then restore the symlinks."""
+        for link, host in swapped:
+            if writeback and link.is_dir() and not link.is_symlink():
+                shutil.rmtree(host, ignore_errors=True)
+                host.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(link, host, dirs_exist_ok=True, symlinks=True)
+            if link.is_dir() and not link.is_symlink():
+                shutil.rmtree(link, ignore_errors=True)
+            if link.is_symlink():
+                link.unlink()
+            host.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(host, target_is_directory=True)
+
     def _run_argv(self, argv: list[str], user: str, workdir: str | None):
         argv = list(argv)
 
@@ -323,6 +357,11 @@ class FakeContainer:
         env.update({k: v for k, v in self._env.items() if k in {"HOME", "USER", "LANG", "TERM"}})
         env["HOME"] = str(self._binds.get("/home/sandbox", self.dir / "home"))
 
+        # `tar -C /vol work home` must see real files, not the mirror's symlinks.
+        swapped: list[tuple[Path, Path]] = []
+        extracting = any("tar" in a and " -x" in a for a in argv)
+        if self._mirrors and any("tar" in a for a in argv):
+            swapped = self._materialise()
         try:
             proc = subprocess.run(
                 argv,
@@ -336,6 +375,9 @@ class FakeContainer:
             return [(exc.stdout or b"", exc.stderr or b"")], 124
         except FileNotFoundError as exc:
             return [(b"", str(exc).encode())], 127
+        finally:
+            if swapped:
+                self._dematerialise(swapped, extracting)
 
 
 class FakeDockerClient:

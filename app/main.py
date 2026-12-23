@@ -46,7 +46,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import auth, config, jobs, logbuf, metrics, notify, oidc, terminal, tlsutil
+from . import auth, config, history, jobs, logbuf, metrics, notify, oidc, terminal, tlsutil
 from .auth import (
     Principal,
     authenticate_token,
@@ -56,6 +56,7 @@ from .auth import (
     scope_allows,
 )
 from .models import (
+    CloneRequest,
     CreateSandboxRequest,
     ExecRequest,
     ExecResult,
@@ -102,6 +103,7 @@ async def lifespan(_app: FastAPI):
     )
     notify.start()
     jobs.init(manager.store)
+    history.start(manager)
     await manager.start_gc()
     await manager.start_updater()
     if config.TLS_ENABLED:
@@ -119,6 +121,7 @@ async def lifespan(_app: FastAPI):
         _redirect.stop()
         await manager.stop_updater()
         await manager.stop_gc()
+        history.stop()
         jobs.shutdown()
         try:
             manager.store.flush_audit()
@@ -130,7 +133,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.6.4",
+    version="1.6.5",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -375,6 +378,7 @@ _ENDPOINT_HINTS = {
     "GET /api/sandboxes/{id}/snapshots": "list snapshots of a sandbox",
     "POST /api/sandboxes/{id}/snapshots": "tar both volumes now",
     "POST /api/sandboxes/{id}/restore": "restore a snapshot into the sandbox",
+    "POST /api/sandboxes/{id}/clone": "fork a new sandbox from one of its snapshots",
     "GET /api/snapshots/{id}/download": "download the archive",
     "DELETE /api/snapshots/{id}": "delete a snapshot",
     "GET /api/logs": "recent manager log lines (for copy/paste debugging)",
@@ -393,6 +397,8 @@ _ENDPOINT_HINTS = {
     "POST /api/sandboxes/{id}/thaw": "unpause and give the frozen time back",
     "GET /api/jobs": "background snapshot/restore jobs and their state",
     "GET /api/jobs/{id}": "one job: queued/running/done/failed (+ result)",
+    "POST /api/jobs/{id}/cancel": "withdraw a job that has not started yet",
+    "GET /api/metrics/history": "rolling gauges (counts, rss, cpu, disk) for the console sparklines",
     "GET /api/recordings": "asciinema .cast files written by the browser terminal",
     "GET /api/recordings/{name}": "download one cast file",
     "GET /api/maintenance": "disk pressure, idle policy, backups, side channels",
@@ -462,7 +468,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.6.4",
+        "version": "1.6.5",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -901,6 +907,28 @@ def restore_snapshot(
     return JSONResponse(manager.snapshot_restore(sid, req.snapshot_id))
 
 
+@app.post("/api/sandboxes/{sid}/clone", status_code=201)
+def clone_sandbox(
+    sid: str,
+    req: CloneRequest,
+    request: Request,
+    who: Principal = Depends(require_write),
+) -> dict:
+    """Fork `sid` into a new sandbox seeded from one of its snapshots."""
+    info, private_key = manager.clone(
+        sid,
+        req.snapshot_id,
+        name=req.name,
+        ttl_seconds=req.ttl_seconds,
+        principal=who,
+    )
+    metrics.inc("sandbox_manager_sandboxes_created_total")
+    payload = _rehost(info, request).model_dump()
+    if payload.get("ssh") and private_key:
+        payload["ssh"]["private_key"] = private_key
+    return payload
+
+
 @app.get("/api/jobs", dependencies=[Depends(require_read)])
 def list_jobs(kind: Optional[str] = None) -> dict:
     rows = jobs.listing(kind)
@@ -913,6 +941,24 @@ def get_job(job_id: str) -> dict:
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
     return job
+
+
+@app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(require_write)])
+def cancel_job(job_id: str) -> dict:
+    """Withdraw a queued job. Work that already started is left alone."""
+    try:
+        job = jobs.cancel(job_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="job not found") from exc
+    except jobs.NotCancellable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return job
+
+
+@app.get("/api/metrics/history", dependencies=[Depends(require_read)])
+def metrics_history(points: int = Query(default=120, ge=1, le=720)) -> dict:
+    """The in-process ring buffer the console draws its sparklines from."""
+    return history.series(points)
 
 
 @app.get("/api/snapshots/{snap_id}/download", dependencies=[Depends(require_admin)])
@@ -979,6 +1025,11 @@ def maintenance_report() -> dict:
             "count": len(manager.recordings()),
         },
         "side_channels": notify.sink_state(),
+        "metric_history": {
+            "enabled": config.HISTORY_INTERVAL > 0,
+            "interval_seconds": config.HISTORY_INTERVAL,
+            "points": config.HISTORY_POINTS,
+        },
         "proxy": {
             "enabled": config.PORT_PROXY_ENABLED,
             "websocket": config.PORT_PROXY_WS,

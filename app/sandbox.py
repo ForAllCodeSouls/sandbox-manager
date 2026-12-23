@@ -1678,8 +1678,83 @@ class SandboxManager:
             raise SandboxError("snapshot archive is gone (local copy deleted?)", 404)
         return snap, path
 
-    # ---------------------------------------------------------------- terminal
+    def clone(
+        self,
+        sid: str,
+        snap_id: str,
+        name: Optional[str] = None,
+        ttl_seconds: Optional[int] = None,
+        principal: Optional[object] = None,
+    ) -> tuple[SandboxInfo, Optional[str]]:
+        """A new sandbox with the same shape as `sid`, seeded from a snapshot.
 
+        Not a container copy: a copy of a live container is a frozen half-write,
+        while a snapshot tar is a consistent state. The clone gets its own id,
+        volumes and ssh keypair, and is rolled back if the restore fails, so a
+        failed clone never leaves a hollow sandbox behind.
+
+        Sandboxes that own a private network are refused: the network is named
+        after the container and, with SANDBOX_ISOLATED_NETWORK, carries its own
+        egress rules; duplicating that is a decision, not a detail to guess.
+        """
+        source = self._must_get(sid)
+        snap = self.store.get_snapshot(snap_id)
+        if snap is None:
+            raise SandboxError(f"snapshot {snap_id} not found", 404)
+        if snap["sandbox_id"] != sid:
+            raise SandboxError("snapshot belongs to a different sandbox", 400)
+        if source.get("network_name"):
+            raise SandboxError(
+                "this sandbox has a private network of its own, so it cannot be cloned; "
+                "run with the shared sandbox network (SANDBOX_ISOLATED_NETWORK=false) to enable cloning",
+                400,
+            )
+        template = source.get("template")
+        if not template or template not in config.TEMPLATES:
+            raise SandboxError(
+                "this sandbox was built from a custom image, not a named template; cloning needs a template",
+                400,
+            )
+        owner = getattr(principal, "label", None) or source.get("requested_by")
+        label = (name or "").strip() or f"clone-{sid[:4]}"
+        req = CreateSandboxRequest(
+            name=label[:40],
+            ttl_seconds=ttl_seconds,
+            cpus=float(source["cpus"]),
+            memory=source["memory"],
+            pids_limit=int(source["pids_limit"]),
+            network="default",
+            ssh=bool(source.get("ssh_port")),
+            template=template,
+            requested_by=owner,
+            labels={"clone_of": sid, "snapshot": snap_id},
+        )
+        info, private_key = self.create(req, principal=principal)
+        try:
+            fresh = self._must_get(info.id)
+            lock = self._snapshot_slot(info.id)
+            try:
+                snapshots.restore(self.client, fresh, snap, self_id=self._self_id(), archive_owner=sid)
+            finally:
+                lock.release()
+        except snapshots.SnapshotError as exc:
+            self._rollback_clone(info.id)
+            raise SandboxError(f"clone failed while restoring the snapshot: {exc}", exc.status_code) from exc
+        except Exception as exc:  # noqa: BLE001 - never leave the hollow shell
+            self._rollback_clone(info.id)
+            raise SandboxError(f"clone failed while restoring the snapshot: {scrub(exc)}", 500) from exc
+        finally:
+            self._invalidate_status()
+        log.info("cloned sandbox %s from %s snapshot %s", info.id, sid, snap_id)
+        return self._to_info(self._must_get(info.id), include_key=False), private_key
+
+    def _rollback_clone(self, sid: str) -> None:
+        try:
+            self.delete(sid)
+        except Exception:  # noqa: BLE001 - the original error is the useful one
+            log.warning("clone rollback failed for %s", sid, exc_info=True)
+
+    # ---------------------------------------------------------------- terminal
     def open_terminal(self, sid: str, cols: int = 100, rows: int = 30) -> terminal.PtySession:
         record = self._must_get(sid)
         self.ensure_running(record)

@@ -214,6 +214,8 @@ services:
       SANDBOX_IP_RPM: "${SANDBOX_IP_RPM:-1200}"
       SANDBOX_JOB_WORKERS: "${SANDBOX_JOB_WORKERS:-2}"
       SANDBOX_JOB_MAX_PENDING: "${SANDBOX_JOB_MAX_PENDING:-32}"
+      SANDBOX_HISTORY_INTERVAL: "${SANDBOX_HISTORY_INTERVAL:-20}"
+      SANDBOX_HISTORY_POINTS: "${SANDBOX_HISTORY_POINTS:-720}"
       SANDBOX_IMAGE_PULL_TTL: "${SANDBOX_IMAGE_PULL_TTL:-60}"
       SANDBOX_BACKUP_SHA256: "${SANDBOX_BACKUP_SHA256:-true}"
       SANDBOX_SECRET_KEY: "${SANDBOX_SECRET_KEY:-}"
@@ -401,20 +403,40 @@ curl -s -X POST $API/api/sandboxes \
 |---|---|---|
 | 顶栏 | 新建 | 建沙箱（名称 / TTL / CPU / 内存 / 进程数 / 模板 / SSH / 外网） |
 | 顶栏 | 监控 | 每 2 秒刷一次宿主机和每个沙箱的 CPU / 内存 |
+| 顶栏 | 任务 | 后台任务队列：谁在排队、谁在跑、跑了多久；排队的可以撤回 |
 | 顶栏 | 密钥 | 签发 / 吊销子 key，可选 `read` / `write` / `admin` |
 | 顶栏 | 维护 | 磁盘水位、清理悬空镜像与过期快照、当前渲染出的 compose |
 | 顶栏 | 更新 | 比对远端镜像 digest，有新版本才允许拉取并重启自身 |
 | 顶栏 | 日志 | manager 自己的日志（排障用） |
+| 顶栏 | ◐ | 主题：暗 / 亮 / 跟随系统，点一下转一档，选择记在浏览器里 |
 | 卡片 | Web 终端 | 浏览器里直接开 PTY，不用本地私钥 |
 | 卡片 | 文件 | 拖拽上传、按路径下载、目录浏览、新建文件夹、改名、删除（删根会被拒） |
-| 卡片 | 快照 | 打快照、列快照、回滚（二次确认）、删除 |
+| 卡片 | 快照 | 打快照、列快照、回滚（二次确认）、**克隆成新沙箱**、删除 |
 | 卡片 | 分享 | 生成只读/可执行的分享链接 |
 | 卡片 | 冻结 / 解冻 | `docker pause` / `unpause`，比停机恢复快 |
 | 卡片 | 日志 | 这个沙箱容器最近 200 行 stdout/stderr |
 | 卡片 | 续 1h | 延长存活时间 |
 | 卡片 | 销毁 | 立刻删除容器 + 卷 + 网络 |
 
+顶栏下面的三块「运行中 / 任务队列 / 数据盘」是最近 30 分钟左右的手绘曲线：manager 每 20 秒采一个便宜的点（沙箱数、任务数、自己进程的 RSS/CPU、数据盘占用），只存在内存里，重启就从空白重新画。它不叫 docker 逐容器取 stats，所以看曲线本身不会把机器压更忙。
+
 分享链接长这样：`http://<host>:55221/s/<token>`。对方打开是**分享模式**：只能执行命令和读写文件，看不到私钥、不能删、不能续期、不能新建。重新生成会让旧链接立即失效。
+
+### 5.1 键盘与命令面板
+
+不想摸鼠标时：
+
+| 键 | 作用 |
+|---|---|
+| `n` | 新建沙箱 |
+| `r` | 刷新列表 |
+| `/` 或 `Ctrl`+`K`（mac 上 `⌘`+`K`） | 命令面板 |
+| `j` | 后台任务面板 |
+| `t` | 切换主题 |
+| `?` | 快捷键帮助 |
+| `Esc` | 关掉当前弹窗 |
+
+命令面板里 `↑` `↓` 选、`Enter` 执行；输入会按子序列匹配，`sbxsnap` 也能找到「快照 · sbx-…」。在输入框里打字时这些单键快捷键不生效，不会干扰你写命令。
 
 ---
 
@@ -428,6 +450,8 @@ curl -s -X POST $API/api/sandboxes \
 | **scope** | 权限等级：`read` 只看、`write` 能建能跑、`admin` 还能签 key 看审计 |
 | **share token** | 分享链接凭证，等价于这个沙箱的 shell 权限，用完就撤 |
 | **快照** | 把 `/workspace` + `/home/sandbox` 打成 tar.gz，可回滚 |
+| **克隆** | 拿一个快照派生**新**沙箱：新 id、新卷、新私钥，源沙箱不动 |
+| **任务** | 快照 / 恢复这类慢活儿在线程池里跑，有 queued / running / done / failed / cancelled 五个状态 |
 | **冻结** | `docker pause`：CPU 停、内存留着、TTL 冻结；解冻后接着用 |
 | **空闲停机** | 30 分钟没动作就 `stop`，下次操作自动 `start`，不吃 TTL |
 | **配额** | 按 key 限沙箱个数 / TTL 上限 / 每分钟请求 |
@@ -608,6 +632,19 @@ docker run -d --name minio -p 9000:9000 -p 9001:9001 \
 # 控制台 http://127.0.0.1:9001 建桶 my-sandbox-snapshots，再按上面填 .env
 ```
 
+### 7.11 控制台指标采样
+
+控制台的迷你曲线由 manager 自己采样，不引任何外部组件：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `SANDBOX_HISTORY_INTERVAL` | `20` | 采样间隔（秒）。0 = 完全关掉采样，`/api/metrics/history` 返回空表，曲线隐藏 |
+| `SANDBOX_HISTORY_POINTS` | `720` | 环形缓冲保留的点数。720 × 20 秒 = 4 小时；调大只是多占几十 KB 内存 |
+
+一个点里只有五类便宜数据：沙箱总数、运行数、排队任务数、运行任务数、manager 进程的 RSS 与 CPU 百分比、数据盘占用百分比。**不调 `docker stats`**——那玩意儿每个容器一次阻塞调用，采样本身就会把机器压忙。要看逐容器的 CPU/内存，点「监控」，那是按需拉的。
+
+Windows 上没有 `/proc`，`rss_bytes` / `cpu_percent` 会是 `null`，曲线照样画（只是那两项空着）；manager 本身是跑在 Linux 容器里的，正常部署不会遇到。
+
 ## 8. API 快速上手
 
 > 全量端点表（方法 / 路径 / scope / 参数 / 错误码）在 [docs/API.md](docs/API.md)。本节只走一遍最常用的流程。
@@ -721,6 +758,44 @@ curl -s -X POST $API/api/sandboxes/<id>/restore \
 ```
 
 同一个沙箱同时只允许一个快照/恢复，撞车返回 **409**。
+
+### 8.5.1 克隆：从一个快照派生新沙箱
+
+```bash
+curl -s -X POST $API/api/sandboxes/<id>/clone \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"snapshot_id":"<snapshot id>","name":"second-env","ttl_seconds":3600}' | jq '{id, name, ssh}'
+```
+
+返回体就是 `POST /api/sandboxes` 的那一份（含 `ssh.private_key`，只在这时给）。行为：
+
+1. 新沙箱：新 id、新的两个卷、新的 SSH 端口和私钥，CPU / 内存 / 进程数 / 模板沿用源沙箱。
+2. 卷里是快照那一刻的内容（`/workspace` + `/home/sandbox`）。
+3. 源沙箱完全不动，也不要求它停着。
+4. 快照不属于这个沙箱（或者快照 id 不存在）→ 404；快照属于别的沙箱 → **400**。
+5. 沙箱自带私有网络（`SANDBOX_ISOLATED_NETWORK=true`）→ **400**，理由写在 `detail` 里：私有网络是按容器名建的，克隆就得再建一套网络和出口规则，这个不猜。
+6. 解包失败会**回滚删掉**刚建的新沙箱，不会留下来一个空壳。
+7. 克隆需要 `write` scope。
+
+### 8.5.2 后台任务与撤回
+
+```bash
+# 看队列
+curl -s $API/api/jobs -H "Authorization: Bearer $KEY" | jq '.items[] | {id,kind,state}'
+
+# 撤回一个还没开始跑的任务（queued → cancelled）
+curl -s -X POST $API/api/jobs/<job_id>/cancel -H "Authorization: Bearer $KEY" | jq .state
+```
+
+只有 `queued` 能撤。已经在跑的返回 **409**——写了一半的 tar 或解了一半的卷比多等几秒更糟。任务不存在 → 404。
+
+### 8.5.3 指标历史
+
+```bash
+curl -s "$API/api/metrics/history?points=60" -H "Authorization: Bearer $KEY" | jq '{interval, capacity, count, last: .items[-1]}'
+```
+
+`points` 取值 1–720（默认 120，超过 422）。每个点：`t` / `sandboxes` / `running` / `jobs_queued` / `jobs_running` / `rss_bytes` / `cpu_percent` / `data_used_percent`，拿不到的就是 `null`。`read` scope 即可。
 
 ### 8.6 分享链接
 

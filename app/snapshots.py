@@ -224,9 +224,18 @@ def create(client, record: dict, label: Optional[str] = None, self_id: Optional[
 
 
 def restore(
-    client, record: dict, snapshot: dict, self_id: Optional[str] = None
+    client,
+    record: dict,
+    snapshot: dict,
+    self_id: Optional[str] = None,
+    archive_owner: Optional[str] = None,
 ) -> None:
-    """Stop the sandbox, spread the archive back over both volumes, start it."""
+    """Stop the sandbox, spread the archive back over both volumes, start it.
+
+    ``archive_owner`` is the sandbox whose snapshot directory holds the tar; it
+    only differs from ``record`` when cloning, where the archive belongs to the
+    source and the volumes belong to the new sandbox.
+    """
     archive = snapshot["path"]
     if not os.path.exists(archive):
         remote = snapshot.get("remote")
@@ -238,6 +247,7 @@ def restore(
                 404,
             )
     sandbox_id = record["id"]
+    archive_sid = archive_owner or sandbox_id
     container = None
     try:
         container = client.containers.get(record["container_id"])
@@ -255,7 +265,7 @@ def restore(
         "set -eu; "
         "mkdir -p /vol; "
         "rm -rf /vol/work/* /vol/work/.[!.]* /vol/home/* /vol/home/.[!.]* 2>/dev/null || true; "
-        f"tar -xzf {snap_root}/{sandbox_id}/{os.path.basename(archive)} -C /vol; "
+        f"tar -xzf {snap_root}/{archive_sid}/{os.path.basename(archive)} -C /vol; "
         "echo restored"
     )
 

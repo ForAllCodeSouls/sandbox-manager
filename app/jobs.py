@@ -27,6 +27,10 @@ class QueueFull(Exception):
     """Raised when too many jobs are already waiting for a worker."""
 
 
+class NotCancellable(Exception):
+    """Only a job that has not started yet can be withdrawn."""
+
+
 _POOL = ThreadPoolExecutor(
     max_workers=max(1, int(config.JOB_WORKERS)), thread_name_prefix="job"
 )
@@ -76,7 +80,7 @@ def init(store) -> None:
 
 
 def _trim() -> None:
-    finished = [j for j in _JOBS.values() if j["state"] in ("done", "failed")]
+    finished = [j for j in _JOBS.values() if j["state"] in ("done", "failed", "cancelled")]
     if len(finished) <= MAX_JOBS:
         return
     finished.sort(key=lambda j: j["finished_at"] or 0)
@@ -114,6 +118,10 @@ def submit(kind: str, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> s
 
     def _run() -> None:
         with _LOCK:
+            # A cancel between submit() and this line must win: the work never
+            # touches a volume that the caller has already written off.
+            if record["state"] != "queued":
+                return
             record["state"] = "running"
             record["started_at"] = time.time()
         _persist(record)
@@ -157,6 +165,29 @@ def inflight() -> int:
     """Queued plus running, i.e. everything still owed to a caller."""
     with _LOCK:
         return sum(1 for j in _JOBS.values() if j["state"] in ("queued", "running"))
+
+
+def cancel(job_id: str) -> dict:
+    """Withdraw a job that has not started yet.
+
+    Running work is never interrupted: a half-written tar or a half-restored
+    volume is worse than the few seconds the caller would have saved. Returns the
+    updated record; raises ``KeyError`` for an unknown id and ``NotCancellable``
+    when the job already started or already ended.
+    """
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            raise KeyError(job_id)
+        if job["state"] != "queued":
+            raise NotCancellable(f"job {job_id} is {job['state']}, not queued")
+        job["state"] = "cancelled"
+        job["finished_at"] = time.time()
+        job["error"] = "cancelled by caller before it started"
+        snapshot = dict(job)
+    _persist(snapshot)
+    log.info("job %s (%s) cancelled before it started", job_id, snapshot["kind"])
+    return snapshot
 
 
 def failed() -> int:
