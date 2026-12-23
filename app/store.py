@@ -89,7 +89,8 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS sandboxes (
     template        TEXT,
     owner           TEXT,                  -- principal label that created it
     last_activity   INTEGER,               -- last exec/file/terminal touch
-    idle_stopped_at INTEGER                -- when we stopped it for being idle
+    idle_stopped_at INTEGER,               -- when we stopped it for being idle
+    note            TEXT                   -- operator's one-line reminder
 );
 CREATE INDEX IF NOT EXISTS idx_expires ON sandboxes(expires_at);
 
@@ -194,6 +195,8 @@ class Store:
             self._conn.execute("ALTER TABLE sandboxes ADD COLUMN last_activity INTEGER")
         if "idle_stopped_at" not in columns:
             self._conn.execute("ALTER TABLE sandboxes ADD COLUMN idle_stopped_at INTEGER")
+        if "note" not in columns:
+            self._conn.execute("ALTER TABLE sandboxes ADD COLUMN note TEXT")
         key_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(api_keys)")}
         for column in ("max_sandboxes", "max_ttl", "rpm"):
             if column not in key_columns:
@@ -452,6 +455,31 @@ class Store:
                 "UPDATE sandboxes SET ssh_public_key = ?, ssh_private_key = ? WHERE id = ?",
                 (public_key, seal_secret(private_key), sandbox_id),
             )
+            self._conn.commit()
+
+    def update_meta(
+        self,
+        sandbox_id: str,
+        name: Optional[str] = None,
+        note: Optional[str] = None,
+        labels_json: Optional[str] = None,
+    ) -> None:
+        """Patch the operator-visible fields; None means "leave it as it is"."""
+        sets, args = [], []
+        if name is not None:
+            sets.append("name = ?")
+            args.append(name)
+        if note is not None:
+            sets.append("note = ?")
+            args.append(note)
+        if labels_json is not None:
+            sets.append("labels_json = ?")
+            args.append(labels_json)
+        if not sets:
+            return
+        args.append(sandbox_id)
+        with self._lock:
+            self._conn.execute("UPDATE sandboxes SET " + ", ".join(sets) + " WHERE id = ?", args)
             self._conn.commit()
 
     # -- reads -------------------------------------------------------------

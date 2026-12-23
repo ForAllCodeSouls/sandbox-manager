@@ -69,6 +69,7 @@ from .models import (
     RenameRequest,
     RenewRequest,
     SandboxInfo,
+    SandboxPatch,
     SandboxPublic,
     SessionRequest,
     SnapshotRequest,
@@ -455,8 +456,9 @@ _ENDPOINT_HINTS = {
     "GET /api/audit/verify": "recompute the audit hash chain",
     "POST /api/sandboxes": "create a throw-away sandbox (returns ssh private key once)",
     "GET /api/templates": "image presets available to create",
-    "GET /api/sandboxes": "list live sandboxes",
+    "GET /api/sandboxes": "list live sandboxes (?label=key=value, ?q=name/note)",
     "GET /api/sandboxes/{id}": "inspect one sandbox",
+    "PATCH /api/sandboxes/{id}": "rename, note, labels (bookkeeping only)",
     "GET /api/sandboxes/{id}/stats": "live cpu / memory / pids / disk for one sandbox",
     "GET /api/host": "host capacity and totals",
     "POST /api/sandboxes/{id}/exec": "run a shell command inside the sandbox",
@@ -757,8 +759,29 @@ def list_templates() -> dict:
 
 
 @app.get("/api/sandboxes", response_model=list[SandboxInfo], dependencies=[Depends(require_read)])
-def list_sandboxes(request: Request, response: Response):
-    payload = [_rehost(info, request).model_dump() for info in manager.list()]
+def list_sandboxes(
+    request: Request,
+    response: Response,
+    label: Optional[str] = Query(None, description="only sandboxes carrying key=value"),
+    q: Optional[str] = Query(None, description="substring of the name or the note"),
+):
+    items = manager.list()
+    if label:
+        key, _, want = label.partition("=")
+        key = key.strip()
+        if not key:
+            raise HTTPException(status_code=400, detail="label filter needs key=value")
+        if _:
+            items = [i for i in items if i.labels.get(key) == want]
+        else:
+            items = [i for i in items if key in i.labels]
+    if q:
+        needle = q.strip().lower()
+        items = [
+            i for i in items
+            if needle in i.name.lower() or needle in (i.note or "").lower()
+        ]
+    payload = [_rehost(info, request).model_dump() for info in items]
     # The console polls this every 15s and seldom sees a change. A content hash
     # answers "nothing new" with 304 and an empty body, which matters most on the
     # reverse-proxied deployments where every poll crosses the WAN.
@@ -789,6 +812,18 @@ def create_sandbox(
 )
 def get_sandbox(sid: str, request: Request) -> SandboxInfo:
     return _rehost(manager.get(sid), request)
+
+
+@app.patch(
+    "/api/sandboxes/{sid}",
+    response_model=SandboxInfo,
+    dependencies=[Depends(require_write)],
+)
+def patch_sandbox(sid: str, req: SandboxPatch, request: Request) -> SandboxInfo:
+    """Rename / annotate. Docker-side labels stay as created: GC reads them, and a
+    container's labels cannot be changed in place anyway."""
+    info = manager.patch(sid, name=req.name, note=req.note, labels=req.labels)
+    return _rehost(info, request)
 
 
 @app.delete("/api/sandboxes/{sid}", status_code=204, dependencies=[Depends(require_admin)])

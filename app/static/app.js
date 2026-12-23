@@ -298,7 +298,10 @@
   function cardFor(item, animate) {
     const card = el("article", "card" + (animate ? "" : " noanim"));
     const head = el("div", "card-head");
-    head.appendChild(el("h3", "", item.name));
+    const title = el("h3", "editable", item.name);
+    title.title = "点击改名";
+    title.onclick = () => renameSandbox(item);
+    head.appendChild(title);
     head.appendChild(el("span", "status " + statusClass(item.status), item.status));
     card.appendChild(head);
     card.appendChild(el("div", "sid", "id " + item.id));
@@ -307,7 +310,35 @@
     chips.appendChild(el("span", "chip", item.cpus + " vCPU"));
     chips.appendChild(el("span", "chip", item.memory + " RAM"));
     if (item.ssh && item.ssh.port) chips.appendChild(el("span", "chip", "ssh " + item.ssh.port));
+    // Operator labels ride on the same row as the resource chips: they are part
+    // of how you tell two same-looking boxes apart.
+    Object.keys(item.labels || {}).sort().forEach((key) => {
+      const value = item.labels[key];
+      const chip = el("span", "chip lab", value ? key + "=" + value : key);
+      chip.title = "点击按这条标签筛选";
+      chip.onclick = () => {
+        state.filter = key + "=" + value;
+        $("filterInput").value = state.filter;
+        renderGrid();
+      };
+      chips.appendChild(chip);
+    });
+    const addLabel = el("span", "chip lab plus", "＋ 标签");
+    addLabel.title = "给这个沙箱打几条标签，方便以后筛选";
+    addLabel.onclick = () => editLabels(item);
+    chips.appendChild(addLabel);
     card.appendChild(chips);
+
+    if (item.note) {
+      const note = el("div", "note", item.note);
+      note.title = "点击修改备注";
+      note.onclick = () => editNote(item);
+      card.appendChild(note);
+    } else {
+      const blank = el("div", "note blank", "＋ 备注");
+      blank.onclick = () => editNote(item);
+      card.appendChild(blank);
+    }
 
     const ttl = el("div", "ttl");
     ttl.appendChild(el("span", "label", "剩余时间"));
@@ -366,8 +397,28 @@
   function cardSig(item) {
     return [
       item.id, item.name, item.status, item.cpus, item.memory,
-      (item.ssh && item.ssh.port) || "", item.expires_at || ""
+      (item.ssh && item.ssh.port) || "", item.expires_at || "",
+      item.note || "", JSON.stringify(item.labels || {})
     ].join("\u0001");
+  }
+
+  // One filter box for name, id, note and labels: a chip click fills it with
+  // "owner=客户A", so anything that looks like key=value is matched as such.
+  function matchesFilter(item, query) {
+    if (String(item.name || "").toLowerCase().indexOf(query) >= 0) return true;
+    if (String(item.id || "").toLowerCase().indexOf(query) >= 0) return true;
+    if (String(item.note || "").toLowerCase().indexOf(query) >= 0) return true;
+    const labels = item.labels || {};
+    const eq = query.indexOf("=");
+    if (eq > 0) {
+      const key = query.slice(0, eq).trim();
+      const want = query.slice(eq + 1).trim();
+      const has = Object.prototype.hasOwnProperty.call(labels, key);
+      if (!has) return false;
+      return !want || String(labels[key]).toLowerCase() === want;
+    }
+    return Object.keys(labels).some((k) =>
+      k.toLowerCase().indexOf(query) >= 0 || String(labels[k]).toLowerCase().indexOf(query) >= 0);
   }
 
   function renderGrid() {
@@ -375,9 +426,7 @@
     const previous = new Set(state.renderedIds || []);
     const query = (state.filter || "").trim().toLowerCase();
     const visible = query
-      ? state.list.filter((item) =>
-          String(item.name || "").toLowerCase().indexOf(query) >= 0 ||
-          String(item.id || "").toLowerCase().indexOf(query) >= 0)
+      ? state.list.filter((item) => matchesFilter(item, query))
       : state.list;
     $("filters").hidden = !state.list.length;
     $("filterCount").textContent = query ? visible.length + " / " + state.list.length + " 个匹配" : "";
@@ -1112,6 +1161,64 @@
       await loadList(true);
     } catch (err) { toast(err.message, "err"); }
     finally { btn.disabled = false; }
+  }
+
+  /* ------------------------------------------------------------ bookkeeping */
+  async function patchSandbox(item, body, okText) {
+    try {
+      const row = await api("/api/sandboxes/" + item.id, { method: "PATCH", json: body });
+      toast(okText, "ok");
+      // Show the change immediately instead of waiting for the next poll.
+      const at = state.list.findIndex((s) => s.id === item.id);
+      if (at >= 0) state.list[at] = Object.assign({}, state.list[at], row);
+      renderGrid();
+      return true;
+    } catch (err) {
+      toast(err.message, "err");
+      return false;
+    }
+  }
+
+  async function renameSandbox(item) {
+    if (SHARE_MODE) return;
+    const next = await askText("给 " + item.name + " 换个名字（只影响控制台显示，docker 容器名不变）", item.name);
+    if (!next || next === item.name) return;
+    await patchSandbox(item, { name: next }, "已改名为 " + next);
+  }
+
+  async function editNote(item) {
+    if (SHARE_MODE) return;
+    const next = await askText("写一句备注，留空则清除（最多 200 字）", item.note || "");
+    if (next === null) return;
+    await patchSandbox(item, { note: next }, next ? "备注已保存" : "备注已清除");
+  }
+
+  function labelsToText(labels) {
+    return Object.keys(labels || {}).sort().map((k) => (labels[k] ? k + "=" + labels[k] : k)).join(", ");
+  }
+
+  function textToLabels(text) {
+    const out = {};
+    (text || "").split(",").forEach((part) => {
+      const piece = part.trim();
+      if (!piece) return;
+      const eq = piece.indexOf("=");
+      if (eq < 0) out[piece] = "";
+      else out[piece.slice(0, eq).trim()] = piece.slice(eq + 1).trim();
+    });
+    return out;
+  }
+
+  async function editLabels(item) {
+    if (SHARE_MODE) return;
+    const next = await askText("标签写成 key=value，逗号分隔，例如 owner=客户A, env=debug（留空则全部清除）",
+      labelsToText(item.labels));
+    if (next === null) return;
+    const labels = textToLabels(next);
+    const keys = Object.keys(labels);
+    const bad = keys.find((k) => !/^[A-Za-z0-9_.-]{1,32}$/.test(k));
+    if (bad) { toast("标签名只能用字母、数字、点、横线或下划线：" + bad, "err"); return; }
+    await patchSandbox(item, { labels: labels }, keys.length ? "标签已保存（" + keys.length + " 条）" : "标签已清空");
   }
 
   /* ------------------------------------------------------------ terminal */

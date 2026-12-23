@@ -421,7 +421,9 @@ curl -s -X POST $API/api/sandboxes \
 
 顶栏下面的三块「运行中 / 任务队列 / 数据盘」是最近 30 分钟左右的手绘曲线：manager 每 20 秒采一个便宜的点（沙箱数、任务数、自己进程的 RSS/CPU、数据盘占用），只存在内存里，重启就从空白重新画。它不叫 docker 逐容器取 stats，所以看曲线本身不会把机器压更忙。采样线程关掉（`SANDBOX_HISTORY_INTERVAL=0`）时这三块会整体消失，而不是画三条假的水平线。
 
-沙箱多了以后，曲线下面有一条筛选框：输名称或 id 就只留匹配的卡片，右边显示「命中 / 总数」。按 `f` 直接跳进去，`Esc` 清空。筛选只影响显示，统计数字仍然是全部沙箱。
+沙箱多了以后，曲线下面有一条筛选框：输名称、id、备注或标签（`owner=客户A`）就只留匹配的卡片，右边显示「命中 / 总数」。按 `f` 直接跳进去，`Esc` 清空。筛选只影响显示，统计数字仍然是全部沙箱。
+
+**给沙箱写点人话**：卡片的标题点一下就是改名（只改控制台显示，docker 容器名不动），资源条后面那串青色 `owner=客户A` 是你打的标签，点它就按这条标签筛选；`＋ 标签` 里按 `k=v, k2=v2` 写，留空即清空。标题下面那行是备注，点一下就能改。这些只存在 sqlite 里，不影响任何容器，所以随时改都安全——同一台机器开七八个沙箱时分不清谁是谁，就是靠它。
 
 「任务」面板里：顶部一行是状态筛选（全部 / 排队 / 运行中 / 完成 / 失败 / 已撤回）和平均耗时，打开时每 5 秒自动刷新，关掉就停——不会在后台偷偷请求。只有「排队」的行有取消按钮，点一下就是从队列里撤回；失败或已撤回、且存过参数的行有一个「重试」，点一下用同样的参数重新排队。被重启接回来的行状态后面会多一个紫色「续跑」标。
 
@@ -910,12 +912,17 @@ export SANDBOX_API_KEY=<你的 key>
 
 python3 scripts/sandboxctl.py create --name demo --ttl 3600
 python3 scripts/sandboxctl.py list
+python3 scripts/sandboxctl.py list --label owner=客户A
+python3 scripts/sandboxctl.py label <id> --note "客户 A 的调试环境" --set owner=客户A --set env=debug
+python3 scripts/sandboxctl.py label <id> --unset env
 python3 scripts/sandboxctl.py exec <id> -- bash -lc "python3 -V"
 python3 scripts/sandboxctl.py put <id> ./app.py app.py
 python3 scripts/sandboxctl.py get <id> app.py ./back.py
 python3 scripts/sandboxctl.py ssh <id>
 python3 scripts/sandboxctl.py rm <id>
 ```
+
+`list` 的最后一列就是「标记」：标签写成 `k=v`，后面跟备注。`label` 会先把现有标签读回来再合并——`--set env=debug` 不会把 `owner` 抹掉，要删就用 `--unset env`。
 
 ### 9.2 `cli/sbx`（更短，需 `requests`）
 

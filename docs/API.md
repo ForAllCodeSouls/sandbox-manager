@@ -52,8 +52,9 @@ histogram_quantile(0.95, sum by (le) (rate(sandbox_manager_request_seconds_bucke
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
 | POST | `/api/sandboxes` | write | 创建。返回 `id`、`ssh` 命令，**私钥只返回这一次** |
-| GET | `/api/sandboxes` | read | 列出存活沙箱（含剩余 TTL、状态）；响应带 `ETag`，`If-None-Match` 命中回 `304` 空体 |
+| GET | `/api/sandboxes` | read | 列出存活沙箱（含剩余 TTL、状态）；响应带 `ETag`，`If-None-Match` 命中回 `304` 空体；`?label=owner=客户A` 按标签过滤，`?q=调试` 搜名字/备注 |
 | GET | `/api/sandboxes/{id}` | read | 单个沙箱详情 |
+| PATCH | `/api/sandboxes/{id}` | write | 改名 / 备注 / 标签，见 2.1 |
 | GET | `/api/sandboxes/{id}/stats` | read | 实时 CPU / 内存 / pids / 磁盘 |
 | POST | `/api/sandboxes/{id}/renew` | write | 续期，`{"ttl_seconds": 3600}` |
 | POST | `/api/sandboxes/{id}/freeze` | write | `docker pause`：CPU 停、内存保留、TTL 冻结 |
@@ -79,6 +80,34 @@ histogram_quantile(0.95, sum by (le) (rate(sandbox_manager_request_seconds_bucke
 curl -s -X POST $API/api/sandboxes -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' -d '{"name":"demo","ttl_seconds":1800}' | jq .
 ```
+
+### 2.1 标签与备注（PATCH）
+
+一台宿主机上同时开着七八个沙箱时，「sbx-crawl-9f3c」和「sbx-api-7a1b」很快就会分不清谁是谁。`PATCH /api/sandboxes/{id}` 给每个沙箱挂上人能看懂的说明：
+
+```bash
+curl -s -X PATCH $API/api/sandboxes/9f3c1a2b4d5e \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"note":"客户 A 的调试环境","labels":{"owner":"客户A","env":"debug"}}' | jq '{name,note,labels}'
+```
+
+```json
+{"name": "sbx-crawl-9f3c", "note": "客户 A 的调试环境", "labels": {"env": "debug", "owner": "客户A"}}
+```
+
+| 字段 | 规则 |
+|---|---|
+| `name` | 1–64 字，不能与其他沙箱重名（重名 409）。**只改控制台显示**，docker 容器名保持创建时的样子——GC 认的是容器 label，不是名字 |
+| `note` | 最多 200 字，`""` 表示清除 |
+| `labels` | 最多 20 对，键限 `[A-Za-z0-9_.-]` 1–32 字，值最多 64 字；`{}` 表示清空 |
+
+三个字段都是「传了才改」：不传就是保持原样，所以 `{"note": "x"}` 不会顺手把标签抹掉。
+
+几个刻意的取舍：
+
+- **标签只写数据库**。创建时带的 `labels` 会同时写进容器和卷的 docker label（`sandbox.meta.*`），但 docker 不允许改已有容器的 label，所以 PATCH 只改库里的那份。GC、漂移检测都不依赖这些标签，改了也不会让清理逻辑错乱。
+- **键名非法是 400，不做静默清洗**。把 `gpu` 悄悄改写成 `gpu-2` 比报错更坏：写的人下次按 `gpu` 筛就什么都筛不到。
+- **过滤在服务端**：`GET /api/sandboxes?label=owner=客户A`（只给键不给值，表示「有这条标签就算」）、`?q=调试`（名字或备注的子串）。控制台里点一下标签就是把这个查询塞进筛选框。
 
 ---
 
