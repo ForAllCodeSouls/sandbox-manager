@@ -275,6 +275,25 @@ def main() -> None:
     r = api.delete(f"/api/sandboxes/{sid}/share", headers=AUTH)
     check("share revoked", r.status_code == 204)
     check("old share link is dead", api.get(f"/api/share/{token}").status_code == 404)
+    check("share token is not an api key",
+          api.get("/api/sandboxes", headers={"X-API-Key": token}).status_code in (401, 403))
+    check("share token cannot list keys",
+          api.get("/api/keys", headers={"X-API-Key": token}).status_code in (401, 403))
+
+    # 5b. file api cannot be walked out of the workspace through a symlink ----
+    r = api.post(f"/api/sandboxes/{sid}/exec",
+                 json={"command": "ln -s /etc /workspace/escape", "timeout": 20}, headers=AUTH)
+    check("symlink created inside the workspace", r.json()["exit_code"] == 0, r.text)
+    r = api.get(f"/api/sandboxes/{sid}/files", params={"path": "/workspace/escape/passwd"}, headers=AUTH)
+    check("symlink pointing outside the roots is refused",
+          r.status_code == 400 and "outside" in r.text, f"{r.status_code} {r.text[:120]}")
+    r = api.put(f"/api/sandboxes/{sid}/files", params={"path": "/workspace/escape/x.txt"},
+                content=b"nope", headers=AUTH)
+    check("upload through the same symlink is refused", r.status_code == 400, r.text[:120])
+    api.put(f"/api/sandboxes/{sid}/files", params={"path": "/workspace/plain.txt"},
+            content=b"fine", headers=AUTH)
+    r = api.get(f"/api/sandboxes/{sid}/files", params={"path": "/workspace/plain.txt"}, headers=AUTH)
+    check("an ordinary file still round-trips", r.content == b"fine", r.text[:120])
 
     # 6. renew / list --------------------------------------------------------
     r = api.post(f"/api/sandboxes/{sid}/renew", headers=AUTH, json={"ttl_seconds": 1800})

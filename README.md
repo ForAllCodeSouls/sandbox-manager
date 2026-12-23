@@ -22,6 +22,8 @@
 | 本页 README | 第一次装、日常点鼠标 | 原理、部署（4 种方式）、控制台按钮、环境变量、安全、FAQ |
 | [docs/API.md](docs/API.md) | 要接 API / 写脚本 / 接 CI | 70 个端点逐个列：方法、路径、scope、参数、curl 示例、错误码 |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | 已经上线，要长期维护 | 巡检、升级、**回滚**、备份/恢复演练、迁移、容量、月检清单 |
+| [docs/AUDIT.md](docs/AUDIT.md) | 想确认「这套东西到底安不安全」 | 风险账本：路径 / 鉴权 / 注入 / 并发 / 误操作逐条，标注已修、已确认安全、接受，附复核命令 |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | 想知道下一步做什么 | P0/P1/P2 三档，每项写清用途、收益、成本、风险 |
 
 只想先跑起来：跳到 [方式 A](#方式-adocker-compose推荐90-的人用这个)，复制那 6 行命令就够了。
 
@@ -748,6 +750,16 @@ curl -s -X DELETE "$API/api/sandboxes/<id>/files?path=notes/archive" \
 
 路径只能落在 `/workspace` 或 `/home/sandbox`，带 `..` 穿越会被 400 拒绝；删除这两个挂载根本身也会 400。三个写操作需要 `write` 及以上 scope，`read` key 只有列表和下载权限。
 
+路径检查不止比对字符串：真要动文件之前，管理器会让容器自己跑一次 `realpath`，把结果再和这两个根比一遍。所以在沙箱里造 `ln -s /etc /workspace/out` 拿不到 `/etc/shadow`，读写都会 400：
+
+```bash
+docker exec -u sandbox <容器> ln -s /etc /workspace/out
+curl -s "$API/api/sandboxes/<id>/files?path=/workspace/out/shadow" -H "X-API-Key: $KEY"
+# {"detail":"/workspace/out/shadow resolves to /etc/shadow, outside /workspace and /home/sandbox"}
+```
+
+镜像里连 `realpath` / `readlink` 都没有时，这一步会退化成字面路径（和以前一样），不会因为少个工具就把正常读写弄挂。
+
 ### 8.4 生命周期
 
 ```bash
@@ -1156,11 +1168,16 @@ pip install --require-hashes -r requirements.lock   # 与镜像完全一致的�
 pip install -r requirements-dev.txt
 make test                      # 不需要 Docker 的端到端测试（进程内假引擎）
 ruff check app tests           # 代码规范
+python tests/test_path_guard.py  # 文件 API 的路径守卫（纯逻辑，无 docker）
 ```
 
 依赖改动后要重新生成锁：`pip-compile --generate-hashes -o requirements.lock requirements.txt`（S3 额外包装在 `requirements-s3.lock`，默认镜像带 boto3，`docker build --build-arg MANAGER_WITH_S3=0` 可出精简版且不再支持 S3 快照）。
 
-测试覆盖 242 项断言：鉴权与 scope、吊销即失效、创建参数加固（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/超时、上传下载与路径穿越、文件新建/改名/删除（含拒绝删根）、分享发放/执行/撤销/过期、TTL 回收、模板白名单、`/metrics`、stats、快照打点→改动→回滚、块备份轮转与哈希校验、限流、jobs 持久化与背压、私钥加密、CSV 公式转义、上传拖尾与 Range、反代凭据剥离与体积上限、备份下载与容量上限、审计哈希链。
+测试覆盖 360 项断言：鉴权与 scope、吊销即失效、分享 token 冒充 API key 被拒、创建参数加固（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/超时、上传下载与路径穿越（含容器内符号链接指向 `/etc` 被 400 拒）、文件新建/改名/删除（含拒绝删根）、分享发放/执行/撤销/过期、只读分享不能 exec 也不能上传、TTL 回收、模板白名单、`/metrics`、stats、快照打点→改动→回滚、块备份轮转与哈希校验、限流、jobs 持久化与背压、任务续跑与重试、私钥加密、CSV 公式转义、上传拖尾与 Range、反代凭据剥离与体积上限、备份下载与容量上限、审计哈希链、漂移自检与修复、标签与备注过滤。
+
+除主 e2e 之外还有两份专项用例：`tests/test_job_resume.py`（16 项，任务队列崩溃后续跑）、
+`tests/test_path_guard.py`（20 项，文件 API 的路径守卫，纯逻辑、不需要 docker）。
+风险账本与下一步计划分别记在 `docs/AUDIT.md` 和 `docs/ROADMAP.md`。
 
 真机才暴露的问题（sshd 在只读 rootfs + 降权 cap 下能否起来、tmpfs 参数、真实隔离强度、浏览器终端手感）用：
 
@@ -1168,7 +1185,7 @@ ruff check app tests           # 代码规范
 make smoke
 ```
 
-CI 在 `.github/workflows/build.yml`：push 到 `main` 先跑测试（ruff + pyright 提示 + pip-audit + 242 项 e2e），再 buildx 出 `linux/amd64` + `linux/arm64` 两个镜像推 GHCR（`:latest`、`:短sha`、`:分支名`），最后对构建出的 manager / runtime 镜像跑一遍 Trivy 镜像扫描。也可以在 Actions 页手动 `workflow_dispatch`。
+CI 在 `.github/workflows/build.yml`：push 到 `main` 先跑测试（ruff + pyright 提示 + pip-audit + 360 项 e2e + 16 项续跑 + 20 项路径守卫），再 buildx 出 `linux/amd64` + `linux/arm64` 两个镜像推 GHCR（`:latest`、`:短sha`、`:分支名`），最后对构建出的 manager / runtime 镜像跑一遍 Trivy 镜像扫描。也可以在 Actions 页手动 `workflow_dispatch`。
 
 **发版流程（维护者）**：改 `app/` → 本地 `make test` → `git push` → 等 Actions 绿 → 服务器 `POST /api/update {"restart":true}` → `GET /api/info` 看 `version`。
 

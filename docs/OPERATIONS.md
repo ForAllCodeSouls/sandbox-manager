@@ -219,6 +219,30 @@ curl -s -X POST "$API/api/maintenance/reconcile?repair=true" -H "Authorization: 
 curl -s "$API/api/logs?tail=120" -H "Authorization: Bearer $KEY" | jq -r .text | tail -40
 ```
 
+### 7.2 下载文件报 400「resolves to …, outside /workspace and /home/sandbox」
+
+这是路径守卫在干活，不是 bug。它说明你请求的那个路径在容器里最终指向了根外——通常是沙箱里有人建了链接：
+
+```bash
+# 看看到底指到哪
+docker exec -u sandbox <容器名> realpath /workspace/out
+```
+
+真要用链接，就把它指回根内：
+
+```bash
+docker exec -u sandbox <容器名> ln -sfn /workspace/real-dir /workspace/out
+```
+
+不想让它跟着链接走，直接删掉链接再按真实路径访问：
+
+```bash
+docker exec -u sandbox <容器名> rm /workspace/out
+```
+
+守卫用的是容器自己的 `realpath`；镜像里没有这个命令时会退化成字面路径（等于不拦），
+所以看到这条 400 反而说明拦截生效了。
+
 ---
 
 ## 8. 安全维护清单（每月）

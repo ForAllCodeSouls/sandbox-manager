@@ -1139,7 +1139,7 @@ class SandboxManager:
         record = self._must_get(sid)
         container = self.ensure_running(record)
         self._note_activity(sid)
-        full = self._resolve(path)
+        full = self._live_path(container, self._resolve(path))
         try:
             stream, _stat = container.get_archive(full)
         except NotFound as exc:
@@ -1176,7 +1176,7 @@ class SandboxManager:
         record = self._must_get(sid)
         container = self.ensure_running(record)
         self._note_activity(sid)
-        full = self._resolve(path)
+        full = self._live_path(container, self._resolve(path))
         script = (
             "import json,os,sys\n"
             "p=sys.argv[1]\n"
@@ -1216,7 +1216,7 @@ class SandboxManager:
         record = self._must_get(sid)
         container = self.ensure_running(record)
         self._note_activity(sid)
-        full = self._resolve(path)
+        full = self._live_path(container, self._resolve(path))
         parent = posixpath.dirname(full)
         base = posixpath.basename(full)
         if not base:
@@ -1270,6 +1270,42 @@ class SandboxManager:
                 f"path must stay inside {' or '.join(ALLOWED_ROOTS)}", 400
             )
         return normalized
+
+    def _live_path(self, container, full: str) -> str:
+        """Resolve symlinks *inside* the sandbox before touching a path.
+
+        ``_resolve`` is pure string work, so ``/workspace/out`` pointing at
+        ``/etc`` passes it and the archive API happily streams the container's
+        ``/etc/shadow`` back to whoever holds a write key. One ``realpath`` exec
+        is cheap next to the archive round trip that follows, and it keeps the
+        promise the API makes: file access stays inside the workspace.
+
+        Falls back to the literal path when the image has neither ``realpath``
+        nor ``readlink`` - the same behaviour as before this guard existed.
+        """
+        script = (
+            'p=$(realpath -m -- "$1" 2>/dev/null) || '
+            'p=$(readlink -f -- "$1" 2>/dev/null) || p=""\n'
+            '[ -n "$p" ] || p="$1"\n'
+            'printf %s "$p"'
+        )
+        try:
+            result = container.exec_run(
+                ["sh", "-c", script, "sh", full], user="sandbox"
+            )
+        except (APIError, DockerException):
+            return full
+        code = int(getattr(result, "exit_code", 1))
+        output = getattr(result, "output", b"") or b""
+        text = output.decode("utf-8", "replace").strip() if isinstance(output, bytes) else str(output).strip()
+        if code != 0 or not text.startswith("/"):
+            return full
+        live = posixpath.normpath(text)
+        if not any(live == root or live.startswith(root + "/") for root in ALLOWED_ROOTS):
+            raise SandboxError(
+                f"{full} resolves to {live}, outside {' and '.join(ALLOWED_ROOTS)}", 400
+            )
+        return live
 
     # ---------------------------------------------------------------- renew / delete
 
