@@ -281,7 +281,7 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 | GET | `/api/maintenance/backups` | admin | 备份列表 |
 | GET | `/api/maintenance/backups/{name}` | admin | 下载备份，响应头带 `X-SHA256` |
 | POST | `/api/maintenance/backups/{name}/verify` | admin | 重新算哈希和 `.sha256` 比对 |
-| GET | `/api/audit` | admin | 最近调用（actor / 路径 / 状态 / 耗时 / request id） |
+| GET | `/api/audit` | admin | 最近调用（actor / 路径 / 状态 / 耗时 / request id）；`?limit=` `?actor=` `?req=<request_id>` 过滤，`req` 就是错误响应里那个 `request_id` |
 | GET | `/api/audit/verify` | admin | 重算审计哈希链；`?limit=N` 只校验最近 N 行，返回 `ok` / `checked` / `legacy` / `legacy_hash_rows` / `window` / `head` / `broken_id` |
 | GET | `/api/audit/export` | admin | 导出 `csv` 或 `json`，支持 `since` / `until` / `actor` |
 | GET | `/api/logs` | read | manager 自身日志（抓 traceback 用） |
@@ -357,4 +357,4 @@ curl -s -X POST $API/api/update -H "Authorization: Bearer $KEY" \
 | 409 | 并发上限、快照撞车、快照摘要对不上 | 删旧沙箱或稍后重试；摘要不对就重新打一份 |
 | 413 | 上传/反代请求体超限 | 拆包或调大上限 |
 | 429 | jobs 排队满 / 触发限流 | 等 `Retry-After` |
-| 500 | 服务端异常 | `GET /api/logs?tail=120` 抓 traceback |
+| 500 | 服务端异常 | `GET /api/logs?lines=300&grep=<请求号>` 抓那一行 traceback |

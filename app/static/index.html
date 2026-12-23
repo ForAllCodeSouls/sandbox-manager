@@ -379,6 +379,11 @@
       <button class="close" data-close>×</button>
     </div>
     <div class="modal-body" style="padding:16px">
+      <div class="filterbar" style="margin-bottom:10px">
+        <input id="logGrep" type="search" placeholder="过滤：沙箱 id、请求号、traceback 关键字…（回车生效）"
+               autocomplete="off" spellcheck="false" />
+        <span class="hint" id="logGrepHint">不区分大小写的子串匹配，作用于服务端 2000 行缓冲区</span>
+      </div>
       <pre id="logOut" class="logbox">点「刷新」读取</pre>
       <div class="hint" style="margin-top:10px;color:var(--dim);font-size:11.5px">
         出问题就把整段「复制全部」发我。有 traceback 的那几行最关键，通常在最末尾。
