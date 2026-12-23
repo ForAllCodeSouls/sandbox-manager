@@ -1480,11 +1480,21 @@
   });
 
   /* ------------------------------------------------------------ jobs panel */
+  const JOB_STATES = { queued: "排队", running: "运行中", done: "完成", failed: "失败", cancelled: "已撤回" };
+  const JOB_KINDS = { snapshot: "快照", restore: "恢复" };
+
   function shortDuration(seconds) {
     if (!seconds || seconds < 0) return "—";
     if (seconds < 60) return Math.round(seconds) + "s";
     if (seconds < 3600) return Math.round(seconds / 60) + "m";
     return (seconds / 3600).toFixed(1) + "h";
+  }
+
+  function clockTime(epochSeconds) {
+    // 24h on purpose: "12:26:40 PM" reads wrong next to a 24h log view.
+    const d = new Date(epochSeconds * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
   }
 
   async function loadJobs() {
@@ -1498,13 +1508,18 @@
         table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有后台任务。快照、恢复这类慢活儿会出现在这里。</div>';
         return;
       }
-      rows.forEach((job) => {
-        const tr = el("tr");
-        tr.appendChild(el("td", "name", job.kind));
+      const head = el("tr", "jobs-head");
+      ["类型", "状态", "开始", "耗时", ""].forEach((label, i) => {
+        head.appendChild(el("td", i >= 2 && i !== 4 ? "num" : "", label));
+      });
+      table.appendChild(head);
+      rows.forEach((job, index) => {
+        const tr = el("tr", index === 0 ? "row-first" : "");
+        tr.appendChild(el("td", "name", JOB_KINDS[job.kind] || job.kind));
         const state = el("td");
-        state.appendChild(el("span", "state-tag " + job.state, job.state));
+        state.appendChild(el("span", "state-tag " + job.state, JOB_STATES[job.state] || job.state));
         tr.appendChild(state);
-        tr.appendChild(el("td", "name", new Date(job.created_at * 1000).toLocaleTimeString()));
+        tr.appendChild(el("td", "num", clockTime(job.started_at || job.created_at)));
         const end = job.finished_at || (job.state === "running" ? Date.now() / 1000 : null);
         const began = job.started_at || job.created_at;
         tr.appendChild(el("td", "num", end ? shortDuration(end - began) : "—"));

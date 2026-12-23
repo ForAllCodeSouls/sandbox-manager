@@ -25,6 +25,9 @@
     --sheen: rgba(255, 255, 255, 0.065);
     --sheen-2: rgba(255, 255, 255, 0.018);
     --grid: rgba(255, 255, 255, 0.022);
+    --page-end: #070a0e;
+    --glow-1: rgba(34, 211, 238, 0.13);
+    --glow-2: rgba(167, 139, 250, 0.14);
     --topbar-bg: linear-gradient(180deg, rgba(8, 11, 16, 0.92), rgba(8, 11, 16, 0.55));
     --modal-bg: linear-gradient(170deg, #131a23, #0c1117);
     --overlay-bg: rgba(4, 7, 11, 0.72);
@@ -63,6 +66,9 @@
     --sheen: rgba(255, 255, 255, 0.9);
     --sheen-2: rgba(255, 255, 255, 0.55);
     --grid: rgba(15, 23, 42, 0.035);
+    --page-end: #e6ecf5;
+    --glow-1: rgba(8, 145, 178, 0.1);
+    --glow-2: rgba(124, 92, 240, 0.1);
     --topbar-bg: linear-gradient(180deg, rgba(245, 248, 252, 0.94), rgba(245, 248, 252, 0.6));
     --modal-bg: linear-gradient(170deg, #ffffff, #f6f9fd);
     --overlay-bg: rgba(226, 233, 241, 0.7);
@@ -82,9 +88,9 @@
   body {
     margin: 0;
     background:
-      radial-gradient(1100px 600px at 12% -8%, rgba(34, 211, 238, 0.13), transparent 62%),
-      radial-gradient(900px 520px at 88% 0%, rgba(167, 139, 250, 0.14), transparent 60%),
-      linear-gradient(180deg, var(--bg), var(--bg-2) 60%, #070a0e);
+      radial-gradient(1100px 600px at 12% -8%, var(--glow-1), transparent 62%),
+      radial-gradient(900px 520px at 88% 0%, var(--glow-2), transparent 60%),
+      linear-gradient(180deg, var(--bg), var(--bg-2) 60%, var(--page-end));
     color: var(--text);
     font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
@@ -151,6 +157,10 @@
   button.ghost { background: transparent; }
   button.danger { border-color: rgba(248,113,113,0.4); color: #ffb4b4; background: rgba(248,113,113,0.08); }
   button.danger:hover { background: rgba(248,113,113,0.16); }
+  html[data-theme="light"] button.danger {
+    color: #b42318; border-color: rgba(217,45,32,0.38); background: rgba(217,45,32,0.07);
+  }
+  html[data-theme="light"] button.danger:hover { background: rgba(217,45,32,0.14); }
   button.tiny { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
 
   /* ---------------------------------------------------------------- hero stats */
@@ -369,6 +379,7 @@
   .stat-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .stat-table .bar-mini { height: 6px; border-radius: 999px; background: var(--glass-strong); overflow: hidden; min-width: 90px; }
   .stat-table .bar-mini i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--violet)); }
+  .stat-table tr.jobs-head td { color: var(--dim); font-size: 11px; letter-spacing: 0.06em; padding-bottom: 2px; border-bottom-color: transparent; }
 
   .toast-wrap { position: fixed; left: 50%; transform: translateX(-50%); bottom: 26px; z-index: 200; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
   .toast {
