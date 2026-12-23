@@ -17,8 +17,12 @@
     sshShell: "bash",
     busy: false,
     down: false,
+    loading: false,
     filter: ""
   };
+  // History navigation starts at the newest entry; -1 made the first ArrowUp
+  // jump to the oldest command instead of the last one typed.
+  state.histIdx = state.history.length;
 
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => {
@@ -103,12 +107,33 @@
     node.title = "点击关闭";
     node.onclick = () => node.remove();
     wrap.appendChild(node);
-    setTimeout(() => { node.style.opacity = "0"; node.style.transition = "opacity .3s"; }, 2600);
-    setTimeout(() => node.remove(), 3000);
+    // A toast that vanishes while the pointer is on it is a toast nobody can
+    // read (or click). Hovering holds it, leaving restarts the clock.
+    let fade = 0;
+    let drop = 0;
+    const schedule = () => {
+      clearTimeout(fade);
+      clearTimeout(drop);
+      fade = setTimeout(() => { node.style.opacity = "0"; node.style.transition = "opacity .3s"; }, 2600);
+      drop = setTimeout(() => node.remove(), 3000);
+    };
+    node.addEventListener("mouseenter", () => { clearTimeout(fade); clearTimeout(drop); });
+    node.addEventListener("mouseleave", schedule);
+    schedule();
   }
 
-  function fmtDuration(seconds) {
-    if (seconds <= 0) return "已到期";
+  // Polling a hidden tab is pure waste: the list, the sparklines and the jobs
+  // panel each asked the manager every few seconds while nobody was looking.
+  // Every recurring refresh goes through poll(), and becoming visible again
+  // refreshes immediately so the console is never stale on return.
+  function poll(fn, ms) {
+    return setInterval(() => {
+      if (document.hidden) return;
+      try { fn(); } catch (e) { /* one bad tick must not kill the interval */ }
+    }, ms);
+  }
+
+  function fmtDuration(seconds) {    if (seconds <= 0) return "已到期";
     const h = Math.floor(seconds / 3600);
     const m = Math.floor((seconds % 3600) / 60);
     const s = Math.floor(seconds % 60);
@@ -372,6 +397,10 @@
 
   /* ------------------------------------------------------------ load */
   async function loadList(quiet) {
+    // A 15s poll can overlap a slow listing on a busy host; the second request
+    // only races the first for the same answer.
+    if (state.loading) return;
+    state.loading = true;
     try {
       if (SHARE_MODE) {
         const info = await api("/api/share/" + SHARE_TOKEN, { admin: false });
@@ -400,6 +429,8 @@
       setConn(false, err.status === 0 ? "无法连接" : "读取失败");
       // Polling every 15s must not stack one identical toast per attempt.
       if (!quiet || !wasDown) toast(err.message, "err");
+    } finally {
+      state.loading = false;
     }
   }
 
@@ -841,7 +872,7 @@
     open("ovStats");
     refreshStats();
     if (statsTimer) clearInterval(statsTimer);
-    statsTimer = setInterval(refreshStats, 2000);
+    statsTimer = poll(refreshStats, 2000);
   };
 
   /* ------------------------------------------------------------ keys */
@@ -1755,7 +1786,7 @@
     open("ovJobs");
     loadJobs();
     stopJobsTimer();
-    jobsView.timer = setInterval(() => { if ($("ovJobs").classList.contains("open")) loadJobs(); else stopJobsTimer(); }, 5000);
+    jobsView.timer = poll(() => { if ($("ovJobs").classList.contains("open")) loadJobs(); else stopJobsTimer(); }, 5000);
   };
   $("btnJobsRefresh").onclick = () => loadJobs();
   $("btnTheme").onclick = () => cycleTheme();
@@ -1864,8 +1895,7 @@
     close("ovKey");
     await loadList();
     await loadTemplates();
-    if (state.apiKey) toast("已保存 API Key", "ok");
-  };
+    if (state.apiKey) toast("已保存 API Key", "ok");  };
   $("btnNew").onclick = () => open("ovNew");
   $("btnCreate").onclick = createSandbox;
 
@@ -1987,7 +2017,7 @@
     document.title = "Sandbox · 分享";
     loadList();
     state.timer = setInterval(tick, 1000);
-    state.refresh = setInterval(() => loadList(true), 20000);
+    state.refresh = poll(() => loadList(true), 20000);
   } else {
     if (!state.apiKey) {
       open("ovKey");
@@ -1997,9 +2027,19 @@
       loadTemplates();
       loadInfo();
       loadHistory();
-      spark.timer = setInterval(loadHistory, 15000);
+      spark.timer = poll(loadHistory, 15000);
     }
     state.timer = setInterval(tick, 1000);
-    state.refresh = setInterval(() => loadList(true), 15000);
+    state.refresh = poll(() => loadList(true), 15000);
   }
+
+  // Coming back to a backgrounded tab: repaint the countdowns at once (they
+  // were frozen while hidden) and pull a fresh list instead of waiting up to
+  // 20s for the next tick to notice.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    tick();
+    if (SHARE_MODE || state.apiKey) loadList(true);
+    if (spark.timer && !SHARE_MODE) loadHistory();
+  });
 })();

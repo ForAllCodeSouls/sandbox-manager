@@ -183,6 +183,14 @@ class Store:
         self._conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_share_token ON sandboxes(share_token)"
         )
+        # The per-key sandbox cap counts rows by owner on every create, and the
+        # jobs panel asks for "queued or running" on every poll: both were full
+        # scans that grow with the table.
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sbx_owner ON sandboxes(owner)"
+        )
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at)")
         for column in ("share_expires_at", "share_scope"):
             if column not in columns:
                 self._conn.execute(f"ALTER TABLE sandboxes ADD COLUMN {column} " +
@@ -290,6 +298,62 @@ class Store:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def _reader(self) -> sqlite3.Connection:
+        """A connection that only reads, for long cursor walks.
+
+        The export endpoint streams up to 100k rows. Doing that on the shared
+        connection keeps a read transaction open across every request that wants
+        to write audit rows, and the write side then starts failing on
+        `database is locked` at the worst possible moment. A separate query-only
+        connection sees the same WAL snapshot and costs one file handle.
+        """
+        if self._path == ":memory:":
+            return self._conn
+        conn = sqlite3.connect(self._path, check_same_thread=False, timeout=30)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA busy_timeout=30000")
+        except sqlite3.DatabaseError:
+            pass
+        return conn
+
+    def _walk(self, query: str, args: tuple, batch_size: int = 1000):
+        """Yield rows in batches, closing whatever connection was opened."""
+        self.flush_audit()
+        conn = self._reader()
+        owned = conn is not self._conn
+        cursor = None
+        try:
+            if owned:
+                cursor = conn.execute(query, args)
+                while True:
+                    batch = cursor.fetchmany(batch_size)
+                    if not batch:
+                        break
+                    for row in batch:
+                        yield dict(row)
+                return
+            while True:
+                # The shared connection must not hold the cursor between
+                # batches, or a write on the same thread deadlocks behind it.
+                with self._lock:
+                    if cursor is None:
+                        cursor = self._conn.execute(query, args)
+                    batch = cursor.fetchmany(batch_size)
+                if not batch:
+                    break
+                for row in batch:
+                    yield dict(row)
+        finally:
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except sqlite3.Error:
+                    pass
+            if owned:
+                conn.close()
+
     def audit_iter(
         self,
         since: Optional[int] = None,
@@ -309,19 +373,7 @@ class Store:
             query += " AND actor = ?"
             args.append(actor)
         query += " ORDER BY id ASC"
-        self.flush_audit()
-        cursor = None
-        while True:
-            # Only the fetch is under the lock: a slow browser draining a 100k-row
-            # CSV must not freeze every other request on the same connection.
-            with self._lock:
-                if cursor is None:
-                    cursor = self._conn.execute(query, tuple(args))
-                batch = cursor.fetchmany(1000)
-            if not batch:
-                break
-            for row in batch:
-                yield dict(row)
+        yield from self._walk(query, tuple(args))
 
     def update_share_token(
         self,
@@ -507,9 +559,26 @@ class Store:
         return row["hash"] if row and row["hash"] else "genesis"
 
     @staticmethod
-    def _audit_hash(prev: str, row: tuple) -> str:
+    def _audit_hash_v1(prev: str, row: tuple) -> str:
+        """The original scheme, kept so rows written before 1.6.6 still verify."""
         payload = "|".join([prev] + ["" if v is None else str(v) for v in row])
         return hashlib.sha256(payload.encode()).hexdigest()
+
+    @staticmethod
+    def _audit_hash(prev: str, row: tuple) -> str:
+        """Length-prefixed fields, so a boundary cannot be forged.
+
+        v1 joined the fields with "|", which is not injective: actor `a|B` with
+        path `C` hashed exactly like actor `a` with path `B|C`. Anyone able to
+        edit the table could move a separator, keep the chain intact and still
+        change what the row means. Prefixing each field with its own length
+        makes the serialisation unambiguous.
+        """
+        parts = [prev]
+        for value in row:
+            text = "" if value is None else str(value)
+            parts.append(f"{len(text)}:{text}")
+        return hashlib.sha256("".join(parts).encode()).hexdigest()
 
     def _flush_audit_locked(self) -> None:
         buf = getattr(self, "_audit_buf", [])
@@ -566,14 +635,21 @@ class Store:
         """
         self.flush_audit()
         with self._lock:
+            # `limit` means "check the newest N rows": the tail is what matters
+            # after a suspected intrusion, and the oldest rows are the ones the
+            # retention trim drops first.
             sql = "SELECT * FROM audit ORDER BY id ASC"
-            args = []
+            args: list = []
             if limit:
-                sql += " LIMIT ?"
+                sql = (
+                    "SELECT * FROM (SELECT * FROM audit ORDER BY id DESC LIMIT ?) "
+                    "ORDER BY id ASC"
+                )
                 args.append(int(limit))
             rows = [dict(r) for r in self._conn.execute(sql, args)]
         checked = 0
         legacy = 0
+        v1_rows = 0
         prev_hash = None
         started = False
         for row in rows:
@@ -596,13 +672,19 @@ class Store:
             if prev_hash is not None and row.get("prev") != prev_hash:
                 return {"ok": False, "checked": checked, "rows": len(rows),
                         "broken_id": row["id"], "reason": "prev hash mismatch"}
-            actual = self._audit_hash(row.get("prev") or "genesis", values)
-            if actual != expected:
+            prev = row.get("prev") or "genesis"
+            if self._audit_hash(prev, values) == expected:
+                pass
+            elif self._audit_hash_v1(prev, values) == expected:
+                v1_rows += 1
+            else:
                 return {"ok": False, "checked": checked, "rows": len(rows),
                         "broken_id": row["id"], "reason": "row hash mismatch"}
             prev_hash = expected
             checked += 1
         return {"ok": True, "checked": checked, "rows": len(rows), "legacy": legacy,
+                "legacy_hash_rows": v1_rows,
+                "window": [rows[0]["id"], rows[-1]["id"]] if rows else [],
                 "head": getattr(self, "_audit_head", "")}
 
     def audit_tail(self, limit: int = 200, actor: Optional[str] = None) -> list[dict]:
@@ -640,9 +722,7 @@ class Store:
             args.append(actor)
         query += " ORDER BY id LIMIT ?"
         args.append(int(limit))
-        with self._lock:
-            rows = self._conn.execute(query, tuple(args)).fetchall()
-        return [dict(r) for r in rows]
+        return list(self._walk(query, tuple(args)))
 
     # -- snapshots ----------------------------------------------------------
 

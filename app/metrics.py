@@ -18,11 +18,40 @@ _started = time.time()
 _lock = threading.Lock()
 _counters: Dict[Tuple[str, str], int] = {}
 _gauges: Dict[str, float] = {}
+# name -> per-label-set bucket counts, running sum and total observations
+_hist: Dict[str, Dict[str, dict]] = {}
+# Upper bounds in seconds: the resolution a human actually needs when asking
+# "is the console slow", from a cache hit to a snapshot tar taking half a minute.
+BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
 
 
 def inc(name: str, labels: str = "", amount: int = 1) -> None:
     with _lock:
         _counters[(name, labels)] = _counters.get((name, labels), 0) + amount
+
+
+def observe(name: str, value: float, labels: str = "") -> None:
+    """Record one duration sample (seconds) into a cumulative histogram.
+
+    Prometheus has no histograms without a client library, so this keeps the
+    smallest thing that behaves like one: a fixed bucket ladder, a running sum
+    and a count. Fixed buckets also cap the memory: the ladder is the same for
+    every label set, so the series count cannot grow with traffic.
+    """
+    with _lock:
+        slot = _hist.setdefault(name, {}).get(labels)
+        if slot is None:
+            slot = {"buckets": [0] * len(BUCKETS), "sum": 0.0, "count": 0}
+            _hist[name][labels] = slot
+        slot["sum"] += float(value)
+        slot["count"] += 1
+        for index, bound in enumerate(BUCKETS):
+            if value <= bound:
+                slot["buckets"][index] += 1
+
+
+def _escape(value: str) -> str:
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
 def gauge(name: str, value: float) -> None:
@@ -66,6 +95,23 @@ def render(extra_gauges: Dict[str, float] | None = None) -> str:
         lines.append(f"# TYPE {name} gauge")
         lines.append(f"{name} {value:g}")
 
+    with _lock:
+        hist = {name: {labels: dict(slot) for labels, slot in sets.items()}
+                for name, sets in _hist.items()}
+    for name in sorted(hist):
+        lines.append(f"# HELP {name} {_HELP.get(name, name.replace('_', ' '))}")
+        lines.append(f"# TYPE {name} histogram")
+        for labels in sorted(hist[name]):
+            slot = hist[name][labels]
+            for index, bound in enumerate(BUCKETS):
+                merged = f'{labels},le="{bound:g}"' if labels else f'le="{bound:g}"'
+                lines.append(f"{name}_bucket{{{merged}}} {slot['buckets'][index]}")
+            merged = f'{labels},le="+Inf"' if labels else 'le="+Inf"'
+            lines.append(f"{name}_bucket{{{merged}}} {slot['count']}")
+            suffix = "{" + labels + "}" if labels else ""
+            lines.append(f"{name}_sum{suffix} {slot['sum']:.6f}")
+            lines.append(f"{name}_count{suffix} {slot['count']}")
+
     return "\n".join(lines) + "\n"
 
 
@@ -79,6 +125,7 @@ _HELP = {
     "sandbox_manager_terminal_sessions_total": "Browser terminal sessions opened",
     "sandbox_manager_sandboxes": "Sandboxes currently recorded",
     "sandbox_manager_sandboxes_running": "Sandboxes currently running",
+    "sandbox_manager_request_seconds": "Wall time spent serving a request, by path family",
 }
 
 

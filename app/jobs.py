@@ -70,6 +70,21 @@ def init(store) -> None:
         for row in store.jobs_unfinished():
             job = _JOBS.get(row["id"])
             if job is None:
+                # Older than MAX_JOBS, so it was never loaded. Bury it straight
+                # in the database: a row stuck at "running" forever makes the
+                # console and the API disagree about what the box is doing.
+                store.upsert_job(
+                    {
+                        "id": row["id"],
+                        "kind": row["kind"],
+                        "state": "failed",
+                        "created_at": row["created_at"],
+                        "started_at": row.get("started_at"),
+                        "finished_at": time.time(),
+                        "result_json": None,
+                        "error": "interrupted by manager restart",
+                    }
+                )
                 continue
             job["state"] = "failed"
             job["error"] = "interrupted by manager restart"
@@ -160,7 +175,7 @@ def listing(kind: Optional[str] = None) -> list[dict]:
         rows = [dict(j) for j in _JOBS.values()]
     if kind:
         rows = [r for r in rows if r["kind"] == kind]
-    rows.sort(key=lambda r: r["created_at"], reverse=True)
+    rows.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
     return rows
 
 
@@ -191,7 +206,14 @@ def summary() -> dict:
                 durations.append(ended - began)
     durations.sort()
     average = round(sum(durations) / len(durations), 2) if durations else None
-    median = durations[len(durations) // 2] if durations else None
+    if not durations:
+        median = None
+    else:
+        middle = len(durations) // 2
+        if len(durations) % 2:
+            median = round(durations[middle], 2)
+        else:
+            median = round((durations[middle - 1] + durations[middle]) / 2, 2)
     return {
         "total": len(rows),
         "counts": counts,

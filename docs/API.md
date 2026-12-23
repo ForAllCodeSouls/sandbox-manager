@@ -29,6 +29,19 @@ key 分三个 scope，从低到高：**read**（看）→ **write**（改/跑命
 curl -s $API/api/info -H "Authorization: Bearer $KEY" | jq '{version, node, caller}'
 ```
 
+`/metrics` 的序列是固定的，可以放心接 Prometheus：
+
+| 指标 | 类型 | 说明 |
+|---|---|---|
+| `sandbox_manager_requests_total` | counter | 按 `method` / `status`（`2xx`…）计数 |
+| `sandbox_manager_request_seconds_bucket{path,method}` | histogram | 12 个桶（`0.005`…`30`）+ `_sum` / `_count`；`path` 是掩码后的路径形状，`/api/sandboxes/<id>/files` 变成 `/api/sandboxes/:id/files` |
+| `sandbox_manager_auth_failures_total` | counter | 401 / 403 / 429 |
+| `sandbox_manager_sandboxes{,_running}` / `_jobs_*` | gauge | 当前沙箱数与任务队列水位 |
+
+```promql
+histogram_quantile(0.95, sum by (le) (rate(sandbox_manager_request_seconds_bucket[5m])))
+```
+
 ---
 
 ## 2. 沙箱生命周期
@@ -247,7 +260,7 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 | GET | `/api/maintenance/backups/{name}` | admin | 下载备份，响应头带 `X-SHA256` |
 | POST | `/api/maintenance/backups/{name}/verify` | admin | 重新算哈希和 `.sha256` 比对 |
 | GET | `/api/audit` | admin | 最近调用（actor / 路径 / 状态 / 耗时 / request id） |
-| GET | `/api/audit/verify` | admin | 重算审计哈希链，返回 `ok` / `checked` / `legacy` / `broken_id` |
+| GET | `/api/audit/verify` | admin | 重算审计哈希链；`?limit=N` 只校验最近 N 行，返回 `ok` / `checked` / `legacy` / `legacy_hash_rows` / `window` / `head` / `broken_id` |
 | GET | `/api/audit/export` | admin | 导出 `csv` 或 `json`，支持 `since` / `until` / `actor` |
 | GET | `/api/logs` | read | manager 自身日志（抓 traceback 用） |
 | GET | `/api/recordings` | admin | 会话录制列表 |
@@ -257,8 +270,16 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 
 ```bash
 curl -s $API/api/audit/verify -H "Authorization: Bearer $KEY" | jq .
+curl -s "$API/api/audit/verify?limit=200" -H "Authorization: Bearer $KEY" | jq .
 curl -sJO $API/api/maintenance/backups/sandbox-20261203T053340Z.db -H "Authorization: Bearer $KEY"
 ```
+
+`verify` 的两个哈希细节值得知道：
+
+- **`window`** 是这次实际检查的首尾行 id（`[first, last]`），`?limit=N` 时它收敛成同一行——报告里能看出「我查的是哪一段」，而不是只给一个 `ok`。
+- **`legacy_hash_rows`** 统计仍用旧串接方式（字段用 `|` 拼）计算的陈旧行。1.6.6 起新行改成「每字段先写长度再写内容」，所以 `actor="a|B"` 与 `actor="a", path="B|C"` 不再撞哈希；旧行继续按旧算法通过，不需要重写历史。
+
+导出 CSV 走单独一条只读 sqlite 连接，流式吐出；一次导 10 万行也不会让写审计的那条连接卡在 `database is locked` 上。
 
 ---
 
