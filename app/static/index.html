@@ -11,7 +11,19 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=164" />
+<link rel="stylesheet" href="/static/app.css?v=165" />
+<script>
+  // Runs before first paint: the theme must be on <html> already, otherwise the
+  // page flashes dark and then repaints. Same key app.js writes.
+  (function () {
+    var mode = "auto";
+    try { mode = localStorage.getItem("sbx_theme") || "auto"; } catch (e) {}
+    var light = mode === "light" || (mode === "auto" && window.matchMedia &&
+      window.matchMedia("(prefers-color-scheme: light)").matches);
+    document.documentElement.setAttribute("data-theme", light ? "light" : "dark");
+    document.documentElement.setAttribute("data-theme-mode", mode);
+  })();
+</script>
 </head>
 <body>
 <div class="wrap">
@@ -25,12 +37,14 @@
     </div>
     <span id="connState" class="pill"><i class="dot"></i><span>未连接</span></span>
     <button id="btnStats" class="ghost" title="实时资源占用">监控</button>
+    <button id="btnJobs" class="ghost" title="后台任务队列：排队、运行、取消">任务</button>
     <button id="btnKeys" class="ghost" title="签发 / 吊销 API Key">密钥</button>
     <button id="btnMaint" class="ghost" title="磁盘 / 清理 / 渲染 compose">维护</button>
     <button id="btnRec" class="ghost" title="浏览器终端的 asciinema 录像">录制</button>
     <button id="btnUpdate" class="ghost" title="检查并拉取新版本镜像">更新</button>
     <button id="btnLogs" class="ghost">日志</button>
     <button id="btnKey" class="ghost">API Key</button>
+    <button id="btnTheme" class="ghost icon" title="主题：暗 / 亮 / 跟随系统（再点一下切换）"><span id="themeIcon">◐</span></button>
     <button id="btnNew" class="primary">+ 新建沙箱</button>
   </header>
 
@@ -41,15 +55,32 @@
       <div class="stat"><div class="k">最久剩余</div><div class="v" id="statTtl">—</div></div>
     </section>
 
+    <section id="trend" class="trend" hidden>
+      <div class="spark">
+        <div class="spark-head"><span>运行中</span><b id="sparkRunVal">—</b></div>
+        <canvas id="sparkRun" height="46"></canvas>
+      </div>
+      <div class="spark">
+        <div class="spark-head"><span>任务队列</span><b id="sparkJobVal">—</b></div>
+        <canvas id="sparkJobs" height="46"></canvas>
+      </div>
+      <div class="spark">
+        <div class="spark-head"><span>数据盘</span><b id="sparkDiskVal">—</b></div>
+        <canvas id="sparkDisk" height="46"></canvas>
+      </div>
+    </section>
+
     <div id="grid" class="grid"></div>
     <div id="empty" class="empty" hidden>
       <h3>还没有沙箱</h3>
       <div>点右上角「+ 新建沙箱」，或者直接调接口：<br><br>
         <code>POST /api/sandboxes</code> → 拿 id 和 SSH 私钥 → <code>POST /api/sandboxes/{id}/exec</code>
+        <br><br>
+        <span class="hint">键盘：<kbd>n</kbd> 新建 · <kbd>r</kbd> 刷新 · <kbd>/</kbd> 或 <kbd>Ctrl</kbd>+<kbd>K</kbd> 命令面板 · <kbd>?</kbd> 快捷键</span>
       </div>
     </div>
 
-    <div class="footnote">沙箱之间互不可见 · 文件只写在独立卷里 · 到期或删除后全部回收</div>
+    <div class="footnote">沙箱之间互不可见 · 文件只写在独立卷里 · 到期或删除后全部回收 · <span id="verLine">—</span></div>
   </main>
 </div>
 
@@ -391,6 +422,51 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=164"></script>
+<!-- ================= command palette ================= -->
+<div class="overlay" id="ovPalette">
+  <div class="palette">
+    <input id="paletteInput" placeholder="输入命令…  新建 / 刷新 / 快照 / 主题 …" autocomplete="off" spellcheck="false" />
+    <div id="paletteList" class="palette-list"></div>
+    <div class="palette-foot">
+      <kbd>↑</kbd><kbd>↓</kbd> 移动 · <kbd>Enter</kbd> 执行 · <kbd>Esc</kbd> 关闭
+    </div>
+  </div>
+</div>
+
+<!-- ================= jobs modal ================= -->
+<div class="overlay" id="ovJobs">
+  <div class="modal wide" style="width:min(840px,96vw)">
+    <div class="modal-head"><h2>后台任务</h2><span class="sub" id="jobsSub"></span><button class="close" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="hint">快照和恢复在后台线程池里跑（默认 2 个并发）。排队中的任务可以撤回，已经跑起来的不会被打断——写了一半的 tar 比等待更糟。</div>
+      <div class="stat-table" id="jobsTable" style="margin-top:10px"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="btnJobsRefresh" class="ghost">刷新</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= shortcuts help ================= -->
+<div class="overlay" id="ovHelp">
+  <div class="modal" style="width:min(520px,100%)">
+    <div class="modal-head"><h2>键盘快捷键</h2><span class="sub">不用离开键盘</span><button class="close" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="keys-grid">
+        <div><kbd>n</kbd> <b>新建沙箱</b></div>
+        <div><kbd>r</kbd> <b>刷新列表</b></div>
+        <div><kbd>/</kbd> <b>命令面板</b></div>
+        <div><kbd>Ctrl</kbd>+<kbd>K</kbd> <b>命令面板</b></div>
+        <div><kbd>t</kbd> <b>切换主题</b></div>
+        <div><kbd>j</kbd> <b>后台任务</b></div>
+        <div><kbd>?</kbd> <b>这份帮助</b></div>
+        <div><kbd>Esc</kbd> <b>关闭弹窗</b></div>
+      </div>
+      <div class="hint" style="margin-top:14px">输入框里打字时快捷键不生效；命令面板里 <kbd>↑</kbd><kbd>↓</kbd> 选择、<kbd>Enter</kbd> 执行。</div>
+    </div>
+  </div>
+</div>
+
+<script defer src="/static/app.js?v=165"></script>
 </body>
 </html>

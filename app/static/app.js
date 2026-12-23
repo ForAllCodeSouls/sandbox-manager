@@ -250,10 +250,12 @@
     if (!state.list.length) {
       $("empty").hidden = false;
       $("stats").hidden = true;
+      $("trend").hidden = true;
       return;
     }
     $("empty").hidden = true;
     $("stats").hidden = false;
+    if (spark.points.length) $("trend").hidden = false;
     state.renderedIds = state.list.map((s) => s.id);
     state.list.forEach((item) => grid.appendChild(cardFor(item, !previous.has(item.id))));
     const running = state.list.filter((s) => s.status === "running").length;
@@ -443,6 +445,7 @@
       const job = await api("/api/jobs/" + jobId);
       if (job.state === "done") { toast("完成（" + Math.round((Date.now() - t0) / 1000) + " 秒）", "ok"); if (reload) await loadSnaps(); return job.result; }
       if (job.state === "failed") { toast("失败：" + job.error, "err"); throw new Error(job.error); }
+      if (job.state === "cancelled") { toast("任务已在队列里被撤回", "err"); throw new Error("cancelled"); }
       if (Date.now() - t0 > 900000) throw new Error("任务超时");
     }
   }
@@ -490,13 +493,31 @@
           } catch (err) { toast(err.message, "err"); }
           finally { restore.disabled = false; }
         };
+        const clone = el("button", "tiny", "克隆");
+        clone.onclick = async () => {
+          if (!(await askConfirm(
+            "用这个快照派生一个新沙箱？\n会新建独立的两个卷和独立 SSH 私钥，源沙箱不受影响。",
+            "克隆"))) return;
+          clone.disabled = true;
+          try {
+            const info = await api("/api/sandboxes/" + snaps.item.id + "/clone",
+                                    { method: "POST", json: { snapshot_id: row.id } });
+            toast("已克隆为 " + info.name, "ok");
+            close("ovSnaps");
+            await loadList(true);
+            if (info.ssh && info.ssh.private_key) {
+              showSshKey(info.name, Object.assign({ id: info.id }, info.ssh));
+            }
+          } catch (err) { toast(err.message, "err"); }
+          finally { clone.disabled = false; }
+        };
         const del = el("button", "tiny danger", "删除");
         del.onclick = async () => {
           if (!(await askConfirm("删除这个快照文件？", "删除"))) return;
           try { await api("/api/snapshots/" + row.id, { method: "DELETE" }); toast("已删除", "ok"); await loadSnaps(); }
           catch (err) { toast(err.message, "err"); }
         };
-        ops.appendChild(restore); ops.appendChild(del);
+        ops.appendChild(restore); ops.appendChild(clone); ops.appendChild(del);
         tr.appendChild(ops);
         table.appendChild(tr);
       });
@@ -1178,6 +1199,400 @@
     }
   }
 
+  /* ------------------------------------------------------------ theme */
+  // Three states, not two: "follow the system" is what people expect and it is
+  // the only mode that keeps working at sunset. The choice lives in localStorage
+  // and is also applied by the inline script in index.html before first paint.
+  const THEME_MODES = ["auto", "dark", "light"];
+  const THEME_LABEL = { auto: "跟随系统", dark: "暗色", light: "亮色" };
+
+  function themeMode() {
+    return document.documentElement.getAttribute("data-theme-mode") || "auto";
+  }
+
+  function resolveTheme(mode) {
+    if (mode === "dark" || mode === "light") return mode;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+
+  function applyTheme(mode, persist) {
+    const resolved = resolveTheme(mode);
+    const root = document.documentElement;
+    root.setAttribute("data-theme", resolved);
+    root.setAttribute("data-theme-mode", mode);
+    const icon = $("themeIcon");
+    if (icon) icon.textContent = mode === "auto" ? "◐" : mode === "light" ? "☀" : "☾";
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", resolved === "light" ? "#f5f8fc" : "#080b10");
+    if (persist) { try { localStorage.setItem("sbx_theme", mode); } catch (e) { /* private mode */ } }
+    if (state.sparksDrawn) drawAllSparks();
+  }
+
+  function cycleTheme() {
+    const next = THEME_MODES[(THEME_MODES.indexOf(themeMode()) + 1) % THEME_MODES.length];
+    applyTheme(next, true);
+    toast("主题：" + THEME_LABEL[next], "ok");
+  }
+
+  /* ------------------------------------------------------------ sparklines */
+  // Hand-drawn, because a chart library for three 46px curves would cost more
+  // than the whole console. Colours are read from the CSS variables, so the
+  // lines follow the theme without a second palette to maintain.
+  const spark = { points: [], timer: null };
+
+  function cssColor(name, fallback) {
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name);
+    return (value || "").trim() || fallback;
+  }
+
+  function drawSpark(canvas, values, options) {
+    if (!canvas) return;
+    const opts = options || {};
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.max(60, canvas.clientWidth || 240);
+    const height = 46;
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const series = values.filter((v) => typeof v === "number" && isFinite(v));
+    const stroke = cssColor(opts.colorVar || "--cyan", "#22d3ee");
+    if (series.length < 2) {
+      // One point is not a trend; show the floor so "no history yet" reads as
+      // empty rather than as a dramatic drop to zero.
+      ctx.strokeStyle = cssColor("--line-strong", "rgba(128,150,170,0.3)");
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, height - 1.5);
+      ctx.lineTo(width, height - 1.5);
+      ctx.stroke();
+      return;
+    }
+    const max = opts.max !== undefined ? opts.max : Math.max.apply(null, series);
+    const min = opts.min !== undefined ? opts.min : Math.min.apply(null, series);
+    const span = max - min || 1;
+    const stepX = width / (series.length - 1);
+    const yOf = (v) => height - 3 - ((v - min) / span) * (height - 8);
+
+    const gradient = ctx.createLinearGradient(0, 0, 0, height);
+    gradient.addColorStop(0, stroke + (document.documentElement.getAttribute("data-theme") === "light" ? "38" : "4d"));
+    gradient.addColorStop(1, stroke + "00");
+    ctx.beginPath();
+    series.forEach((v, i) => { const x = i * stepX; const y = yOf(v); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+    ctx.lineTo(width, height);
+    ctx.lineTo(0, height);
+    ctx.closePath();
+    ctx.fillStyle = gradient;
+    ctx.fill();
+
+    ctx.beginPath();
+    series.forEach((v, i) => { const x = i * stepX; const y = yOf(v); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+
+    const lastX = (series.length - 1) * stepX;
+    const lastY = yOf(series[series.length - 1]);
+    ctx.beginPath();
+    ctx.arc(lastX, lastY, 2.4, 0, Math.PI * 2);
+    ctx.fillStyle = stroke;
+    ctx.fill();
+  }
+
+  function drawAllSparks() {
+    const items = spark.points;
+    if (!items.length) return;
+    const running = items.map((p) => p.running);
+    const jobs = items.map((p) => (p.jobs_queued || 0) + (p.jobs_running || 0));
+    const disk = items.map((p) => p.data_used_percent);
+    drawSpark($("sparkRun"), running, { min: 0, colorVar: "--cyan" });
+    drawSpark($("sparkJobs"), jobs, { min: 0, colorVar: "--violet" });
+    drawSpark($("sparkDisk"), disk, { min: 0, max: 100, colorVar: "--amber" });
+    state.sparksDrawn = true;
+  }
+
+  async function loadHistory() {
+    if (SHARE_MODE) return;
+    try {
+      const res = await api("/api/metrics/history?points=90");
+      const items = (res.items || []).filter((p) => p && typeof p.t === "number");
+      spark.points = items;
+      if (!items.length) return;
+      const last = items[items.length - 1];
+      const span = Math.max(1, Math.round((last.t - items[0].t) / 60));
+      $("trend").hidden = !state.list.length;
+      $("sparkRunVal").textContent = (last.running == null ? "—" : last.running) + " 个";
+      $("sparkJobVal").textContent = ((last.jobs_queued || 0) + (last.jobs_running || 0)) + " 个";
+      $("sparkDiskVal").textContent = last.data_used_percent == null ? "—" : last.data_used_percent + "%";
+      $("sparkRun").title = "最近 " + span + " 分钟 · 每 " + res.interval + " 秒采样";
+      $("sparkJobs").title = "排队 + 运行中的后台任务";
+      $("sparkDisk").title = "SANDBOX_SNAPSHOT_DIR 所在文件系统占用";
+      drawAllSparks();
+    } catch (err) {
+      // A decorative chart never deserves an error toast.
+      $("trend").hidden = true;
+    }
+  }
+
+  /* ------------------------------------------------------------ command palette */
+  const palette = { items: [], index: 0 };
+
+  function paletteCommands() {
+    const cmds = [
+      { label: "新建沙箱", kind: "act", hint: "n", aliases: ["create", "new"], run: () => $("btnNew").click() },
+      { label: "刷新沙箱列表", kind: "act", hint: "r", aliases: ["refresh", "reload"], run: () => loadList() },
+      { label: "查看后台任务", kind: "view", hint: "j", aliases: ["jobs", "queue"], run: () => $("btnJobs").click() },
+      { label: "打开资源监控", kind: "view", aliases: ["stats", "cpu", "监控"], run: () => $("btnStats").click() },
+      { label: "管理 API Key", kind: "view", aliases: ["keys", "密钥"], run: () => $("btnKeys").click() },
+      { label: "维护：磁盘 / 清理 / compose", kind: "view", aliases: ["maintenance", "prune"], run: () => $("btnMaint").click() },
+      { label: "终端录像", kind: "view", aliases: ["recordings", "cast"], run: () => $("btnRec").click() },
+      { label: "检查更新", kind: "view", aliases: ["update", "upgrade"], run: () => $("btnUpdate").click() },
+      { label: "查看运行日志", kind: "view", aliases: ["logs"], run: () => $("btnLogs").click() },
+      { label: "切换主题（暗 / 亮 / 自动）", kind: "act", hint: "t", aliases: ["theme", "dark", "light"], run: () => cycleTheme() },
+      { label: "键盘快捷键帮助", kind: "help", hint: "?", aliases: ["help", "keys"], run: () => open("ovHelp") },
+    ];
+    state.list.forEach((item) => {
+      cmds.push({
+        label: "终端 · " + item.name,
+        kind: "sandbox",
+        aliases: [item.id, "tty", "terminal"],
+        run: () => openTty(item),
+      });
+      cmds.push({
+        label: "快照 · " + item.name,
+        kind: "sandbox",
+        aliases: [item.id, "snapshot"],
+        run: () => openSnaps(item),
+      });
+      cmds.push({
+        label: "文件 · " + item.name,
+        kind: "sandbox",
+        aliases: [item.id, "files"],
+        run: () => openFiles(item),
+      });
+    });
+    return cmds;
+  }
+
+  // Substring hits outrank subsequence hits; a subsequence hit is scored by how
+  // tight the gaps are, so "sbxsnap" still finds "快照 · sbx-…".
+  function fuzzyScore(needle, haystack) {
+    if (!needle) return 1;
+    const n = needle.toLowerCase();
+    const h = String(haystack || "").toLowerCase();
+    const direct = h.indexOf(n);
+    if (direct >= 0) return 1000 - Math.min(200, direct);
+    let score = 0;
+    let at = 0;
+    let streak = 0;
+    for (let i = 0; i < n.length; i++) {
+      const found = h.indexOf(n.charAt(i), at);
+      if (found < 0) return 0;
+      streak = found === at ? streak + 1 : 0;
+      score += 8 + streak * 5 - Math.min(6, found - at);
+      at = found + 1;
+    }
+    return Math.max(1, score);
+  }
+
+  function scoreCommand(query, cmd) {
+    let best = fuzzyScore(query, cmd.label);
+    (cmd.aliases || []).forEach((alias) => { best = Math.max(best, fuzzyScore(query, alias)); });
+    return best;
+  }
+
+  function markPalette() {
+    const rows = $("paletteList").querySelectorAll(".palette-item");
+    rows.forEach((row, i) => row.classList.toggle("on", i === palette.index));
+  }
+
+  function renderPalette(query) {
+    const matched = paletteCommands()
+      .map((cmd) => ({ cmd: cmd, score: scoreCommand(query, cmd) }))
+      .filter((row) => row.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 9)
+      .map((row) => row.cmd);
+    palette.items = matched;
+    if (palette.index >= matched.length) palette.index = 0;
+    const list = $("paletteList");
+    list.innerHTML = "";
+    if (!matched.length) {
+      list.appendChild(el("div", "palette-empty", "没有匹配的命令 · 试试 n / 监控 / 快照"));
+      return;
+    }
+    matched.forEach((cmd, i) => {
+      const row = el("div", "palette-item" + (i === palette.index ? " on" : ""));
+      row.appendChild(el("span", "p-kind", cmd.kind || "act"));
+      row.appendChild(el("span", "p-label", cmd.label));
+      if (cmd.hint) {
+        const keys = el("span", "p-key");
+        keys.appendChild(el("kbd", "", cmd.hint));
+        row.appendChild(keys);
+      }
+      row.onclick = () => runPalette(cmd);
+      row.onmouseenter = () => { palette.index = i; markPalette(); };
+      list.appendChild(row);
+    });
+  }
+
+  function openPalette() {
+    $("paletteInput").value = "";
+    palette.index = 0;
+    renderPalette("");
+    open("ovPalette");
+    setTimeout(() => $("paletteInput").focus(), 30);
+  }
+
+  function runPalette(cmd) {
+    close("ovPalette");
+    // Let the overlay leave the screen first: a command that opens its own
+    // modal should not race the one closing.
+    setTimeout(() => { try { cmd.run(); } catch (err) { toast(err.message, "err"); } }, 40);
+  }
+
+  $("paletteInput").addEventListener("input", (e) => renderPalette(e.target.value.trim()));
+  $("paletteInput").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!palette.items.length) return;
+      palette.index = (palette.index + 1) % palette.items.length;
+      markPalette();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!palette.items.length) return;
+      palette.index = (palette.index - 1 + palette.items.length) % palette.items.length;
+      markPalette();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const cmd = palette.items[palette.index];
+      if (cmd) runPalette(cmd);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      close("ovPalette");
+    }
+  });
+
+  /* ------------------------------------------------------------ jobs panel */
+  function shortDuration(seconds) {
+    if (!seconds || seconds < 0) return "—";
+    if (seconds < 60) return Math.round(seconds) + "s";
+    if (seconds < 3600) return Math.round(seconds / 60) + "m";
+    return (seconds / 3600).toFixed(1) + "h";
+  }
+
+  async function loadJobs() {
+    const table = $("jobsTable");
+    try {
+      const res = await api("/api/jobs");
+      const rows = (res.items || []).slice(0, 40);
+      $("jobsSub").textContent = (res.count || 0) + " 个任务 · 显示最近 " + rows.length;
+      table.innerHTML = "";
+      if (!rows.length) {
+        table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有后台任务。快照、恢复这类慢活儿会出现在这里。</div>';
+        return;
+      }
+      rows.forEach((job) => {
+        const tr = el("tr");
+        tr.appendChild(el("td", "name", job.kind));
+        const state = el("td");
+        state.appendChild(el("span", "state-tag " + job.state, job.state));
+        tr.appendChild(state);
+        tr.appendChild(el("td", "name", new Date(job.created_at * 1000).toLocaleTimeString()));
+        const end = job.finished_at || (job.state === "running" ? Date.now() / 1000 : null);
+        const began = job.started_at || job.created_at;
+        tr.appendChild(el("td", "num", end ? shortDuration(end - began) : "—"));
+        const ops = el("td", "num");
+        if (job.state === "queued") {
+          const cancel = el("button", "tiny danger", "取消");
+          cancel.onclick = () => cancelJob(job, cancel);
+          ops.appendChild(cancel);
+        } else if (job.state === "failed" && job.error) {
+          ops.appendChild(el("span", "hint", job.error.slice(0, 60)));
+        } else if (job.state === "cancelled") {
+          ops.appendChild(el("span", "hint", "已撤回"));
+        }
+        tr.appendChild(ops);
+        table.appendChild(tr);
+      });
+    } catch (err) {
+      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+    }
+  }
+
+  async function cancelJob(job, btn) {
+    btn.disabled = true;
+    try {
+      await api("/api/jobs/" + encodeURIComponent(job.id) + "/cancel", { method: "POST", json: {} });
+      toast("已从队列撤回", "ok");
+      await loadJobs();
+    } catch (err) {
+      toast(err.message, "err");
+      btn.disabled = false;
+    }
+  }
+
+  $("btnJobs").onclick = () => { open("ovJobs"); loadJobs(); };
+  $("btnJobsRefresh").onclick = () => loadJobs();
+  $("btnTheme").onclick = () => cycleTheme();
+
+  /* ------------------------------------------------------------ shortcuts */
+  function typingInField(target) {
+    if (!target) return false;
+    const tag = target.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  }
+
+  function openOverlay() {
+    return document.querySelector(".overlay.open");
+  }
+
+  function closeTopOverlay() {
+    const ov = openOverlay();
+    if (!ov) return false;
+    if (ov.id === "ovTty") closeTty();
+    if (ov.id === "ovStats" && statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+    ov.classList.remove("open");
+    return true;
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === "k") {
+      e.preventDefault();
+      if (openOverlay() && openOverlay().id !== "ovPalette") closeTopOverlay();
+      openPalette();
+      return;
+    }
+    if (e.key === "Escape") {
+      if (closeTopOverlay()) e.preventDefault();
+      return;
+    }
+    if (typingInField(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (openOverlay()) return;
+    switch (e.key) {
+      case "n": e.preventDefault(); open("ovNew"); setTimeout(() => $("fName").focus(), 40); break;
+      case "r": e.preventDefault(); loadList(); break;
+      case "/": e.preventDefault(); openPalette(); break;
+      case "?": e.preventDefault(); open("ovHelp"); break;
+      case "t": e.preventDefault(); cycleTheme(); break;
+      case "j": e.preventDefault(); $("btnJobs").click(); break;
+      default: break;
+    }
+  });
+
+  async function loadInfo() {
+    try {
+      const info = await api("/api/info");
+      if (info && info.version) $("verLine").textContent = "v" + info.version + (info.node ? " · " + info.node : "");
+    } catch (err) { /* the footer stays a dash */ }
+  }
+
   /* ------------------------------------------------------------ wiring */
   $("btnKey").onclick = () => { $("keyInput").value = state.apiKey; open("ovKey"); };
 
@@ -1309,13 +1724,24 @@
   };
 
   /* ------------------------------------------------------------ boot */
+  applyTheme(themeMode(), false);
+  if (window.matchMedia) {
+    const query = window.matchMedia("(prefers-color-scheme: light)");
+    const onChange = () => { if (themeMode() === "auto") applyTheme("auto", false); };
+    if (query.addEventListener) query.addEventListener("change", onChange);
+    else if (query.addListener) query.addListener(onChange);
+  }
+
   if (SHARE_MODE) {
     $("btnNew").hidden = true;
     $("btnKey").hidden = true;
     $("btnLogs").hidden = true;
     $("btnStats").hidden = true;
+    $("btnJobs").hidden = true;
     $("btnKeys").hidden = true;
     $("btnUpdate").hidden = true;
+    $("btnMaint").hidden = true;
+    $("btnRec").hidden = true;
     document.title = "Sandbox · 分享";
     loadList();
     state.timer = setInterval(tick, 1000);
@@ -1327,6 +1753,9 @@
     } else {
       loadList();
       loadTemplates();
+      loadInfo();
+      loadHistory();
+      spark.timer = setInterval(loadHistory, 15000);
     }
     state.timer = setInterval(tick, 1000);
     state.refresh = setInterval(() => loadList(true), 15000);

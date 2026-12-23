@@ -1734,7 +1734,7 @@ class SandboxManager:
             fresh = self._must_get(info.id)
             lock = self._snapshot_slot(info.id)
             try:
-                snapshots.restore(self.client, fresh, snap, self_id=self._self_id())
+                snapshots.restore(self.client, fresh, snap, self_id=self._self_id(), archive_owner=sid)
             finally:
                 lock.release()
         except snapshots.SnapshotError as exc:
