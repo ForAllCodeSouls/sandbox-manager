@@ -1848,6 +1848,7 @@
       if (summary && summary.finished_avg_seconds != null) {
         bits.push("平均 " + shortDuration(summary.finished_avg_seconds));
       }
+      if (summary && summary.resumed) bits.push(summary.resumed + " 条续跑");
       $("jobsSub").textContent = bits.join(" · ");
       table.innerHTML = "";
       if (!rows.length) {
@@ -1870,6 +1871,13 @@
         tr.appendChild(el("td", "name", JOB_KINDS[job.kind] || job.kind));
         const state = el("td");
         state.appendChild(el("span", "state-tag " + job.state, JOB_STATES[job.state] || job.state));
+        if (job.resumed) {
+          // A job the manager picked back up after a restart: the state tag alone
+          // would look like an ordinary first attempt.
+          const tag = el("span", "state-tag resumed", "续跑");
+          tag.title = "管理器重启时这条任务还没跑完，已自动重新排队";
+          state.appendChild(tag);
+        }
         tr.appendChild(state);
         tr.appendChild(el("td", "num", clockTime(job.started_at || job.created_at)));
         const end = job.finished_at || (job.state === "running" ? Date.now() / 1000 : null);
@@ -1884,8 +1892,10 @@
           const span = el("span", "hint", job.error.slice(0, 60));
           span.title = job.error;
           ops.appendChild(span);
+          if (job.payload) ops.appendChild(retryBtn(job));
         } else if (job.state === "cancelled") {
           ops.appendChild(el("span", "hint", "已撤回"));
+          if (job.payload) ops.appendChild(retryBtn(job));
         }
         tr.appendChild(ops);
         table.appendChild(tr);
@@ -1905,6 +1915,25 @@
       toast(err.message, "err");
       btn.disabled = false;
     }
+  }
+
+  function retryBtn(job) {
+    // The repeat usually works: a failed tar is a volume hiccup, not a bad
+    // request, and the payload remembers which sandbox and label it was.
+    const btn = el("button", "tiny", "重试");
+    btn.title = "用同样的参数重新排一次";
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const res = await api("/api/jobs/" + encodeURIComponent(job.id) + "/retry", { method: "POST", json: {} });
+        toast("已重新排队：" + (res.job_id || ""), "ok");
+        await loadJobs();
+      } catch (err) {
+        toast(err.message, "err");
+        btn.disabled = false;
+      }
+    };
+    return btn;
   }
 
   $("btnJobs").onclick = () => {

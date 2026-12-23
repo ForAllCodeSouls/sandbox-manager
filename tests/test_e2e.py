@@ -726,8 +726,68 @@ def main() -> None:
                     break
                 time.sleep(0.05)
 
-    check("destroy metrics sandbox", api.delete(f"/api/sandboxes/{msid}", headers=AUTH).status_code == 204)
+    # --- durable jobs: the payload is what makes resume and retry possible ----
+    attempt = {"n": 0}
 
+    def _flaky():
+        attempt["n"] += 1
+        if attempt["n"] == 1:
+            raise RuntimeError("first attempt always fails")
+        return {"ok": True, "attempt": attempt["n"]}
+
+    jobs_mod.register("retrytest", _flaky)
+    flaky = jobs_mod.submit("retrytest", payload={})
+    failed_job = {}
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        failed_job = api.get(f"/api/jobs/{flaky}", headers=AUTH).json()
+        if failed_job["state"] in ("failed", "done"):
+            break
+        time.sleep(0.05)
+    check("a payload job that raises is marked failed", failed_job.get("state") == "failed", str(failed_job))
+    check("a failed job remembers its payload", failed_job.get("payload") == {}, str(failed_job)[:160])
+    check("retrying an unknown job is 404",
+          api.post("/api/jobs/nope/retry", headers=AUTH).status_code == 404)
+    r = api.post(f"/api/jobs/{flaky}/retry", headers=AUTH)
+    check("retry answers 202 with a brand new job id",
+          r.status_code == 202 and r.json().get("job_id") not in (None, flaky), r.text[:160])
+    again = r.json()["job_id"]
+    done_job = {}
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        done_job = api.get(f"/api/jobs/{again}", headers=AUTH).json()
+        if done_job["state"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    check("the retried job ran and succeeded",
+          done_job.get("state") == "done" and (done_job.get("result") or {}).get("attempt") == 2,
+          str(done_job)[:160])
+    check("the original attempt keeps its own verdict",
+          api.get(f"/api/jobs/{flaky}", headers=AUTH).json()["state"] == "failed")
+
+    # A job submitted without a payload has nothing to rebuild from, so it must
+    # say so instead of pretending a retry happened.
+    plain = jobs_mod.submit("plainjob", lambda: {"ok": True})
+    for _ in range(60):
+        if api.get(f"/api/jobs/{plain}", headers=AUTH).json()["state"] not in ("queued", "running"):
+            break
+        time.sleep(0.05)
+    r = api.post(f"/api/jobs/{plain}/retry", headers=AUTH)
+    check("retrying a payload-less job is a 409", r.status_code == 409, r.text[:160])
+    check("the 409 explains that the payload is missing", "payload" in r.json()["detail"])
+
+    hold = threading.Event()
+    jobs_mod.register("holdtest", lambda: hold.wait(5))
+    running_job = jobs_mod.submit("holdtest", payload={})
+    for _ in range(60):
+        if api.get(f"/api/jobs/{running_job}", headers=AUTH).json()["state"] == "running":
+            break
+        time.sleep(0.05)
+    check("a job that has not finished refuses to be retried",
+          api.post(f"/api/jobs/{running_job}/retry", headers=AUTH).status_code == 409)
+    hold.set()
+
+    check("destroy metrics sandbox", api.delete(f"/api/sandboxes/{msid}", headers=AUTH).status_code == 204)
     # 13b. terminal tickets, local xterm assets, cache headers ---------------
     tsid = api.post("/api/sandboxes", headers=AUTH, json={"name": "term", "ttl_seconds": 300}).json()["id"]
     r = api.post(f"/api/sandboxes/{tsid}/terminal", headers=AUTH)

@@ -466,6 +466,12 @@
   .state-tag.done { color: var(--green); border-color: rgba(52,211,153,0.35); }
   .state-tag.failed { color: var(--red); border-color: rgba(248,113,113,0.4); }
   .state-tag.cancelled { color: var(--dim); text-decoration: line-through; }
+  /* "续跑": picked back up after a manager restart, not a first attempt. */
+  .state-tag.resumed {
+    color: var(--violet, #a78bfa); border-color: rgba(167,139,250,0.35);
+    margin-left: 6px; text-decoration: none;
+  }
+  html[data-theme="light"] .state-tag.resumed { color: #6d28d9; }
   html[data-theme="light"] .state-tag.queued { color: #96690a; }
   html[data-theme="light"] .state-tag.running { color: #0e7490; }
   html[data-theme="light"] .state-tag.done { color: #04785a; }
