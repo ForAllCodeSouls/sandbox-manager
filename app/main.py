@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.12",
+    version="1.9.13",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -586,7 +586,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.12",
+        "version": "1.9.13",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1860,6 +1860,38 @@ def _proxy_headers(request: Request) -> dict:
 
 _PROXY_HITS: dict[str, list[float]] = {}
 _PROXY_LOCK = threading.Lock()
+_PROXY_HITS_MAX = 1024
+
+
+def _trim_proxy_hits(now: float) -> None:
+    """Keep `_PROXY_HITS` bounded. Call with `_PROXY_LOCK` held.
+
+    The table is keyed by "<sid>:<port>" and nobody ever removes a key, so a
+    manager that has proxied a thousand sandboxes keeps a thousand lists
+    forever, each still holding last minute's timestamps. Deleting the sandbox
+    does not help: this module never hears about it.
+
+    First pass drops keys whose newest hit is already outside the one-minute
+    window -- that is the normal way the table grows (people move on), so this
+    pass alone usually empties the slack. If it is not enough (a thousand pairs
+    really were hit inside one minute), the least recently used keys go, oldest
+    first. Forgetting a budget key only means that pair gets a fresh allowance;
+    the alternative is a table that never shrinks.
+
+    The request that triggered a sweep adds its own key afterwards, so the
+    steady-state ceiling is `_PROXY_HITS_MAX + 1`.
+    """
+    if len(_PROXY_HITS) <= _PROXY_HITS_MAX:
+        return
+    stale = [k for k, v in _PROXY_HITS.items() if not v or now - v[-1] >= 60.0]
+    for key in stale:
+        _PROXY_HITS.pop(key, None)
+    over = len(_PROXY_HITS) - _PROXY_HITS_MAX
+    if over <= 0:
+        return
+    oldest = sorted(_PROXY_HITS, key=lambda k: _PROXY_HITS[k][-1])[:over]
+    for key in oldest:
+        _PROXY_HITS.pop(key, None)
 
 
 def _proxy_budget(sid: str, port: int) -> None:
@@ -1869,6 +1901,7 @@ def _proxy_budget(sid: str, port: int) -> None:
     key = f"{sid}:{port}"
     now = time.time()
     with _PROXY_LOCK:
+        _trim_proxy_hits(now)
         hits = [t for t in _PROXY_HITS.get(key, []) if now - t < 60.0]
         if len(hits) >= config.PORT_PROXY_RPM:
             _PROXY_HITS[key] = hits
