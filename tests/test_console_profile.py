@@ -140,7 +140,16 @@ check("cpu and memory deltas compare both sides",
 # and both sides must go through the same conversion.
 check("ttl delta is expressed in minutes from both sides",
       'fmtDelta(Math.round(Number(rec.ttl) / 60),' in JS
-      and 'Math.round(Number(item.ttl) / 60), "分钟")' in JS)
+      and 'Math.round(ttlLeft / 60)' in JS
+      and '"分钟")' in JS)
+# The list payload has `ttl_remaining`, never `ttl`; reading the latter made NaN,
+# NaN made `!diff` true, and the row claimed "持平" while comparing nothing.
+check("the ttl row compares against ttl_remaining, the key the API sends",
+      "item.ttl_remaining" in JS and "Number(item.ttl)" not in JS)
+check("a permanent sandbox has no ttl row to show",
+      "item.permanent ? null" in JS)
+check("fmtDelta refuses non-finite input instead of calling it 持平",
+      "Number.isFinite(next)" in JS and "Number.isFinite(now)" in JS)
 check("tone() maps 省 to good and everything else to warn",
       'delta.indexOf("省") === 0 ? "good" : "warn"' in JS)
 check("the not-measured note reads the threshold from the server",
@@ -158,12 +167,15 @@ check("a phone keeps two columns; only a tiny screen stacks them",
       and ".prof-grid { grid-template-columns: 1fr;" in CSS)
 
 # --- version anchors ------------------------------------------------------
-check("main.py reports 1.9.1", 'version="1.9.2"' in MAIN and '"version": "1.9.2"' in MAIN)
+# Bump these three numbers together or the console ships a cached bundle: the
+# version the API reports, and the ?v= cache-buster on both static assets.
+check("main.py reports 1.9.3", 'version="1.9.3"' in MAIN and '"version": "1.9.3"' in MAIN)
 check("no older version string is left in main.py",
-      "1.9.1" not in MAIN and "1.9.0" not in MAIN and "1.8.9" not in MAIN)
-check("index.html pins ?v=195 on both assets",
-      "app.css?v=196" in HTML and "app.js?v=196" in HTML)
-check("no older ?v= is left behind", "?v=195" not in HTML and "?v=194" not in HTML)
+      all(v not in MAIN for v in ("1.9.2", "1.9.1", "1.9.0", "1.8.9")))
+check("index.html pins ?v=197 on both assets",
+      "app.css?v=197" in HTML and "app.js?v=197" in HTML)
+check("no older ?v= is left behind",
+      all(v not in HTML for v in ("?v=196", "?v=195", "?v=194")))
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
