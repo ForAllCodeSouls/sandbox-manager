@@ -21,7 +21,10 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from docker.errors import ImageNotFound, NotFound
+# The fake raises the manager's own not-found type, which is now the only
+# member of NOT_FOUND_ERRORS (the SDK left in 1.8.6).
+from app.dockerapi import NotFound
+from app.dockerapi import NotFound as ImageNotFound
 
 
 class FakeImage:

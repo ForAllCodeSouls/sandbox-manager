@@ -17,6 +17,47 @@
 镜像那两行是 GHCR 上 `latest`（合并后的 1.6.7）manifest 的实测值，用 registry 的 manifest 接口直接读
 层大小，不是估算；`docker images` 看到的解压后大小会比 71.9 MB 大（压缩率约 2 倍）。
 
+## 1.8.6：删掉 `docker` SDK 的实测交账
+
+1.8.0–1.8.5 把每一处 `docker` 调用都换成了 `app/dockerapi.py`（标准库 `http.client` + `AF_UNIX`），
+但那五版**收益都是 0**——SDK 还装在镜像里。1.8.6 把 `docker` 和它拖来的
+`requests` / `urllib3` / `charset-normalizer` 一起从 `requirements.txt` / `requirements.lock` 删掉，数字如下。
+
+| 指标 | 1.8.5（有 SDK） | 1.8.6（自研） | 变化 |
+| --- | --- | --- | --- |
+| SDK 那四坨的磁盘占用（含 `.dist-info`） | 3,576,214 B（3.41 MiB） | 0 | **−3.41 MiB** |
+| `import app.main` 的 RSS | 40 MB | 35 MB | **−5 MB** |
+| 启动加载模块数 | 495 | 495 | 不变（功能没少） |
+| `import app.main` 耗时 | 0.77–1.06 s | 0.71–0.77 s | 同量级，落在机器噪音里 |
+
+怎么量的（可复现，云主机 Python 3.12.11）：
+
+```bash
+# A/B 两套只差 4 个包的环境，代码同一份
+python3 -m venv .venv-sdk
+./.venv-sdk/bin/pip install -r requirements.lock      # 1.8.6 的 lock，没有 docker
+./.venv-sdk/bin/pip install docker==7.2.0             # 把 1.8.5 的依赖装回去
+du -sb .venv-sdk/lib/python3.12/site-packages/{docker,requests,urllib3,charset_normalizer}*
+```
+
+RSS 读 `/proc/self/status` 的 `VmRSS`，每种形态跑 5 次取中位数，四个数据点：
+
+| 进程形态 | RSS |
+| --- | --- |
+| 空 Python | 3 MB |
+| 只 `import docker, docker.errors, docker.types` | 17 MB |
+| `import app.main`（1.8.6，代码里已经没有 docker） | 35 MB |
+| 先 `import docker` 再 `import app.main`（就是 1.8.5 启动时的形状） | 40 MB |
+
+**这 5 MB 是「启动时不再付」的钱。** 1.8.5 的 `sandbox.py` 顶层 `import docker`，所以每个进程一起来就把
+SDK 和 `requests` 全拉进内存；1.8.6 顶层一个 `import docker` 都没有，那 14 MB 的 import 成本被整条拿掉，
+被 app 自身依赖重叠掉一部分，剩 5 MB 净差。顺带一个行为差异：SDK 的 `DockerClient(base_url=…)` 构造时会
+立刻打一次 `/version`，引擎没起来就抛异常；`dockerapi.DockerAPI` 是惰性的，构造永不失败，第一次真正调用才连。
+
+**镜像大小这里没有数字**：云主机没有 docker daemon，Windows 没有 AF_UNIX，两边都量不出真实镜像。
+按 1.6.7 的口径（装包层压缩率约 2 倍、层内还有 `.pyc`），3.41 MiB 的 wheel 大约等于镜像上 1.7 MB 上下，
+但这只是换算不是实测——1.8.6 镜像推到 GHCR 后应直接读 manifest 的层大小补进这张表。
+
 ## 改了什么
 
 1. **`uvicorn[standard]` → `uvicorn`**，并从两个 lock 文件里删掉它拖来的 5 个包：
@@ -55,11 +96,12 @@ python scripts/footprint.py --top 5
 | --- | --- | --- |
 | cryptography | 12.8 MB | TLS 自签证书、ssh 密钥、`SANDBOX_SECRET_KEY` 加密落库、OIDC 验签；已按需导入 |
 | pydantic_core | 5.2 MB | FastAPI 的请求/响应模型，除非换框架否则删不掉 |
-| docker | 1.4 MB | 全部容器操作的客户端 |
 | fastapi + starlette + pydantic | ≈ 4.6 MB | 路由、依赖注入、OpenAPI |
-| requests + urllib3 + charset-normalizer | ≈ 3.6 MB | docker SDK 的传输层 |
 | httpx + httpcore | ≈ 1.5 MB | 端口反代客户端 + OIDC discovery |
 | websockets | 1.4 MB | `/p/{id}/{port}/` 的 ws 透传 |
+
+这张表是 1.6.7 的快照。1.8.6 之后 `docker`（1.4 MB）与 `requests + urllib3 + charset-normalizer`
+（3.6 MB）已经不在了，见上一节。
 
 ## 常驻内存怎么估
 
@@ -76,9 +118,9 @@ python scripts/footprint.py --top 5
 - **FastAPI / pydantic（≈ 10 MB 体积 + 15 MB RSS）**：换掉就是换框架。360 条 e2e、全部端点签名、
   OpenAPI 都绑在它上面，10 MB 换来几周改造和一堆行为差异。记在 `docs/ROADMAP.md` P2，
   只有到「必须跑在 128 MB 的机器上」时再做。
-- **docker SDK（+ requests 共 ≈ 5 MB）**：可以自研一个走 unix socket 的最小客户端，只实现
-  `/containers`、`/exec`、`/images`、`/networks`、`/volumes` 几组接口，能省 5 MB 体积和 6–10 MB RSS，
-  但要重写 `app/sandbox.py` 所有调用点，风险远大于收益。记 P2。
+- **~~docker SDK~~（1.8.6 已完成）**：当时的估算是「≈5 MB 体积、6–10 MB RSS」，实测是
+  **3.41 MiB 体积、5 MB 启动 RSS**——方向对了，但高估了。高估的原因也清楚：SDK 的 `requests`/`urllib3`
+  与 app 已有的 `httpx` 依赖在内存里有重叠，只有磁盘占用是实打实相加的。这条留给以后做类似判断的人当校准。
 - **cryptography 的 12.8 MB**：不装就得用 openssl 命令行生成证书、纯 Python 实现 ed25519（危险）。
   它在磁盘上重，但已经不在启动路径上。
 - **基础镜像**：`python:3.12-slim` 压缩后约 43 MB，换 alpine 能再省十几 MB，但 `cryptography` /

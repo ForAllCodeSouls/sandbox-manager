@@ -225,12 +225,22 @@ curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok,
 `reason` 比 SDK 的报错更直白：`does not exist`（没挂 socket）／`cannot connect … PermissionError`
 （socket 挂了但当前用户不在 `docker` 组）／`timed out`（引擎卡住）。连不上时 CLI 退出码 3，可以直接塞进定时任务。
 
-`sandboxctl.py docker` 永远走自研客户端；而 manager 自己走哪条，由 `SANDBOX_DOCKER_CLIENT` 决定：
+`sandboxctl.py docker` 与 manager 现在走的是**同一套**客户端。
 
-| 值 | 行为 |
-| --- | --- |
-| `sdk`（默认） | 全部走 `docker` 包，与 1.8.0 之前完全一致 |
-| `api` | **全部功能**走自研客户端：建/启/停/删、exec、文件归档、卷/网络/镜像、快照编排、更新检查、**浏览器终端（升级劫持）**。已没有未迁移的调用；不支持的参数仍会抛 `… is not migrated to the api client yet`（501），绝不静默返回半截结果 |
+**1.8.6 起只有一种实现**：`app/dockerapi.py`（标准库 `http.client` + `AF_UNIX`），覆盖建/启/停/删、exec、
+文件归档、卷/网络/镜像、快照编排、更新检查、浏览器终端（升级劫持）。`docker` 包已从
+`requirements.txt` / `requirements.lock` 删除，镜像里根本没装。
+
+`SANDBOX_DOCKER_CLIENT` 这个环境变量**还在，但没有分支了**：填 `sdk` 或 `api` 行为完全一样，只在
+`/api/info` 里原样回显。留着它只为两件事——老的 `docker-compose.yml` / `.env` 不因为多一个键报错，
+以及升级后能一眼看出对面跑的是哪一版配置。真正的判据仍是 `/api/info` 的 `version`。
+
+排错时的三个信号：
+
+- 日志里出现 `ModuleNotFoundError: No module named 'docker'` → 有调用点漏改了，不是配置问题，回滚镜像；
+- 报 `… is not migrated to the api client yet`（501）→ 某条 docker-py 参数没有对应翻译，属于**该补的洞**，
+  用例在 `tests/test_dockerapi.py`；
+- `docker_client` 回显值与预期不符 → 说明 `.env` 还是老配置，无害，但别拿它当版本依据。
 
 1.8.2 起 `api` 档已经覆盖**命令执行与文件读写**：`exec_create` / `exec_start`（含 `demux` 帧解复用）/
 `exec_inspect` 与 `put_archive` / `get_archive` 都由 `app/dockerapi.py` 直接说 docker 协议，归档是流式读写的，
@@ -254,9 +264,9 @@ curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok,
   `GET /distribution/<镜像>/json` 读 `Descriptor.digest`：**一次约 1 KB 的请求**，不下载任何 layer。
   自研侧的 `images.get_registry_data(ref).id` 就是那个摘要，`.attrs["RepoDigests"]`
   也一并给出来，所以两种客户端下 `local_digest` / `remote_digest` 读到的东西形状一致。
-- 两族异常别名（`ENGINE_ERRORS` / `NOT_FOUND_ERRORS`）现在只在 `app/dockercompat.py` 定义一次，
-  `sandbox.py` / `snapshots.py` / `update.py` 都从那里取。将来删掉 `docker` 包时，这两个元组会自动
-  收缩到只剩自研异常，调用点的 `except` 一行都不用改（`dockercompat` 里的 import 是 try/except 保护的）。
+- 两族异常别名（`ENGINE_ERRORS` / `NOT_FOUND_ERRORS`）只在 `app/dockercompat.py` 定义一次，
+  `sandbox.py` / `snapshots.py` / `update.py` 都从那里取。1.8.6 删掉 `docker` 包时这两个元组如期收缩成
+  `(DockerAPIError,)` / `(NotFound,)`，**调用点一行都没改**——当初留这层别名就是为了这一刻。
 - `container.logs()` 的默认 `tail` 改回「全部」（`tail=all`），与 `docker-py` 的默认一致——
   快照失败时要把助手容器的完整日志取回来看，截断会漏掉出错原因。
 
@@ -287,10 +297,26 @@ Content-Length: <n>
 
 另外 `exec_create` 必须带 `AttachStdin`（1.8.5 补上）：不带它往 stdin 写字节，引擎会拒绝。
 
-换句话说：`api` 现在是「功能齐了、默认还没翻」的状态。默认值仍留在 `sdk`，是因为这套东西还没在**有真 docker daemon 的机器**上跑过全量 e2e（云主机没有 daemon，Windows 没有 AF_UNIX）。翻默认值的顺序写在 `docs/ROADMAP.md` 的 P2-6 尾巴。
+1.8.6 把默认值翻成 `api`、删掉依赖，并且是**在没有 `docker` 包的 venv 里**把全部用例跑绿的
+（e2e 459、契约 125、CLI 42、job_resume 16、path_guard 20）——这一条很重要，它证明「跑绿」不是因为
+SDK 还躺在那儿兜底。
 
-如果只想验证 exec 这条路：把 `SANDBOX_DOCKER_CLIENT=api` 打上，然后跑一次控制台里的命令（比如 `uname -a`）
-和一次文件上传/下载，看返回与 `sdk` 档是否一致；不一致时把 `SANDBOX_DOCKER_CLIENT=sdk` 改回来即可，数据不受影响。
+翻默认值当轮还抓到四个只有在 `api` 档才会撞上的洞（SDK 一直在替我们兜着，所以八版都没暴露）：
+
+| 症状 | 触发路径 | 处理 |
+| --- | --- | --- |
+| `AttributeError: '_Network' object has no attribute 'connect'` | 打开 `/p/{id}/{port}/` 端口反代，manager 要把自己接进 `sandbox-net` | 门面补 `_Network.connect()`，底层 `POST /networks/<n>/connect` |
+| `501 volumes.list(names=…)` 之外的 `networks.list(names=[…])` 直接 501 | 建每个沙箱都会先 `_ensure_shared_network()` | `names=` 按 docker-py 语义在客户端过滤 |
+| 建沙箱/做快照时报 `501` 或 `AttributeError: 'dict' has no attribute 'attrs'` | `volumes.list()` / `images.list()` / `networks.list()` 返回了裸 dict | 三个 `list()` 统一包成对象（`.attrs`/`.name`/`.remove()` 可用） |
+| 清理悬空镜像直接 501 | `prune()` 走 `images.prune(filters={"dangling": True})` | 补 `image_prune`，并把 `filters` 统一编码成 `{"key": ["value"]}` |
+
+最后一条是**语义级**差异而不是缺方法：docker 的 `filters` 查询参数要求每个值是**字符串数组**，
+docker-py 会替你 `str()` 一遍并包成列表；我们直接 `json.dumps` 就会把 `true` 发成布尔、把 `"a=b"`
+发成字符串，daemon 的回答是 500。现在 `DockerAPI._filter_query()` 统一做这层归一化，
+`{"dangling": True}` 与 `{"label": "app.sandbox.managed=true"}` 都与 SDK 同义。
+
+如果升级后想专门验证 exec 这条路：控制台里跑一次 `uname -a`，再传/下一个文件，
+不报 501 就是走通了自研客户端（已经没有 `sdk` 档可退回，出问题时回滚镜像版本）。
 
 控制台「维护」面板里有同样的两个按钮：「自检漂移（只看）」「修复漂移」。
 

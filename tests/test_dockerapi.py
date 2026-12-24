@@ -183,6 +183,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(404, {"message": "No such container: gone"})
             Handler.seen.append(("REMOVE", self.path))
             return self._reply(204, b"", "text/plain")
+        if len(parts) == 2 and parts[0] == "images" and parts[1] == "prune":
+            Handler.seen.append(("IMAGE-PRUNE", self.path))
+            return self._reply(200, {"ImagesDeleted": [{"Deleted": "sha256:zz"}],
+                                     "SpaceReclaimed": 2048})
         if len(parts) == 2 and parts[0] == "images" and parts[1] != "create":
             Handler.seen.append(("IMAGE-REMOVE", self.path))
             return self._reply(200, [{"Deleted": parts[1]}])
@@ -201,6 +205,9 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self._read_body() or b"{}")
             Handler.seen.append(("NETWORK-CREATE", json.dumps(body)))
             return self._reply(201, {"Id": "net0a1b2c", "Warning": ""})
+        if len(parts) == 3 and parts[0] == "networks" and parts[2] == "connect":
+            Handler.seen.append(("NETWORK-CONNECT", self._read_body().decode() or "{}"))
+            return self._reply(200, b"", "text/plain")
         if len(parts) == 2 and parts[0] == "networks":
             if parts[1] == "absent":
                 return self._reply(404, {"message": "network absent not found"})
@@ -410,6 +417,10 @@ def main() -> int:
         pairs = list(api.exec_stream("exec0a1b"))
         check("exec_stream separates stdout from stderr",
               pairs == [(b"hi\n", b""), (b"", b"warn"), (b"tail\n", b"")], pairs)
+        # app/sandbox.py's exec path uses exactly this call: stream=True, demux=True.
+        demuxed = list(api.exec_start("exec0a1b", stream=True, demux=True))
+        check("exec_start(stream=True, demux=True) yields (out, err) pairs",
+              demuxed == [(b"hi\n", b""), (b"", b"warn"), (b"tail\n", b"")], demuxed)
         merged = list(api.exec_start("exec0a1b", stream=True, demux=False))
         check("exec_start(demux=False) merges in arrival order",
               merged == [b"hi\n", b"warn", b"tail\n"], merged)
@@ -655,6 +666,49 @@ def main() -> int:
               isinstance(exc, dockercompat.NotFound), repr(exc))
         check("networks: get reads the live object",
               client.networks.get("sandbox-net").attrs["Internal"] is True)
+        # 1.8.6: the manager's own call sites, exercised through the facade the
+        # way app/sandbox.py uses them (raw rows are not enough for any of these).
+        volumes = client.volumes.list(filters={"label": "app.sandbox.managed=true"})
+        check("volumes: list returns objects, not rows",
+              [v.name for v in volumes] == ["sbx-1-data", "sbx-2-data"] and
+              all(hasattr(v, "attrs") for v in volumes), volumes)
+        last = [s for k, s in Handler.seen if k == "GET" and s.startswith("/volumes?")][-1]
+        import urllib.parse as _up
+        sent = json.loads(_up.parse_qs(_up.urlparse(last).query)["filters"][0])
+        check("volumes: filters are encoded the way the engine wants them",
+              sent == {"label": ["app.sandbox.managed=true"]}, sent)
+
+        imgs = client.images.list(name="sandbox-runtime")
+        check("images: list(name=) matches on the repository part",
+              [i.id for i in imgs] == ["sha256:aa"], [i.id for i in imgs])
+        check("images: list returns objects with tags",
+              imgs[0].tags == ["sandbox-runtime:latest"], imgs[0].tags)
+        dangling = client.images.list(filters={"dangling": True})
+        last = [s for k, s in Handler.seen if k == "GET" and s.startswith("/images/json")][-1]
+        sent = json.loads(_up.parse_qs(_up.urlparse(last).query)["filters"][0])
+        check("images: a bool filter becomes [\"true\"]",
+              sent == {"dangling": ["true"]}, sent)
+        check("images: the filter is read back as an object list",
+              len(dangling) == len(IMAGES), dangling)
+        report = client.images.prune(filters={"dangling": True})
+        check("images: prune reports what the engine reclaimed",
+              report.get("SpaceReclaimed") == 2048 and
+              report.get("ImagesDeleted") == [{"Deleted": "sha256:zz"}], report)
+        check("images: prune sends its filter", any(
+            k == "IMAGE-PRUNE" and "filters=" in s for k, s in Handler.seen))
+
+        nets = client.networks.list(names=["sandbox-net"])
+        check("networks: list(names=) filters client-side",
+              [n.name for n in nets] == ["sandbox-net"], [n.name for n in nets])
+        check("networks: list returns objects with attrs",
+              nets[0].attrs["Name"] == "sandbox-net", nets[0].attrs)
+        check("networks: list(names=) with no match is empty",
+              client.networks.list(names=["nope"]) == [])
+        client.networks.get("sandbox-net").connect("c0ffee")
+        conn = [s for k, s in Handler.seen if k == "NETWORK-CONNECT"][-1]
+        check("networks: connect posts the container id", json.loads(conn) == {"Container": "c0ffee"},
+              conn)
+
         exc = _boom(lambda: client.containers.run("img", detach=False))
         check("run(detach=False) refuses instead of pretending to wait",
               isinstance(exc, dockerapi.DockerAPIError) and exc.status_code == 501, repr(exc))

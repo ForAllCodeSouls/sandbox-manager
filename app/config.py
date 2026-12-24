@@ -44,10 +44,14 @@ JOB_MAX_PENDING = _int("SANDBOX_JOB_MAX_PENDING", 32)
 # become a burst of registry pulls.
 IMAGE_PULL_TTL = _int("SANDBOX_IMAGE_PULL_TTL", 60)
 DOCKER_HOST = _str("DOCKER_HOST", "unix:///var/run/docker.sock")
-# Which client talks to that socket: "sdk" (the docker package, default while
-# the write paths are still on it) or "api" (app/dockerapi.py, read paths only).
-# See docs/ROADMAP.md P2-6; the facade raises instead of guessing on writes.
-DOCKER_CLIENT = _str("SANDBOX_DOCKER_CLIENT", "sdk").strip().lower()
+# Which client talks to that socket. Since 1.8.6 there is exactly one:
+# "api" (app/dockerapi.py, standard library only) — the docker package is no
+# longer installed. The knob survives for two reasons: an old docker-compose.yml
+# that still exports SANDBOX_DOCKER_CLIENT must not fail, and /api/info echoes
+# whatever the container was started with, which is useful when reading logs
+# from a deployment nobody remembers the flags of. Any value behaves the same.
+# See docs/OPERATIONS.md 7.1b and docs/ROADMAP.md P2-6.
+DOCKER_CLIENT = _str("SANDBOX_DOCKER_CLIENT", "api").strip().lower()
 DB_PATH = _str("SANDBOX_DB_PATH", "/data/sandbox.db")
 LOG_LEVEL = _str("SANDBOX_LOG_LEVEL", "INFO").upper()
 # Only these peers may set X-Forwarded-For; otherwise we take the socket address.

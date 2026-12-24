@@ -1,3 +1,7 @@
+# No docker SDK here, on purpose. The manager speaks the docker HTTP API over
+# AF_UNIX with the standard library alone (app/dockerapi.py). Adding docker or
+# requests back would undo 3.41 MiB of wheels and 5 MB of startup RSS that
+# 1.8.6 paid for - see docs/FOOTPRINT.md before you touch this file.
 fastapi>=0.116,<0.167
 # plain uvicorn, not uvicorn[standard]: the extras drag in uvloop + httptools +
 # watchfiles + python-dotenv + pyyaml (~23 MB of wheels) for a loop and an http
@@ -5,7 +9,6 @@ fastapi>=0.116,<0.167
 # dropping uvloop also saves ~3 MB of RSS and 4 threads at runtime.
 # `--reload` and `.env` loading are development conveniences, not runtime needs.
 uvicorn>=0.35,<0.56
-docker>=7.2,<8
 cryptography>=45,<51
 # http client for the /p/{sandbox}/{port}/ proxy
 httpx>=0.28,<0.30
