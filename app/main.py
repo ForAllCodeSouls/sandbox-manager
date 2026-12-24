@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.48",
+    version="1.9.49",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -627,7 +627,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.48",
+        "version": "1.9.49",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1655,13 +1655,18 @@ def audit_export(
             status_bounds(status)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # 1.9.49: an export that stops at `limit` used to look exactly like a complete
+    # one -- the file simply ended. Say how many rows the filter matches and what
+    # the cap was, so the console can tell "10,000" from "10,000 of 84,120".
+    matched = manager.store.audit_count(actor, req, since=since, until=until,
+                                        status=status, method=method)
     if format == "json":
         rows = manager.store.audit_range(
             since=since, until=until, actor=actor, limit=limit, req=req, status=status,
             method=method,
         )
         return JSONResponse({"items": _label_audit_sandboxes(rows),
-                             "count": len(rows)})
+                             "count": len(rows), "total": matched, "limit": limit})
     fields = ["id", "ts", "actor", "scope", "ip", "req", "method", "path", "status", "ms"]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
@@ -1695,7 +1700,14 @@ def audit_export(
     return StreamingResponse(
         _rows(),
         media_type="text/csv",
-        headers={"content-disposition": f'attachment; filename="audit-{stamp}.csv"'},
+        headers={
+            "content-disposition": f'attachment; filename="audit-{stamp}.csv"',
+            # The body is a stream, so the count cannot be added once it ends.
+            # `matched` is the same WHERE the stream walks, and `limit` is where it
+            # will stop: min(matched, limit) rows are exactly what lands in the file.
+            "x-audit-total": str(matched),
+            "x-audit-limit": str(limit),
+        },
     )
 
 

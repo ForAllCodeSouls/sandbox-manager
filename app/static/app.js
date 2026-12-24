@@ -1001,6 +1001,14 @@
     return v.toFixed(v >= 10 || i === 0 ? 0 : 1) + " " + units[i];
   }
 
+  // 1.9.49: 84120 reads as a phone number. Group digits by the reader's locale --
+  // this is a count, not a timestamp, so the 1.9.38 rule against toLocaleString()
+  // does not apply here.
+  function fmtCount(n) {
+    const v = Number(n);
+    return Number.isFinite(v) ? v.toLocaleString() : String(n);
+  }
+
   async function loadSnaps() {
     const table = $("snapTable");
     beginLoad(table, "正在读快照");
@@ -3634,23 +3642,39 @@
     }
   }
 
-  async function exportAuditCsv() {
+  async function exportAuditCsv(btn) {
     // fetch + blob instead of a query string URL: the key must not land in the
     // browser history or the reverse proxy log.
-    try {
-      const filters = auditFilterQuery();
-      const res = await api("/api/audit/export?format=csv" + (filters ? "&" + filters : ""),
-                            { raw: true });
-      const blob = await res.blob();
-      const a = el("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "audit-" + Date.now() + ".csv";
-      a.click();
-      URL.revokeObjectURL(a.href);
-      toast("已导出 " + fmtBytes(blob.size), "ok");
-    } catch (err) {
-      toast(err.message, "err");
-    }
+    // 1.9.49: a 50k-row export on a slow link used to show nothing at all for
+    // seconds, and the button stayed live the whole time (two clicks, two files).
+    // It now holds the button in `导出中…` and, when it is done, says how many
+    // rows went into the file -- including when the cap cut the tail off.
+    await withBusy(btn, "导出中…", async () => {
+      try {
+        const filters = auditFilterQuery();
+        const res = await api("/api/audit/export?format=csv" + (filters ? "&" + filters : ""),
+                              { raw: true });
+        const total = parseInt(res.headers.get("x-audit-total") || "0", 10);
+        const cap = parseInt(res.headers.get("x-audit-limit") || "0", 10);
+        const blob = await res.blob();
+        const a = el("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "audit-" + Date.now() + ".csv";
+        a.click();
+        URL.revokeObjectURL(a.href);
+        if (!total) {
+          // An older manager without the headers: say what can be said.
+          toast("已导出 " + fmtBytes(blob.size), "ok");
+        } else if (cap && total > cap) {
+          toast("命中 " + fmtCount(total) + " 条，只导出了前 " + fmtCount(cap) +
+                " 条；缩小时间范围可以导全", "warn");
+        } else {
+          toast("已导出 " + fmtCount(total) + " 条 · " + fmtBytes(blob.size), "ok");
+        }
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
   }
 
   /* -------- 按 key 汇总 -------- */
@@ -3810,7 +3834,9 @@
     if (btn) setAuditMode(btn.dataset.mode);
   };
   $("btnAuditVerify").onclick = verifyAuditChain;
-  $("btnAuditCsv").onclick = exportAuditCsv;
+  // Pass the button explicitly: an `onclick = handler` call hands over a
+  // MouseEvent, and withBusy would then hold the event instead of the button.
+  $("btnAuditCsv").onclick = () => exportAuditCsv($("btnAuditCsv"));
   ["auditActor", "auditReq"].forEach((id) => {
     $(id).addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") reloadAuditView();
