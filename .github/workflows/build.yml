@@ -74,6 +74,11 @@ jobs:
       - name: No docker SDK in code or any lock
         run: python3 tests/test_no_sdk.py
 
+      # 1.8.7: prune() used to untag images purely by age. It must never drop a
+      # ref the manager still launches (default image, templates, live sandboxes).
+      - name: Image cleanup never untags a ref in use
+        run: python3 tests/test_image_cleanup.py
+
       # Not a gate, a receipt: the numbers printed here go into docs/FOOTPRINT.md.
       - name: Footprint (wheels, import time, startup RSS)
         env:
