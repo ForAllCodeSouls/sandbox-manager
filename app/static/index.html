@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=193" />
+<link rel="stylesheet" href="/static/app.css?v=194" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -421,6 +421,29 @@
   </div>
 </div>
 
+<!-- ================= sizing hint modal (1.9.0) ================= -->
+<div class="overlay" id="ovProfile">
+  <div class="modal" style="width:min(520px,100%)">
+    <div class="modal-head">
+      <h2>资源建议</h2><span class="sub" id="profSub"></span>
+      <button class="close" data-close>×</button>
+    </div>
+    <div class="modal-body">
+      <div class="prof-grid" id="profGrid"></div>
+      <p class="prof-note" id="profNote"></p>
+      <ul class="prof-notes" id="profNotes"></ul>
+      <div class="hint" style="margin-top:12px;color:var(--dim);font-size:11.5px">
+        数字来自对这台沙箱的实测峰值（每次看资源监控记一次，后台每 20 秒顺手记一台）。
+        「按这个建一个」只会把建议填进新建框，不会改动正在跑的这一台。
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button data-close>关闭</button>
+      <button id="btnProfBuild" class="primary">按这个建一个</button>
+    </div>
+  </div>
+</div>
+
 <!-- ================= logs modal ================= -->
 <div class="overlay" id="ovLogs">
   <div class="modal wide">
@@ -592,7 +615,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=193"></script>
+<script defer src="/static/app.js?v=194"></script>
 </body>
 </html>
 

@@ -368,6 +368,10 @@
       const key = el("button", "", "密钥");
       key.onclick = () => openSshKey(item);
       actions.appendChild(key);
+      const prof = el("button", "", "建议");
+      prof.title = "按这台沙箱的实测峰值，给出重建时该开多少";
+      prof.onclick = () => openProfile(item);
+      actions.appendChild(prof);
       const snap = el("button", "", "快照");
       snap.onclick = () => openSnaps(item);
       actions.appendChild(snap);
@@ -713,6 +717,15 @@
     $("snapSub").textContent = item.name + " · " + item.id;
     open("ovSnaps");
     await loadSnaps();
+  }
+
+  // Windows are not "time left until expiry", so they get their own spelling:
+  // 0s / 12m / 3h. fmtDuration answers "已到期" for 0, which would read as a bug.
+  function fmtWindow(seconds) {
+    if (!seconds || seconds <= 0) return "0s";
+    if (seconds < 60) return Math.round(seconds) + "s";
+    if (seconds < 3600) return Math.round(seconds / 60) + "m";
+    return (seconds / 3600).toFixed(1).replace(/\.0$/, "") + "h";
   }
 
   function fmtBytes(n) {
@@ -1213,6 +1226,92 @@
     refreshStats();
     if (statsTimer) clearInterval(statsTimer);
     statsTimer = poll(refreshStats, 2000);
+  };
+
+  /* ------------------------------------------------------------ sizing hint (1.9.0) */
+  // `GET /api/sandboxes/{id}/profile` answers "if I rebuilt this today, what would
+  // I ask for" out of measured peaks. One request, only on click: polling this
+  // per card would be N extra calls a minute for a number nobody reads daily.
+  let profCurrent = null;
+
+  function ensureOption(select, value, label) {
+    const want = String(value);
+    for (const opt of select.options) if (opt.value === want) return opt;
+    const opt = el("option", "", label);
+    opt.value = want;
+    select.appendChild(opt);
+    return opt;
+  }
+
+  function renderProfile(item, data) {
+    profCurrent = { item, data };
+    const rec = data.recommended || {};
+    const peaks = data.peaks || {};
+    $("profSub").textContent = item.name + " · " + item.id;
+    const grid = $("profGrid");
+    grid.innerHTML = "";
+    const row = (k, v, cls) => {
+      grid.appendChild(el("div", "k", k));
+      grid.appendChild(el("div", "v" + (cls ? " " + cls : ""), v));
+    };
+    const conf = {
+      high: "高 · 样本够多，可以照这个开",
+      medium: "中 · 样本一般，先试一次",
+      low: "低 · 样本太少，当参考",
+      none: "无 · 还没采样",
+    }[data.confidence] || String(data.confidence);
+    row("来源", data.source === "measured" ? "实测" : "默认配额（样本不够）");
+    row("置信度", conf);
+    row("样本 / 窗口", (data.sample_count || 0) + " 个 / " + fmtWindow(data.span_seconds || 0));
+    if (data.peaks) {
+      row("CPU 峰值", (peaks.cpu_percent || 0).toFixed(1) + "%（" + (peaks.cpus || 0) + " 核）");
+      row("内存峰值", fmtBytes(peaks.memory_bytes || 0));
+      row("进程峰值", (peaks.pids || 0) + " 个");
+    }
+    row("现在开着", item.cpus + " 核 / " + item.memory);
+    row("建议开", rec.cpus + " 核 / " + rec.memory + " / " + fmtWindow(rec.ttl), "strong");
+
+    const notes = $("profNotes");
+    notes.innerHTML = "";
+    (data.notes || []).forEach((text) => notes.appendChild(el("li", "", text)));
+    $("profNote").textContent = data.source === "measured"
+      ? "这是按实测给的，抄回新建框就是「同样的活，更省的机器」。"
+      : "还没有足够样本，先按你现在的配额给；多让它跑一会儿再看。";
+    $("btnProfBuild").disabled = SHARE_MODE;
+    open("ovProfile");
+  }
+
+  async function openProfile(item) {
+    try {
+      const data = await api("/api/sandboxes/" + encodeURIComponent(item.id) + "/profile");
+      renderProfile(item, data);
+    } catch (err) {
+      toast("读取建议失败：" + err.message, "err");
+    }
+  }
+
+  $("btnProfBuild").onclick = () => {
+    const current = profCurrent;
+    if (!current) return;
+    const rec = current.data.recommended || {};
+    const item = current.item;
+    // Fill the form, do not submit: the click that creates stays the user's.
+    // A `-2` suffix in the name would be a lie about what the new box is, so the
+    // name is left empty (the server generates one).
+    $("fName").value = "";
+    ensureOption($("fMem"), rec.memory, rec.memory + "（建议）").selected = true;
+    $("fMem").value = String(rec.memory);
+    ensureOption($("fTtl"), rec.ttl, fmtWindow(rec.ttl) + "（建议）").selected = true;
+    $("fTtl").value = String(rec.ttl);
+    $("fCpus").value = String(rec.cpus);
+    if (item.pids_limit) $("fPids").value = String(item.pids_limit);
+    if (item.template) {
+      ensureOption($("fTemplate"), item.template, item.template);
+      $("fTemplate").value = item.template;
+    }
+    close("ovProfile");
+    open("ovNew");
+    toast("已按建议填好：" + rec.cpus + " 核 / " + rec.memory + " / " + fmtWindow(rec.ttl), "ok");
   };
 
   /* ------------------------------------------------------------ keys */

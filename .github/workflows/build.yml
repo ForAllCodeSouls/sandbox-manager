@@ -91,6 +91,9 @@ jobs:
       - name: Sizing hint (peaks, bounds, pure recommendations)
         run: python3 tests/test_profile.py
 
+      - name: Console wiring (static sheet, prefill, version anchors)
+        run: python3 tests/test_console_profile.py
+
       # Not a gate, a receipt: the numbers printed here go into docs/FOOTPRINT.md.
       - name: Footprint (wheels, import time, startup RSS)
         env:

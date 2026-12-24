@@ -550,6 +550,7 @@ curl -s -X POST $API/api/sandboxes \
 | `SANDBOX_AUDIT_JSONL` | `/data/audit.jsonl` | 审计 JSONL 落盘，32 MiB 滚动 |
 | `SANDBOX_AUDIT_SINK` | 空 | 审计批量外发（POST `{"items":[...]}`） |
 | `SANDBOX_ALERT_WEBHOOK` | 空 | 告警推送（磁盘、停机、过期、冻结、漂移），同类事件 30 分钟一次；漂移按「这一批受害者」去重，并带上沙箱 id/名称样本 |
+| — | — | **1.9.0**：控制台每张卡片多一个「建议」——把实测峰值和「重建该开多少」摊开（核数 / 内存 / TTL / 置信度），下面一个「按这个建一个」把数字填进新建框，不会动正在跑的那一台；只多发一个 `GET .../profile`，关掉弹窗就不再请求 |
 | — | — | **1.8.9**：`GET /api/sandboxes/{id}/profile` 给出实测峰值与建议配额（`sandboxctl.py profile <id>` 直接看） |
 | — | — | 1.8.8 新增事件 `sandbox_leftovers`：删沙箱成功但卷/网络被拒（还被快照/克隆助手挂着），按沙箱 id 去重，`names` 字段点名留下的资源；记录会被正常删除，这些残留跟着 `drift` 的无主卷一起清 |
 | `SANDBOX_AUDIT_LIMIT` / `SANDBOX_AUDIT_JSONL_MAX_BYTES` | `20000` / `32 MiB` | sqlite 审计保留行数 / JSONL 滚动大小 |
