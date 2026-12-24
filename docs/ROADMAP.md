@@ -58,7 +58,7 @@ P1-1 的落地说明（1.6.8）：`GET /api/usage` 一次 `GROUP BY key_id` 出�
 | P2-3 资源画像与推荐 TTL | 根据历史 CPU/内存/存活时长，给新沙箱推荐 `mem_limit` 与 TTL | 减少「开太大浪费、开太小 OOM」 | M | 需要采集 stats，当前只有 docker stats 的即时值；冷启动无数据要能优雅退化为默认值 |
 | P2-4 审计链外部锚定 | 把哈希链的头定期写到只追加的外部位置（文件 / 对象存储） | 本机被改也能发现「从哪里开始不一致」 | M | 与自托管单机定位有张力：外部依赖要可关、要能离线 |
 | P2-5 多节点 | 一台管理器管多台 docker 主机 | 突破单机上限 | L | 这是架构级改动（调度、镜像分发、网络、对账全部要重写），当前不做；真要做等于换一个产品 |
-| P2-6 自研 docker 客户端 | 用标准库 unix socket 直接调 docker API，替掉 docker SDK + requests | 体积 −5 MB、RSS −6~10 MB，且不再受 SDK 版本约束 | L | 要重写 `app/sandbox.py` 里全部调用点（容器/exec/镜像/网络/卷/归档），每一条都要配对应用例；收益真实但不是当前瓶颈，见 `docs/FOOTPRINT.md` | **进行中（1.8.0 阶段一已完成）**：`app/dockerapi.py`（`http.client` + `AF_UNIX`，零依赖）+ `GET /api/maintenance/docker` + `sandboxctl.py docker`，`tests/test_dockerapi.py` 28 条（含真 UDS 服务端、帧解复用、404/500/超时/权限错误）。阶段二仍是写路径迁移 |
+| P2-6 自研 docker 客户端 | 用标准库 unix socket 直接调 docker API，替掉 docker SDK + requests | 体积 −5 MB、RSS −6~10 MB，且不再受 SDK 版本约束 | L | 要重写 `app/sandbox.py` 里全部调用点（容器/exec/镜像/网络/卷/归档），每一条都要配对应用例；收益真实但不是当前瓶颈，见 `docs/FOOTPRINT.md` | **进行中（1.8.0 阶段一已完成）**：`app/dockerapi.py`（`http.client` + `AF_UNIX`，零依赖）+ `GET /api/maintenance/docker` + `sandboxctl.py docker`，`tests/test_dockerapi.py` 28 条（含真 UDS 服务端、帧解复用、404/500/超时/权限错误）。**1.8.1 阶段二第一刀**：`app/dockercompat.py` 只读门面（`containers.list/get` 与 images/volumes/networks/df/info/ping），`SANDBOX_DOCKER_CLIENT=api` 可切；未迁移的调用抛 501 而非返回 None；同一套 UDS 假引擎上 43 条契约测试。剩余：写路径迁移 → 两模式全绿 → 翻默认值 → 删 SDK |
 | P2-7 换掉 FastAPI | 用标准库 http.server 自研微框架，替掉 FastAPI + pydantic | 体积 −10 MB、RSS −15 MB 量级 | L | 360 条 e2e、全部端点签名、OpenAPI 全绑在 FastAPI 上；只有「必须跑在 128 MB 机器」时才值得。**先做 P2-6 验证自研路子是否撑得住，再考虑这个** |
 
 ---

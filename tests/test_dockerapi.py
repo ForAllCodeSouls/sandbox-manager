@@ -11,6 +11,7 @@ Run: python3 tests/test_dockerapi.py     (prints "N checks passed")
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import socket
@@ -24,7 +25,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import dockerapi  # noqa: E402
+from app import dockerapi, dockercompat  # noqa: E402
 from app.dockerapi import DockerAPI, DockerAPIError  # noqa: E402
 
 CHECKS = 0
@@ -98,7 +99,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(500, {"message": "engine exploded"})
             if tail == "json":
                 return self._reply(200, {"Id": ident, "State": {"Status": "running"},
-                                         "Config": {"Labels": {"app.sandbox.managed": "true"}}})
+                                         "Image": "sha256:feed",
+                                         "Config": {"Image": "sandbox-runtime:latest",
+                                                    "Labels": {"app.sandbox.managed": "true"}}})
             if tail == "logs":
                 return self._reply(200, FRAMED_LOGS, "application/vnd.docker.raw-stream")
             if tail == "stats":
@@ -188,6 +191,50 @@ def main() -> int:
         check("probe reports the engine version", report["version"] == "27.3.1", report)
         check("probe counts what it listed",
               (report["containers"], report["images"], report["volumes"]) == (2, 2, 2), report)
+
+        # --- the SDK-shaped facade over the same transport -------------------
+        client = dockercompat.ApiClient(base_url="unix://" + sock_path)
+        listed = client.containers.list(all=True)
+        first = listed[0]
+        check("facade: list returns wrapper objects", len(listed) == 2
+              and isinstance(first, dockercompat.Container), listed)
+        check("facade: the leading slash is stripped from names",
+              first.name == "sbx-crawl-a1b2", first.name)
+        check("facade: status comes from the summary's State string",
+              first.status == "running" and listed[1].status == "exited",
+              [c.status for c in listed])
+        check("facade: labels come from the summary's top-level Labels",
+              first.labels.get("app.sandbox.managed") == "true", first.labels)
+        check("facade: short_id is the first 12 characters",
+              first.short_id == first.id[:12] and len(first.short_id) == 12, first.short_id)
+
+        inspected = client.containers.get("c0ffee")
+        check("facade: inspect status comes from State.Status",
+              inspected.status == "running", inspected.attrs)
+        check("facade: inspect labels come from Config.Labels",
+              inspected.labels.get("app.sandbox.managed") == "true", inspected.labels)
+        check("facade: image tags survive both shapes",
+              inspected.image.tags == ["sandbox-runtime:latest"], inspected.image.tags)
+        check("facade: a missing container raises NotFound",
+              isinstance(_boom(lambda: client.containers.get("gone")), dockercompat.NotFound))
+        check("facade: images/volumes/networks/df/info/ping pass through",
+              (len(client.images.list()), len(client.volumes.list()),
+               len(client.networks.list()), client.df()["LayersSize"],
+               client.info()["Driver"], client.ping()) == (2, 2, 2, 1234, "overlay2", True))
+        # Unmigrated calls must say so, loudly, with a 501 — never return None
+        # and let a caller believe something was stopped.
+        for name, call in (
+            ("container.stop", lambda: first.stop()),
+            ("containers.run", lambda: client.containers.run("img")),
+            ("images.pull", lambda: client.images.pull("img")),
+            ("client.events", lambda: client.events()),
+        ):
+            exc = _boom(call)
+            check(f"facade: {name} refuses to pretend", isinstance(exc, dockerapi.DockerAPIError)
+                  and exc.status_code == 501 and "not migrated" in str(exc), repr(exc))
+        check("facade: dunder lookups stay AttributeError so copy() works",
+              isinstance(_boom(lambda: first.__deepcopy__), AttributeError)
+              and copy.copy(first).id == first.id)
     finally:
         server.shutdown()
         server.server_close()
@@ -220,6 +267,15 @@ def _raises(fn) -> bool:
     except DockerAPIError:
         return True
     return False
+
+
+def _boom(fn):
+    """Run fn, returning whatever it raised (or None if it returned)."""
+    try:
+        fn()
+    except BaseException as exc:  # noqa: BLE001 - the point is to inspect it
+        return exc
+    return None
 
 
 def _status(fn) -> int:
