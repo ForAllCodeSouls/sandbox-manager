@@ -438,6 +438,24 @@ def cmd_snapshot_digest(args) -> None:
         sys.exit(3)
 
 
+def cmd_docker(args) -> None:
+    """Ask the manager whether its self-built socket client can reach dockerd."""
+    result = _request("GET", "/api/maintenance/docker") or {}
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        state = "ok" if result.get("ok") else "unreachable"
+        print(f"docker {state} via {result.get('socket', '?')}")
+        if result.get("version"):
+            print(f"  engine {result['version']}  api {result.get('api_version')}")
+            print(f"  {result.get('containers', 0)} containers · {result.get('images', 0)} images"
+                  f" · {result.get('volumes', 0)} volumes")
+        if not result.get("ok"):
+            print(f"  ! {result.get('reason', 'no reason given')}")
+    if not result.get("ok"):
+        sys.exit(3)
+
+
 def cmd_prune(args) -> None:
     images = not args.no_images
     if not images and not args.snapshots:
@@ -570,6 +588,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="compute and report, write nothing")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_snapshot_digest)
+
+    p = sub.add_parser("docker", help="probe the engine through the built-in socket client")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_docker)
 
     p = sub.add_parser("prune", help="dangling images and expired snapshots (admin key)")
     p.add_argument("--no-images", action="store_true", help="do not touch images")

@@ -209,6 +209,22 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 curl -s -X POST "$API/api/maintenance/reconcile?repair=true" -H "Authorization: Bearer $KEY" | jq .repaired
 ```
 
+### 7.1b 「到底能不能连上 dockerd？」（1.8.0 起）
+
+`/api/sandboxes` 全空、维护页一片 `—` 的时候，先分清是「没沙箱」还是「连不上引擎」：
+
+```bash
+python3 scripts/sandboxctl.py docker
+# docker ok via /var/run/docker.sock
+#   engine 27.3.1  api 1.47
+#   3 containers · 9 images · 14 volumes
+curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok, reason, version}'
+```
+
+这条路径**不经 docker SDK**（`app/dockerapi.py`，标准库 `http.client` + `AF_UNIX`），所以它给出的
+`reason` 比 SDK 的报错更直白：`does not exist`（没挂 socket）／`cannot connect … PermissionError`
+（socket 挂了但当前用户不在 `docker` 组）／`timed out`（引擎卡住）。连不上时 CLI 退出码 3，可以直接塞进定时任务。
+
 控制台「维护」面板里有同样的两个按钮：「自检漂移（只看）」「修复漂移」。
 
 想让它自己发现：`SANDBOX_DRIFT_CHECK=300`（默认，秒）会在 GC 循环里每 5 分钟对账一次，发现漂移就往告警 webhook 发一条。`SANDBOX_DRIFT_AUTOREPAIR=true` 才会自动修——默认关，因为修 = 删数据。

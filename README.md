@@ -964,6 +964,10 @@ python3 scripts/sandboxctl.py snapshot repair --dry-run       # 只报数，不�
 python3 scripts/sandboxctl.py snapshot digest                 # 给没有 sha256 的老快照补算摘要
 python3 scripts/sandboxctl.py snapshot digest --dry-run        # 只算不写
 python3 scripts/sandboxctl.py prune --snapshots --dry-run
+
+# 自检（1.8.0 起，不经 docker SDK）
+python3 scripts/sandboxctl.py docker                # 能不能连上 dockerd：版本 + 三个计数
+python3 scripts/sandboxctl.py docker --json         # 同一份结果，给脚本吃
 ```
 
 `snapshot list` 读的是保留计划（`GET /api/maintenance/snapshots`），所以表里的 `DUE` 和「到期」列就是**下一次清扫真会删**的那份，不是另算的一套；`marks` 列还会标 `unsigned`（没有 sha256）、`remote-only`（本地没了但对象存储有）、`LOST`（两边都没有）。
@@ -973,6 +977,8 @@ python3 scripts/sandboxctl.py prune --snapshots --dry-run
 `snapshot repair` 是「仅远端」「文件已丢失」那两行的对症动作：把本地缺失的归档从对象存储拉回来并校验 sha256，**不重启容器、不碰数据库**（行里本来就有 path/sha256/remote，缺的只是文件），所以可重复执行。无法挽回的行（没有远端副本、或拉回来校验不过）会原样列出原因并以**退出码 3** 结束——和「连不上管理端」的 1 区分开，定时任务可以据此决定要不要报警。
 
 `snapshot digest` 补的是另一种缺：1.7.0 之前的行 `sha256` 是空的，`list` 里会标 `unsigned`，restore/repair 都无从比对。它只读一遍本地归档、把摘要写回那一列，**不动文件、不碰容器**；已有摘要的行绝不覆盖（重复执行安全），文件不在了的未签名行会给原因并以退出码 3 结束。控制台「维护 → 快照保留」里的「补算摘要」按钮是同一个调用。
+
+`docker` 是运维自检，也是这个项目「不靠第三方 SDK 说话」的凭据：它用 `app/dockerapi.py`（标准库 `http.client` + `AF_UNIX`）直接问 dockerd 要版本和三个计数，一遍就能区分「socket 不存在」「没权限」「连上了但很慢」——分别给 `does not exist` / `PermissionError` / `timed out`，连不上时退出码 3。
 
 `list` 的最后一列就是「标记」：标签写成 `k=v`，后面跟备注。`label` 会先把现有标签读回来再合并——`--set env=debug` 不会把 `owner` 抹掉，要删就用 `--unset env`。
 

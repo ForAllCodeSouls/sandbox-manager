@@ -144,7 +144,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.7.5",
+    version="1.8.0",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -505,6 +505,7 @@ _ENDPOINT_HINTS = {
     "POST /api/maintenance/reconcile": "diff database vs docker engine (?repair=true fixes)",
     "GET /api/maintenance/drift": "last drift reading (counts; ?fresh=true measures now)",
     "GET /api/maintenance/snapshots": "snapshot retention plan: ttl, per-row expiry, what is already due",
+    "GET /api/maintenance/docker": "self-built unix-socket client: ping, engine version, counts",
     "POST /api/maintenance/snapshots/repair": "pull missing local snapshot archives back from s3",
     "POST /api/maintenance/snapshots/digest": "backfill sha256 for snapshots that have none",
     "POST /api/maintenance/backup": "VACUUM INTO a sqlite copy, old ones rotated",
@@ -572,7 +573,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.7.5",
+        "version": "1.8.0",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1313,6 +1314,19 @@ def maintenance_report() -> dict:
 def maintenance_snapshots() -> dict:
     """Retention plan, not a timeline: every snapshot with a hard expiry date."""
     return manager.snapshot_retention()
+
+
+@app.get("/api/maintenance/docker", dependencies=[Depends(require_read)])
+async def maintenance_docker() -> dict:
+    """One round trip over the unix socket, without the docker SDK.
+
+    This is the receipt for `app/dockerapi.py`: it proves the self-built
+    transport can reach the same daemon the SDK talks to, and reports the counts
+    that `docker system df` would. It is read-only and cheap enough to poll.
+    """
+    from .dockerapi import DockerAPI
+
+    return await asyncio.to_thread(DockerAPI().probe)
 
 
 @app.post("/api/maintenance/snapshots/repair", dependencies=[Depends(require_admin)])
