@@ -974,7 +974,8 @@ class Store:
         not walk every retained row (that is `_audit_verify_chain()`, reachable
         only through the explicit verify). Keys are the file's own (`enabled`,
         `path`, `interval`, `errors`, `present`, `ts`, `id`, `hash`) plus `state`
-        and, when the anchored row is gone, `newest`.
+        and, when the anchored row is gone, `newest`, plus `age` / `stale` so the
+        console can tell "matches" apart from "nobody has refreshed this for hours".
         """
         out = self.audit_anchor()
         verdict = self._anchor_verdict()
@@ -982,6 +983,19 @@ class Store:
             if key != "state":
                 out.setdefault(key, value)
         out["state"] = verdict.get("state", "disabled")
+        if out.get("present") and out.get("ts"):
+            # "Still matches" is not the same promise as "still being written".
+            # An anchor nothing has refreshed for hours proves only that the head
+            # existed back then, so the console needs to see how old it is; the
+            # threshold is twice the write interval with a minute of floor, which
+            # tolerates one skipped write without crying wolf.
+            try:
+                age = max(0, int(time.time()) - int(out["ts"]))
+            except (TypeError, ValueError):
+                age = None
+            if age is not None:
+                out["age"] = age
+                out["stale"] = age > max(60, 2 * int(out.get("interval") or 30))
         return out
 
     def audit_verify(self, limit: Optional[int] = None) -> dict:

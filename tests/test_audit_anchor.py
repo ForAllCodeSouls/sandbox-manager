@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -266,6 +267,21 @@ def test_state_for_console() -> None:
     check("... and the verify payload agrees",
           store.audit_verify()["anchor"]["state"] == "mismatch", "verify disagreed")
     store._conn.close()
+
+    fresh, fresh_anchor = _fresh("consolestale")
+    _write(fresh, 2)
+    state = fresh.audit_anchor_state()
+    check("a just-written anchor is not stale",
+          state.get("stale") is False and state.get("age", 999) < 60, str(state.get("age")))
+    data = json.loads(fresh_anchor.read_text(encoding="utf-8"))
+    data["ts"] = int(time.time()) - 3600
+    fresh_anchor.write_text(json.dumps(data) + "\n", encoding="utf-8")
+    state = fresh.audit_anchor_state()
+    check("an hour-old anchor still matches, but reads as stale",
+          state["state"] == "match" and state.get("stale") is True, str(state)[:220])
+    check("... and it reports the age it measured",
+          state.get("age", 0) >= 3600, str(state.get("age")))
+    fresh._conn.close()
 
     off, _ = _fresh("consoleoff", anchor="off")
     _write(off, 2)
