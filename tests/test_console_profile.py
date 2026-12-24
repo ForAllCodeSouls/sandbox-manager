@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.47", 'version="1.9.47"' in MAIN and '"version": "1.9.47"' in MAIN)
+check("main.py reports 1.9.48", 'version="1.9.48"' in MAIN and '"version": "1.9.48"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.47"}, str(sorted(_versions)))
-check("index.html pins ?v=228 on both assets",
-      "app.css?v=228" in HTML and "app.js?v=228" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.48"}, str(sorted(_versions)))
+check("index.html pins ?v=229 on both assets",
+      "app.css?v=229" in HTML and "app.js?v=229" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -525,6 +525,21 @@ check("...and drops the status filter it would otherwise inherit",
       'pinAuditCode("");' in JS and '$("auditStatus").value = "";' in JS)
 check("the usage name is a door, not bold text",
       'el("button", "tiny link audit-actor", row.label)' in JS)
+# 1.9.48: an empty panel used to be a dead end -- the reason (a filter set twenty
+# minutes ago, maybe by a chip) was invisible in every control the user could see.
+# Now the empty card names the conditions and carries the way out.
+check("the empty panel can say which conditions are on", "function auditInForce()" in JS)
+check("...and offers one button that turns them all off",
+      "function clearAuditFilters()" in JS and 'el("button", "tiny", "清空筛选并重读")' in JS)
+check("...wired into both panes (rows and per-key usage)",
+      JS.count("auditEmptyBox(on)") == 2)
+check("...that resets every box, not just the one in the code path",
+      all(s in JS for s in ('$("auditActor").value = "";', '$("auditReq").value = "";',
+                            '$("auditStatus").value = "";', '$("auditWindow").value = "";',
+                            'auditView.method = "";')))
+check("...and says so when it is done", 'toast("筛选已清空", "ok");' in JS)
+check("the button is a real target, not 18px of text",
+      ".empty-box button { margin-top: 6px; min-height: 32px; }" in CSS)
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)
 

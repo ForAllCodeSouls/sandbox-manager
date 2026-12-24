@@ -535,6 +535,9 @@
   }
   .empty-box p { margin: 0; font-size: 13px; color: var(--muted); }
   .empty-box span { font-size: 12px; color: var(--dim); max-width: 46ch; line-height: 1.5; }
+  /* 1.9.48: an empty panel may now carry a way out. 32px keeps it a real target
+     on a phone without making the card taller on a desktop. */
+  .empty-box button { margin-top: 6px; min-height: 32px; }
   /* 1.9.31: a waiting panel is not an empty one -- solid border, dim text, and a
      small ring so slow docker calls look like work instead of a dead page. */
   .empty-box.loading { border-style: solid; border-color: var(--line); }
