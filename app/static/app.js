@@ -3260,6 +3260,16 @@
 
   const AUDIT_LABELS = ["时间", "操作人", "方法", "路径", "状态", "耗时", "请求号"];
 
+  // 1.9.41: half of an audit trail reads "/api/sandboxes/<id>/files" -- a path
+  // that names the sandbox by a uuid nobody recognises. If that id is still in
+  // the list, the row gets the same door the job rows got in 1.9.40.
+  function sandboxFromPath(path) {
+    const hit = /^\/api\/sandboxes\/([^/?#]+)/.exec(String(path || ""));
+    if (!hit) return null;
+    const sid = sidKey(decodeURIComponent(hit[1]));
+    return state.list.find((s) => sidKey(s.id) === sid) || null;
+  }
+
   async function loadAudit() {
     const table = $("auditTable");
     beginLoad(table, "正在读审计记录");
@@ -3299,7 +3309,23 @@
         tr.appendChild(el("td", "name", row.actor || "—"));
         tr.appendChild(el("td", "", (row.method || "").toUpperCase()));
         const path = el("td", "path-cell");
-        path.appendChild(longText(row.path || "—", 44, "全路径"));
+        // One child for the cell: on a phone the td is a two-column grid (label +
+        // value), and two loose children would push the path into the label column.
+        const line = el("div", "audit-path");
+        const box = sandboxFromPath(row.path);
+        if (box) {
+          const jump = el("button", "tiny link audit-box", box.name || box.id);
+          jump.title = "打开「" + (box.name || box.id) + "」的文件面板";
+          jump.onclick = () => {
+            close("ovAudit");
+            // Same courtesy as the jobs jump: let this sheet leave the screen
+            // before the files panel takes the same space.
+            setTimeout(() => openFiles(box), 40);
+          };
+          line.appendChild(jump);
+        }
+        line.appendChild(longText(row.path || "—", 44, "全路径"));
+        path.appendChild(line);
         tr.appendChild(path);
         const status = el("td", "num");
         status.appendChild(el("span", "state-tag " + auditTone(row.status), String(row.status)));
