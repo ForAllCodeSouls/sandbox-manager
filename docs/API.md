@@ -12,6 +12,14 @@ key 分三个 scope，从低到高：**read**（看）→ **write**（改/跑命
 
 响应格式：成功直接返回 JSON 对象；失败统一 `{"detail": "...", "request_id": "..."}`，并把 HTTP 状态码设对（400 参数、401 未认证、403 scope 不够、404 不存在、409 冲突、413 太大、429 限流）。
 
+`GET /api/audit` 是分页的：`limit`（每页条数，1–500，默认 100）、`offset`（跳过多少条，≥0，默认 0，走的是同一套筛选条件），返回 `items` / `count`（这一页几条）/ `total`（筛选条件命中多少条）/ `offset` / `limit`。行永远是最新在前，所以 `offset` 越大越早：
+
+```bash
+curl -s "$API/api/audit?limit=100&offset=200&status=4xx" -H "Authorization: Bearer $KEY" | jq '.total, (.items|length)'
+```
+
+`GET /api/audit/export` 用的是同一套筛选条件（`actor` / `req` / `since` / `until` / `status`），但**不吃** `limit`/`offset` 这两页参数：导出的是整个筛选结果（上限 `limit` 默认 50000、最大 100000），不是屏幕上那一页。
+
 `request_id` 就是响应头 `X-Request-Id` 的值：客户端自己带 `X-Request-Id: <8～64 位字母数字>` 就沿用它，否则服务端生成一个。同一个 id 同时写进审计行的 `req` 列和访问日志，报障时把它贴出来，`GET /api/logs` 和 `GET /api/audit?actor=` 里都能直接对上；控制台在 5xx 时会把「追踪号」追加进错误提示。
 
 ---

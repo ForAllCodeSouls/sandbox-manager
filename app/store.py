@@ -1065,11 +1065,16 @@ class Store:
                 "window": [rows[0]["id"], rows[-1]["id"]] if rows else [],
                 "head": getattr(self, "_audit_head", "")}
 
-    def audit_tail(self, limit: int = 200, actor: Optional[str] = None,
-                   req: Optional[str] = None, since: Optional[int] = None,
-                   until: Optional[int] = None, status: Optional[str] = None) -> list[dict]:
-        self.flush_audit()
-        query = "SELECT * FROM audit WHERE 1=1"
+    def _audit_filter(self, actor: Optional[str] = None, req: Optional[str] = None,
+                      since: Optional[int] = None, until: Optional[int] = None,
+                      status: Optional[str] = None) -> tuple[str, list]:
+        """The WHERE clause every audit reader shares.
+
+        1.9.35: the console can walk past the newest page, so "how many rows
+        match this filter" became a second question over the same four
+        conditions. Two copies would drift apart one condition at a time.
+        """
+        query = ""
         args: list = []
         if actor:
             query += " AND actor = ?"
@@ -1089,11 +1094,38 @@ class Store:
             low, high = status_bounds(status)
             query += " AND status BETWEEN ? AND ?"
             args.extend((low, high))
-        query += " ORDER BY id DESC LIMIT ?"
+        return query, args
+
+    def audit_tail(self, limit: int = 200, actor: Optional[str] = None,
+                   req: Optional[str] = None, since: Optional[int] = None,
+                   until: Optional[int] = None, status: Optional[str] = None,
+                   offset: int = 0) -> list[dict]:
+        """Newest first; `offset` walks older through the same filter."""
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
+        self.flush_audit()
+        where, args = self._audit_filter(actor, req, since=since, until=until, status=status)
+        query = "SELECT * FROM audit WHERE 1=1" + where + " ORDER BY id DESC LIMIT ? OFFSET ?"
         args.append(int(limit))
+        args.append(int(offset))
         with self._lock:
             rows = self._conn.execute(query, args).fetchall()
         return [dict(r) for r in rows]
+
+    def audit_count(self, actor: Optional[str] = None, req: Optional[str] = None,
+                    since: Optional[int] = None, until: Optional[int] = None,
+                    status: Optional[str] = None) -> int:
+        """Rows the filter matches, for the pager's "第 x / y 页".
+
+        Same WHERE clause as `audit_tail`, and cheap for the same reason the
+        panel exists at all: the audit table is capped by `AUDIT_LIMIT`.
+        """
+        self.flush_audit()
+        where, args = self._audit_filter(actor, req, since=since, until=until, status=status)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM audit WHERE 1=1" + where, args).fetchone()
+        return int(row["n"]) if row is not None else 0
 
     def usage_by_key(self, since: Optional[int] = None,
                      until: Optional[int] = None) -> dict:

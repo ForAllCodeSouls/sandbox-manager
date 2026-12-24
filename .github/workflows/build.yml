@@ -110,6 +110,11 @@ jobs:
       - name: Anchor (the audit head survives a chain rebuild, and the console shows it)
         run: python3 tests/test_audit_anchor.py
 
+      # 1.9.35: pages of the audit trail must be disjoint and cover the filter,
+      # or "下一页" silently repeats and skips rows.
+      - name: Audit pages (offset/total, same filter, no overlap)
+        run: python3 tests/test_audit_page.py
+
       - name: Forget (per-sandbox tables are reclaimed on delete)
         run: python3 tests/test_forget.py
 

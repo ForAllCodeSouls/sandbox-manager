@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.34", 'version="1.9.34"' in MAIN and '"version": "1.9.34"' in MAIN)
+check("main.py reports 1.9.35", 'version="1.9.35"' in MAIN and '"version": "1.9.35"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.34"}, str(sorted(_versions)))
-check("index.html pins ?v=215 on both assets",
-      "app.css?v=215" in HTML and "app.js?v=215" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.35"}, str(sorted(_versions)))
+check("index.html pins ?v=216 on both assets",
+      "app.css?v=216" in HTML and "app.js?v=216" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -302,6 +302,40 @@ check("...and askText passes the flag through",
       "function askText(body, value, allowEmpty)" in JS)
 check("...and the two 留空则清 callers ask for it",
       'item.note || "", true)' in JS and "labelsToText(item.labels), true)" in JS)
+
+# 1.9.35: the jobs table used to cut itself off at forty rows with no pager and no
+# hint, and the audit panel could never look older than its newest page -- while
+# "导出 CSV" reused the same query and stopped at the page size. One pager, a
+# server-side offset, and an export that carries only the filters.
+check("one pager builder, no per-list copies",
+      "function pagerBar(" in JS and JS.count("pagerBar({") >= 2)
+check("...with 上/下页, a jump box and a page size",
+      '"上一页"' in JS and '"下一页"' in JS and 'jump.placeholder = "页码"' in JS
+      and "PAGE_SIZES" in JS)
+check("...and it says which page of how many",
+      '" / " + pages + " 页"' in JS and "Math.ceil(total / pageSize)" in JS)
+check("...and the pager does not vanish when one page swallows the list",
+      "if (matched.length > PAGE_SIZES[0]) {" in JS
+      and "if (total > PAGE_SIZES[0]) {" in JS)
+check("the jobs table pages instead of truncating",
+      "const rows = matched.slice((page - 1) * size, page * size);" in JS
+      and "slice(0, 40)" not in JS)
+check("a filter change goes back to page one",
+      "jobsView.filter = f.key; jobsView.page = 1;" in JS)
+check("the audit panel asks for a page, not just a limit",
+      '"offset=" + auditView.offset' in JS and 'offset: int = Query(default=0' in MAIN)
+check("a filter change resets the audit offset", "auditView.offset = 0;" in JS)
+check("the export carries the filters and not the page",
+      'api("/api/audit/export?format=csv" + (filters ? "&" + filters : "")' in JS
+      and '"/api/audit/export?format=csv&" + auditQuery()' not in JS)
+check("the backend counts what matches, for the pager",
+      "audit_tail(limit, actor, req, since=since, until=until," in MAIN
+      and "total = manager.store.audit_count(" in MAIN)
+check("the pager wraps instead of overflowing on a phone",
+      ".pager {" in CSS and "flex-wrap: wrap" in CSS
+      and re.search(r"@media \(max-width: 420px\) \{\s*\.pager", CSS) is not None)
+check("a paging control that cannot be used looks disabled",
+      ".pager button:disabled { opacity: .45; cursor: not-allowed; }" in CSS)
 
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)

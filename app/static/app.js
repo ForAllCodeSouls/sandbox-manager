@@ -214,6 +214,60 @@
                     "稍后重试一次，或刷新页面", "err");
   }
 
+  // ---------------------------------------------------------------- pagers
+  // 1.9.35: one pager for every long list. Before this the jobs table cut
+  // itself off at forty rows with nothing on screen saying so -- job 41, and
+  // the 「重试」button that lives on it, simply did not exist for the operator.
+  const PAGE_SIZES = [20, 40, 100];
+
+  function pagerBar({ total, page, pageSize, onPage, onSize }) {
+    const wrap = el("div", "pager");
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    const cur = Math.min(Math.max(1, page), pages);
+    wrap.appendChild(el("span", "pager-total",
+      "共 " + total + " 条 · 第 " + cur + " / " + pages + " 页"));
+    const size = el("select", "pager-size");
+    size.setAttribute("aria-label", "每页条数");
+    PAGE_SIZES.forEach((n) => {
+      const opt = el("option", "", n + " 条/页");
+      opt.value = String(n);
+      if (n === pageSize) opt.selected = true;
+      size.appendChild(opt);
+    });
+    size.onchange = () => onSize(parseInt(size.value, 10) || pageSize);
+    wrap.appendChild(size);
+    const prev = el("button", "tiny", "上一页");
+    prev.disabled = cur <= 1;
+    prev.onclick = () => onPage(cur - 1);
+    wrap.appendChild(prev);
+    const next = el("button", "tiny", "下一页");
+    next.disabled = cur >= pages;
+    next.onclick = () => onPage(cur + 1);
+    wrap.appendChild(next);
+    if (pages > 2) {
+      // Only worth a box once there is a page to jump to that the two buttons
+      // make slow. Enter works too: the page is already a text field.
+      const jump = el("input", "pager-jump");
+      jump.type = "text";
+      jump.inputMode = "numeric";
+      jump.placeholder = "页码";
+      jump.setAttribute("aria-label", "跳到第几页");
+      const go = el("button", "tiny", "跳转");
+      go.onclick = () => {
+        const n = parseInt(jump.value, 10);
+        if (!n || n < 1 || n > pages) {
+          toast("页码在 1 到 " + pages + " 之间", "warn");
+          return;
+        }
+        onPage(n);
+      };
+      jump.onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); go.onclick(); } };
+      wrap.appendChild(jump);
+      wrap.appendChild(go);
+    }
+    return wrap;
+  }
+
   // Polling a hidden tab is pure waste: the list, the sparklines and the jobs
   // panel each asked the manager every few seconds while nobody was looking.
   // Every recurring refresh goes through poll(), and becoming visible again
@@ -2804,7 +2858,7 @@
     { key: "failed", label: "失败" },
     { key: "cancelled", label: "已撤回" },
   ];
-  const jobsView = { filter: "all", timer: null };
+  const jobsView = { filter: "all", page: 1, size: 40, timer: null };
 
   function stopJobsTimer() {
     if (jobsView.timer) { clearInterval(jobsView.timer); jobsView.timer = null; }
@@ -2820,7 +2874,7 @@
       if (f.key !== "all" && !count && jobsView.filter !== f.key) return;
       const btn = el("button", "chip-btn" + (jobsView.filter === f.key ? " on" : ""),
         f.label + (count ? " " + count : ""));
-      btn.onclick = () => { jobsView.filter = f.key; loadJobs(); };
+      btn.onclick = () => { jobsView.filter = f.key; jobsView.page = 1; loadJobs(); };
       box.appendChild(btn);
     });
   }
@@ -2847,7 +2901,15 @@
       if (res === NOT_MODIFIED) return;  // nothing moved since the last poll
       const summary = res.summary || null;
       const all = res.items || [];
-      const rows = (jobsView.filter === "all" ? all : all.filter((j) => j.state === jobsView.filter)).slice(0, 40);
+      const matched = jobsView.filter === "all" ? all : all.filter((j) => j.state === jobsView.filter);
+      // The whole list is already in memory (one request, ETag'ed), so paging it
+      // is arithmetic, not a second round trip. The old code cut the list at
+      // forty rows and said nothing, which is how a failed job aged out of sight.
+      const size = jobsView.size;
+      const pages = Math.max(1, Math.ceil(matched.length / size));
+      const page = Math.min(jobsView.page, pages);
+      jobsView.page = page;
+      const rows = matched.slice((page - 1) * size, page * size);
       renderJobChips(summary);
       const bits = [(summary && summary.total) || all.length, "个任务"];
       if (summary && summary.counts) {
@@ -2860,7 +2922,7 @@
       if (summary && summary.resumed) bits.push(summary.resumed + " 条续跑");
       $("jobsSub").textContent = bits.join(" · ");
       table.innerHTML = "";
-      if (!rows.length) {
+      if (!matched.length) {
         table.replaceChildren(emptyBox(
           jobsView.filter === "all" ? "还没有后台任务。" : "这个状态暂时没有任务。",
           jobsView.filter === "all"
@@ -2907,6 +2969,16 @@
         tr.appendChild(ops);
         table.appendChild(tr);
       });
+      // Keyed off the smallest page size, not off `size`: pick 100/页 for a
+      // ninety-row list and a `> size` test would leave the operator holding a
+      // one-page table with no control to ever get back to forty.
+      if (matched.length > PAGE_SIZES[0]) {
+        table.appendChild(pagerBar({
+          total: matched.length, page, pageSize: size,
+          onPage: (n) => { jobsView.page = n; loadJobs(); },
+          onSize: (n) => { jobsView.size = n; jobsView.page = 1; loadJobs(); },
+        }));
+      }
     } catch (err) {
       table.replaceChildren(failedBox(err));
     }
@@ -2958,14 +3030,27 @@
   // `mode` switches the same modal between the row-by-row trail and the
   // per-key totals; both read the same window selector so the numbers a user
   // compares always cover the same span.
-  const auditView = { actor: "", status: "", req: "", since: null, limit: 200, mode: "rows" };
+  // 1.9.35: `limit` is the page size now and `offset` walks older rows. Neither
+  // is part of the export: see auditFilterQuery().
+  const auditView = { actor: "", status: "", req: "", since: null, limit: 100, offset: 0, mode: "rows" };
 
-  function auditQuery() {
-    const parts = ["limit=" + auditView.limit];
+  // Only the narrowing conditions. /api/audit/export takes the same filters but
+  // not the page, and it used to be handed the whole auditQuery(): "导出 CSV"
+  // therefore stopped at the console's page size -- the bug that made a 200-row
+  // export look like the whole trail.
+  function auditFilterQuery() {
+    const parts = [];
     if (auditView.actor) parts.push("actor=" + encodeURIComponent(auditView.actor));
     if (auditView.req) parts.push("req=" + encodeURIComponent(auditView.req));
     if (auditView.status) parts.push("status=" + encodeURIComponent(auditView.status));
     if (auditView.since) parts.push("since=" + auditView.since);
+    return parts.join("&");
+  }
+
+  function auditQuery() {
+    const parts = ["limit=" + auditView.limit, "offset=" + auditView.offset];
+    const filters = auditFilterQuery();
+    if (filters) parts.push(filters);
     return parts.join("&");
   }
 
@@ -2975,6 +3060,9 @@
     auditView.status = $("auditStatus").value;
     const windowSeconds = parseInt($("auditWindow").value || "0", 10);
     auditView.since = windowSeconds ? Math.floor(Date.now() / 1000) - windowSeconds : null;
+    // New filters mean a new result set: page 4 of the old one addresses rows
+    // that are no longer in it.
+    auditView.offset = 0;
   }
 
   function auditTone(code) {
@@ -2989,8 +3077,17 @@
     try {
       const res = await api("/api/audit?" + auditQuery());
       const rows = res.items || [];
+      const total = typeof res.total === "number" ? res.total : auditView.offset + rows.length;
       const failed = rows.filter((r) => r.status >= 400).length;
-      $("auditSub").textContent = rows.length + " 条" + (failed ? " · " + failed + " 条失败" : "");
+      $("auditSub").textContent = "这一页 " + rows.length + " 条" +
+        (failed ? " · " + failed + " 条失败" : "");
+      if (!rows.length && total > 0 && auditView.offset > 0) {
+        // The trail is capped by retention: a panel left open on page 5 can lose
+        // the rows under it. Land on the last page that still has something
+        // instead of pretending the filter matches nothing.
+        auditView.offset = Math.max(0, (Math.ceil(total / auditView.limit) - 1) * auditView.limit);
+        return loadAudit();
+      }
       table.innerHTML = "";
       if (!rows.length) {
         table.replaceChildren(emptyBox("这个条件下没有调用记录。", "放宽时间范围或去掉筛选项试试"));
@@ -3025,6 +3122,14 @@
         tr.appendChild(req);
         table.appendChild(tr);
       });
+      if (total > PAGE_SIZES[0]) {
+        // Page 1 is the newest rows, so 下一页 walks backwards in time.
+        table.appendChild(pagerBar({
+          total, page: Math.floor(auditView.offset / auditView.limit) + 1, pageSize: auditView.limit,
+          onPage: (n) => { auditView.offset = (n - 1) * auditView.limit; loadAudit(); },
+          onSize: (n) => { auditView.limit = n; auditView.offset = 0; loadAudit(); },
+        }));
+      }
     } catch (err) {
       table.replaceChildren(failedBox(err));
     }
@@ -3157,7 +3262,9 @@
     // fetch + blob instead of a query string URL: the key must not land in the
     // browser history or the reverse proxy log.
     try {
-      const res = await api("/api/audit/export?format=csv&" + auditQuery(), { raw: true });
+      const filters = auditFilterQuery();
+      const res = await api("/api/audit/export?format=csv" + (filters ? "&" + filters : ""),
+                            { raw: true });
       const blob = await res.blob();
       const a = el("a");
       a.href = URL.createObjectURL(blob);

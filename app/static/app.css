@@ -693,6 +693,26 @@
   .filterbar input:focus { outline: none; border-color: var(--cyan); }
   .filterbar .hint { font-size: 11.5px; }
 
+  /* ------------------------------------------------------------- list pagers */
+  /* 1.9.35: one pager under every long list. It wraps on a phone instead of
+     overflowing, and the size select is the only control that changes what the
+     next request asks for. */
+  .pager {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line);
+    font-size: 12px; color: var(--muted);
+  }
+  .pager-total { font-variant-numeric: tabular-nums; margin-right: auto; }
+  .pager select, .pager input { width: auto; height: 28px; padding: 2px 8px; font-size: 12px; border-radius: 9px; }
+  .pager select { padding-right: 4px; }
+  .pager input.pager-jump { width: 64px; text-align: center; }
+  .pager button { padding: 5px 10px; }
+  .pager button:disabled { opacity: .45; cursor: not-allowed; }
+  @media (max-width: 420px) {
+    .pager { gap: 6px; }
+    .pager-total { margin-right: 0; flex: 1 1 100%; }
+  }
+
   /* ------------------------------------------------------- jobs filter bar */
   .jobs-bar {
     display: flex; align-items: center; justify-content: space-between;
