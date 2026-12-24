@@ -65,8 +65,46 @@ class Container:
         self.image: Any = _ImageRef(self)
         self._api = api
 
-    def reload(self) -> None:  # pragma: no cover - nothing to do without an api ref
-        raise DockerAPIError("reload() is not offered by the api client", 501)
+    def reload(self) -> None:
+        """Re-read the container from the engine, like docker-py does."""
+        api = self._require_api("reload")
+        fresh = api.container(self.id)
+        self.attrs = fresh
+        self.status = _pick_status(fresh)
+        self.labels = _pick_labels(fresh)
+        self.name = _pick_name(fresh)
+
+    # --- lifecycle ----------------------------------------------------------
+    def start(self) -> None:
+        self._require_api("start").container_start(self.id)
+        self.attrs = {**self.attrs, "State": {"Status": "running"}}
+        self.status = "running"
+
+    def stop(self, timeout: int = 10) -> None:
+        self._require_api("stop").container_stop(self.id, timeout=timeout)
+        self.attrs = {**self.attrs, "State": {"Status": "exited"}}
+        self.status = "exited"
+
+    def kill(self, signal: Optional[str] = None) -> None:
+        self._require_api("kill").container_kill(self.id, signal=signal)
+
+    def remove(self, force: bool = False, v: bool = False, **kwargs: Any) -> None:
+        if kwargs:
+            raise DockerAPIError(
+                f"remove({', '.join(kwargs)}) is not migrated to the api client yet", 501)
+        self._require_api("remove").container_remove(self.id, force=force, volumes=v)
+
+    def wait(self, timeout: Optional[float] = None, condition: str = "not-running",
+             **kwargs: Any) -> dict:
+        if kwargs or condition != "not-running":
+            raise DockerAPIError(
+                "wait(condition=...) other than not-running is not migrated yet", 501)
+        return self._require_api("wait").container_wait(self.id, timeout=timeout)
+
+    def restart(self, timeout: int = 10) -> None:
+        api = self._require_api("restart")
+        api.container_stop(self.id, timeout=timeout)
+        api.container_start(self.id)
 
     # --- exec / archive (the first write paths that are migrated) -----------
     def exec_run(self, cmd: Any, stdout: bool = True, stderr: bool = True,
@@ -165,12 +203,135 @@ class _Containers:
     def get(self, ident: str) -> Container:
         return Container(self._api.container(ident), self._api)
 
+    def create(self, image: str, command: Any = None, name: Optional[str] = None,
+               **kwargs: Any) -> Container:
+        payload, netname = _create_payload(image, command, kwargs)
+        if netname:
+            payload["NetworkingConfig"] = {"EndpointsConfig": {netname: {}}}
+        data = self._api.container_create(name, payload)
+        return Container({"Id": data["Id"], "State": {"Status": "created"}}, self._api)
+
+    def run(self, image: str, command: Any = None, name: Optional[str] = None,
+            detach: bool = True, **kwargs: Any) -> Container:
+        if not detach:
+            raise DockerAPIError(
+                "containers.run(detach=False) is not migrated to the api client yet", 501)
+        container = self.create(image, command, name=name, **kwargs)
+        container.start()
+        return container
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
         raise DockerAPIError(
             f"containers.{name}() is not migrated to the api client yet "
             "(see docs/ROADMAP.md P2-6 stage 2)", 501)
+
+
+# --- docker-py kwargs -> docker API payload --------------------------------
+# docker-py does this translation internally. It is spelled out here so the
+# mapping is reviewable and testable, not buried in a library we are removing.
+def _binds(volumes: dict) -> list[str]:
+    out = []
+    for source, spec in (volumes or {}).items():
+        if isinstance(spec, dict):
+            out.append(f"{source}:{spec.get('bind', '')}:{spec.get('mode', 'rw')}")
+        else:
+            out.append(f"{source}:{spec}")
+    return out
+
+
+def _port_payload(ports: Optional[dict]) -> tuple[dict, dict]:
+    exposed: dict[str, dict] = {}
+    bindings: dict[str, list[dict]] = {}
+    for key, value in (ports or {}).items():
+        container_port = str(key)
+        if "/" not in container_port:
+            container_port = f"{container_port}/tcp"
+        exposed[container_port] = {}
+        targets = value if isinstance(value, list) else [value]
+        rows = []
+        for target in targets:
+            if target is None:
+                continue
+            if isinstance(target, tuple):
+                host_ip, host_port = (target + (None,))[:2] if len(target) == 1 else target
+                rows.append({"HostIp": host_ip or "", "HostPort": str(host_port or "")})
+            else:
+                rows.append({"HostIp": "", "HostPort": str(target)})
+        bindings[container_port] = rows
+    return exposed, bindings
+
+
+def _create_payload(image: str, command: Any, kwargs: dict) -> tuple[dict, Optional[str]]:
+    unknown = set(kwargs) - {
+        "labels", "environment", "working_dir", "hostname", "volumes", "ports",
+        "mem_limit", "memswap_limit", "nano_cpus", "pids_limit", "read_only", "tmpfs",
+        "cap_drop", "cap_add", "security_opt", "log_config", "init", "network",
+        "network_mode", "user", "entrypoint", "extra_hosts", "stop_signal",
+    }
+    if unknown:
+        raise DockerAPIError(
+            f"containers.create({', '.join(sorted(unknown))}) is not migrated to the "
+            "api client yet", 501)
+
+    env = kwargs.get("environment") or {}
+    env_list = [f"{k}={v}" for k, v in env.items()] if isinstance(env, dict) else list(env)
+
+    host: dict[str, Any] = {}
+    if kwargs.get("volumes"):
+        host["Binds"] = _binds(kwargs["volumes"])
+    exposed, bindings = _port_payload(kwargs.get("ports"))
+    if exposed:
+        host["PortBindings"] = bindings
+    for py_name, api_name in (("mem_limit", "Memory"), ("memswap_limit", "MemorySwap"),
+                              ("nano_cpus", "NanoCpus"), ("pids_limit", "PidsLimit"),
+                              ("read_only", "ReadonlyRootfs"), ("init", "Init")):
+        if kwargs.get(py_name) is not None:
+            host[api_name] = kwargs[py_name]
+    if kwargs.get("tmpfs"):
+        host["Tmpfs"] = dict(kwargs["tmpfs"])
+    if kwargs.get("cap_drop"):
+        host["CapDrop"] = list(kwargs["cap_drop"])
+    if kwargs.get("cap_add"):
+        host["CapAdd"] = list(kwargs["cap_add"])
+    if kwargs.get("security_opt"):
+        host["SecurityOpt"] = list(kwargs["security_opt"])
+    if kwargs.get("log_config"):
+        cfg = kwargs["log_config"]
+        host["LogConfig"] = {"Type": cfg.get("type", "json-file"),
+                             "Config": dict(cfg.get("config") or {})}
+    if kwargs.get("network_mode"):
+        host["NetworkMode"] = kwargs["network_mode"]
+    elif kwargs.get("network"):
+        host["NetworkMode"] = kwargs["network"]
+    if kwargs.get("extra_hosts"):
+        extra = kwargs["extra_hosts"]
+        host["ExtraHosts"] = ([f"{k}:{v}" for k, v in extra.items()]
+                              if isinstance(extra, dict) else list(extra))
+    if kwargs.get("stop_signal"):
+        host["StopSignal"] = kwargs["stop_signal"]
+
+    payload: dict[str, Any] = {"Image": image, "HostConfig": host}
+    if command is not None:
+        payload["Cmd"] = command if isinstance(command, list) else ["sh", "-c", str(command)]
+    if kwargs.get("entrypoint") is not None:
+        payload["Entrypoint"] = kwargs["entrypoint"]
+    if kwargs.get("labels"):
+        payload["Labels"] = dict(kwargs["labels"])
+    if env_list:
+        payload["Env"] = env_list
+    if kwargs.get("working_dir"):
+        payload["WorkingDir"] = kwargs["working_dir"]
+    if kwargs.get("hostname"):
+        payload["Hostname"] = kwargs["hostname"]
+    if kwargs.get("user"):
+        payload["User"] = kwargs["user"]
+    if exposed:
+        payload["ExposedPorts"] = exposed
+
+    network = kwargs.get("network")
+    return payload, network
 
 
 class _Images:
@@ -183,10 +344,60 @@ class _Images:
             raise DockerAPIError("images.list(name=...) is not migrated yet", 501)
         return self._api.images(all=all, filters=filters)
 
+    def pull(self, ref: str, tag: Optional[str] = None, **kwargs: Any) -> "_Image":
+        if kwargs:
+            raise DockerAPIError(
+                f"images.pull({', '.join(kwargs)}) is not migrated to the api client yet", 501)
+        resolved = self._api.image_pull(ref, tag=tag)
+        return _Image(resolved, self._api)
+
+    def remove(self, image: str, force: bool = False, noprune: bool = False,
+               **kwargs: Any) -> list:
+        if kwargs:
+            raise DockerAPIError(
+                f"images.remove({', '.join(kwargs)}) is not migrated to the api client yet", 501)
+        return self._api.image_remove(image, force=force, noprune=noprune)
+
+    def get(self, name: str) -> dict:
+        rows = self._api.images(filters={"reference": name})
+        if not rows:
+            raise NotFound(f"no such image: {name}")
+        return rows[0]
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
         raise DockerAPIError(f"images.{name}() is not migrated to the api client yet", 501)
+
+
+class _Image:
+    def __init__(self, ref: str, api: DockerAPI) -> None:
+        self.id = ref
+        self.short_id = ref.split(":")[-1][:12]
+        self.tags = [ref]
+        self._api = api
+
+    def __repr__(self) -> str:
+        return f"<Image: {self.tags[0]}>"
+
+
+class _Volume:
+    def __init__(self, attrs: dict, api: DockerAPI) -> None:
+        self.attrs = attrs
+        self.name = str(attrs.get("Name") or "")
+        self.id = self.name
+        self._api = api
+
+    def remove(self, force: bool = False) -> None:
+        self._api.volume_remove(self.name, force=force)
+
+    def reload(self) -> None:
+        rows = self._api.volumes()
+        for row in rows:
+            if row.get("Name") == self.name:
+                self.attrs = row
+                return
+        raise NotFound(f"no such volume: {self.name}")
 
 
 class _Volumes:
@@ -198,10 +409,38 @@ class _Volumes:
             raise DockerAPIError("volumes.list() options are not migrated yet", 501)
         return self._api.volumes(filters=filters)
 
+    def create(self, name: Optional[str] = None, labels: Optional[dict] = None,
+               driver: Optional[str] = None, **kwargs: Any) -> _Volume:
+        if kwargs or not name:
+            raise DockerAPIError("volumes.create() without a name is not migrated yet", 501)
+        attrs = self._api.volume_create(name, labels=labels, driver=driver)
+        return _Volume(attrs, self._api)
+
+    def get(self, name: str) -> _Volume:
+        for row in self._api.volumes():
+            if row.get("Name") == name:
+                return _Volume(row, self._api)
+        raise NotFound(f"no such volume: {name}")
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
         raise DockerAPIError(f"volumes.{name}() is not migrated to the api client yet", 501)
+
+
+class _Network:
+    def __init__(self, attrs: dict, api: DockerAPI) -> None:
+        self.attrs = attrs
+        self.name = str(attrs.get("Name") or attrs.get("Id") or "")
+        self.id = str(attrs.get("Id") or self.name)
+        self.short_id = self.id[:12]
+        self._api = api
+
+    def remove(self) -> None:
+        self._api.network_remove(self.name)
+
+    def reload(self) -> None:
+        self.attrs = self._api.network(self.name)
 
 
 class _Networks:
@@ -213,6 +452,19 @@ class _Networks:
         if names:
             raise DockerAPIError("networks.list(names=...) is not migrated yet", 501)
         return self._api.networks(filters=filters)
+
+    def create(self, name: str, driver: str = "bridge", internal: bool = False,
+               labels: Optional[dict] = None, **kwargs: Any) -> _Network:
+        if kwargs:
+            raise DockerAPIError(
+                f"networks.create({', '.join(kwargs)}) is not migrated to the api client yet", 501)
+        attrs = self._api.network_create(name, driver=driver, internal=internal, labels=labels)
+        return _Network({"Id": attrs.get("Id", ""), "Name": name}, self._api)
+
+    def get(self, name: str, **kwargs: Any) -> _Network:
+        if kwargs:
+            raise DockerAPIError("networks.get() options are not migrated yet", 501)
+        return _Network(self._api.network(name), self._api)
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):

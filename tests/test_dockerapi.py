@@ -76,6 +76,11 @@ def _tiny_tar() -> bytes:
 
 TAR_BYTES = _tiny_tar()
 PATH_STAT = base64.b64encode(json.dumps({"name": "note.txt", "size": 10}).encode()).decode()
+# image pull progress: one event per line, an error arrives *inside* the stream
+PULL_STREAM = (b'{"status":"Pulling from library/alpine"}\n'
+               b'{"status":"Digest: sha256:feed"}\n'
+               b'{"status":"Status: Downloaded newer image for alpine:3.20"}\n')
+PULL_FAIL = b'{"status":"Pulling"}\n{"error":"manifest unknown"}\n'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -155,6 +160,51 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self._read_body() or b"{}")
             Handler.seen.append(("EXEC-CREATE", json.dumps(body)))
             return self._reply(201, {"Id": "exec0a1b"})
+        if len(parts) == 2 and parts[0] == "containers" and parts[1] == "create":
+            body = json.loads(self._read_body() or b"{}")
+            Handler.seen.append(("CREATE", json.dumps(body)))
+            if "no-such-image" in json.dumps(body):
+                return self._reply(404, {"message": "No such image: no-such-image"})
+            if "?name=dup" in self.path:
+                return self._reply(409, {"message": "Conflict. The container name /dup is already in use"})
+            return self._reply(201, {"Id": "newc0ntainer0001", "Warnings": []})
+        if len(parts) == 3 and parts[0] == "containers":
+            ident, action = parts[1], parts[2]
+            if ident == "gone":
+                return self._reply(404, {"message": "No such container: gone"})
+            if action in ("start", "stop", "kill"):
+                _ = self._read_body()
+                return self._reply(204, b"", "text/plain")
+            if action == "wait":
+                return self._reply(200, {"StatusCode": 3, "Error": None})
+        if len(parts) == 2 and parts[0] == "containers" and parts[1] not in ("create",):
+            if parts[1] == "gone":
+                return self._reply(404, {"message": "No such container: gone"})
+            Handler.seen.append(("REMOVE", self.path))
+            return self._reply(204, b"", "text/plain")
+        if len(parts) == 2 and parts[0] == "images" and parts[1] != "create":
+            Handler.seen.append(("IMAGE-REMOVE", self.path))
+            return self._reply(200, [{"Deleted": parts[1]}])
+        if len(parts) == 2 and parts[0] == "images" and parts[1] == "create":
+            if "badref" in self.path:
+                return self._reply(200, PULL_FAIL, "application/json")
+            return self._reply(200, PULL_STREAM, "application/json")
+        if len(parts) == 2 and parts[0] == "volumes" and parts[1] == "create":
+            body = json.loads(self._read_body() or b"{}")
+            Handler.seen.append(("VOLUME", json.dumps(body)))
+            return self._reply(201, {"Name": body.get("Name", ""), "Driver": "local",
+                                     "Labels": body.get("Labels") or {}})
+        if len(parts) == 2 and parts[0] == "volumes":
+            return self._reply(204, b"", "text/plain")
+        if len(parts) == 2 and parts[0] == "networks" and parts[1] == "create":
+            body = json.loads(self._read_body() or b"{}")
+            Handler.seen.append(("NETWORK-CREATE", json.dumps(body)))
+            return self._reply(201, {"Id": "net0a1b2c", "Warning": ""})
+        if len(parts) == 2 and parts[0] == "networks":
+            if parts[1] == "absent":
+                return self._reply(404, {"message": "network absent not found"})
+            return self._reply(200, {"Name": parts[1], "Id": "net0a1b2c",
+                                     "Driver": "bridge", "Internal": True})
         if len(parts) == 3 and parts[0] == "exec":
             if parts[2] == "start":
                 _ = self._read_body()
@@ -171,6 +221,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
         Handler.seen.append(("PUT", self.path))
+        self.do_GET()
+
+    def do_DELETE(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
+        Handler.seen.append(("DELETE", self.path))
         self.do_GET()
 
 
@@ -288,9 +342,8 @@ def main() -> int:
         # Unmigrated calls must say so, loudly, with a 501 — never return None
         # and let a caller believe something was stopped.
         for name, call in (
-            ("container.stop", lambda: first.stop()),
-            ("containers.run", lambda: client.containers.run("img")),
-            ("images.pull", lambda: client.images.pull("img")),
+            ("container.attach", lambda: first.attach()),
+            ("container.rename", lambda: first.rename("x")),
             ("client.events", lambda: client.events()),
         ):
             exc = _boom(call)
@@ -355,6 +408,135 @@ def main() -> int:
               inspected.put_archive("/workspace", TAR_BYTES) is True)
         check("facade: logs decode the frame headers",
               inspected.logs(tail=5) == b"hello world")
+
+        # --- stage 2, third cut: lifecycle + pull ---------------------------
+        created = client.containers.create(
+            "sandbox-runtime:latest",
+            ["sleep", "infinity"],
+            name="sbx-new",
+            labels={"app.sandbox.managed": "true", "sandbox.id": "abc123"},
+            environment={"HOME": "/home/sandbox", "SANDBOX_ID": "abc123"},
+            working_dir="/workspace",
+            hostname="sbx-new",
+            volumes={"sbx-home": {"bind": "/home/sandbox", "mode": "rw"},
+                     "sbx-work": {"bind": "/workspace", "mode": "rw"}},
+            ports={"22/tcp": ("127.0.0.1", 2222)},
+            mem_limit="2g",
+            memswap_limit="2g",
+            nano_cpus=2_000_000_000,
+            pids_limit=512,
+            read_only=True,
+            tmpfs={"/tmp": "size=64m"},
+            cap_drop=["ALL"],
+            cap_add=["CHOWN"],
+            security_opt=["no-new-privileges:true"],
+            log_config={"type": "json-file", "config": {"max-size": "10m"}},
+            init=True,
+            network="sandbox-net",
+        )
+        sent = json.loads(Handler.seen[-1][1])
+        host = sent.get("HostConfig") or {}
+        check("create: the container id comes back wrapped",
+              created.id == "newc0ntainer0001", created.id)
+        check("create: name travels as a query parameter", "name=sbx-new" in Handler.seen[-1][1]
+              or "?name=sbx-new" in [s for k, s in Handler.seen if k == "POST"][-1], Handler.seen[-1])
+        check("create: binds are docker's source:target:mode strings",
+              host.get("Binds") == ["sbx-home:/home/sandbox:rw", "sbx-work:/workspace:rw"],
+              host.get("Binds"))
+        check("create: ports become PortBindings plus ExposedPorts",
+              host.get("PortBindings") == {"22/tcp": [{"HostIp": "127.0.0.1", "HostPort": "2222"}]}
+              and sent.get("ExposedPorts") == {"22/tcp": {}},
+              (host.get("PortBindings"), sent.get("ExposedPorts")))
+        check("create: limits land on the HostConfig names docker uses",
+              (host.get("Memory"), host.get("MemorySwap"), host.get("NanoCpus"),
+               host.get("PidsLimit")) == ("2g", "2g", 2000000000, 512), host)
+        check("create: read-only rootfs, tmpfs, caps and security_opt map across",
+              (host.get("ReadonlyRootfs"), host.get("Tmpfs"), host.get("CapDrop"),
+               host.get("CapAdd"), host.get("SecurityOpt"))
+              == (True, {"/tmp": "size=64m"}, ["ALL"], ["CHOWN"],
+                  ["no-new-privileges:true"]), host)
+        check("create: log config keeps type and options",
+              host.get("LogConfig") == {"Type": "json-file", "Config": {"max-size": "10m"}},
+              host.get("LogConfig"))
+        check("create: init and the network ride along",
+              host.get("Init") is True and host.get("NetworkMode") == "sandbox-net"
+              and sent.get("NetworkingConfig") == {"EndpointsConfig": {"sandbox-net": {}}}, sent)
+        check("create: env is the SDK's KEY=value list",
+              sent.get("Env") == ["HOME=/home/sandbox", "SANDBOX_ID=abc123"], sent.get("Env"))
+        check("create: working dir, hostname and labels are top-level",
+              (sent.get("WorkingDir"), sent.get("Hostname"),
+               sent.get("Labels", {}).get("sandbox.id")) == ("/workspace", "sbx-new", "abc123"), sent)
+
+        exc = _boom(lambda: client.containers.create("no-such-image"))
+        check("create: a missing image is NotFound",
+              isinstance(exc, dockercompat.NotFound), repr(exc))
+        exc = _boom(lambda: client.containers.create("img", name="dup"))
+        check("create: a taken name is Conflict",
+              isinstance(exc, dockercompat.Conflict), repr(exc))
+        exc = _boom(lambda: client.containers.create("img", pid_mode="host"))
+        check("create: unmapped kwargs refuse instead of silently dropping",
+              isinstance(exc, dockerapi.DockerAPIError) and exc.status_code == 501
+              and "pid_mode" in str(exc), repr(exc))
+
+        created.start()
+        check("lifecycle: start flips the local status", created.status == "running")
+        created.stop(timeout=3)
+        check("lifecycle: stop flips it back", created.status == "exited")
+        check("lifecycle: wait returns the exit code docker reports",
+              created.wait(timeout=30)["StatusCode"] == 3)
+        created.reload()
+        check("lifecycle: reload re-reads inspect into the same object",
+              created.status == "running" and created.labels.get("app.sandbox.managed") == "true",
+              created.attrs)
+        created.remove(force=True, v=True)
+        check("lifecycle: remove asks for force and volume cleanup",
+              any(k == "REMOVE" and "force=1" in s and "v=1" in s for k, s in Handler.seen),
+              Handler.seen[-1])
+        exc = _boom(lambda: client.containers.get("gone").remove(force=True))
+        check("lifecycle: removing a gone container is NotFound",
+              isinstance(exc, dockercompat.NotFound), repr(exc))
+
+        pulled = client.images.pull("alpine:3.20")
+        check("pull: returns the resolved reference", pulled.tags == ["alpine:3.20"], pulled.tags)
+        check("pull: asks for the tag separately", "tag=3.20" in
+              [s for k, s in Handler.seen if k == "POST" and "/images/create" in s][-1])
+        exc = _boom(lambda: client.images.pull("badref:1.0"))
+        check("pull: an error inside the progress stream becomes an exception",
+              isinstance(exc, dockerapi.DockerAPIError) and "manifest unknown" in str(exc),
+              repr(exc))
+        check("images.remove passes force/noprune",
+              client.images.remove("sandbox-runtime:latest", noprune=True) is not None
+              and "noprune=1" in [s for k, s in Handler.seen if k == "IMAGE-REMOVE"][-1])
+
+        volume = client.volumes.create(name="sbx-home", labels={"app.sandbox.managed": "true"})
+        check("volumes: create returns the named volume", volume.name == "sbx-home", volume.name)
+        check("volumes: labels travel in the create body",
+              json.loads([s for k, s in Handler.seen if k == "VOLUME"][-1])["Labels"]
+              == {"app.sandbox.managed": "true"})
+        client.volumes.get("sbx-1-data").remove(force=True)
+        check("volumes: get + remove by name",
+              any(k == "DELETE" and "/volumes/sbx-1-data" in s and "force=1" in s
+                  for k, s in Handler.seen))
+
+        net = client.networks.create("sbx-net", driver="bridge", internal=True,
+                                     labels={"app.sandbox.managed": "true"})
+        check("networks: create returns a handle", net.name == "sbx-net" and net.id == "net0a1b2c",
+              (net.name, net.id))
+        body = json.loads([s for k, s in Handler.seen if k == "NETWORK-CREATE"][-1])
+        check("networks: internal + driver + dedupe flag are sent",
+              body["Internal"] is True and body["Driver"] == "bridge"
+              and body["CheckDuplicate"] is True, body)
+        net.remove()
+        check("networks: remove by name",
+              any(k == "DELETE" and "/networks/sbx-net" in s for k, s in Handler.seen))
+        exc = _boom(lambda: client.networks.get("absent"))
+        check("networks: a missing network is NotFound",
+              isinstance(exc, dockercompat.NotFound), repr(exc))
+        check("networks: get reads the live object",
+              client.networks.get("sandbox-net").attrs["Internal"] is True)
+        exc = _boom(lambda: client.containers.run("img", detach=False))
+        check("run(detach=False) refuses instead of pretending to wait",
+              isinstance(exc, dockerapi.DockerAPIError) and exc.status_code == 501, repr(exc))
     finally:
         server.shutdown()
         server.server_close()
