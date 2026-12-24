@@ -230,7 +230,7 @@ curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok,
 | 值 | 行为 |
 | --- | --- |
 | `sdk`（默认） | 全部走 `docker` 包，与 1.8.0 之前完全一致 |
-| `api` | **建/启/停/删 + exec + 文件归档 + 卷/网络/镜像拉取**全部走自研客户端；仍未迁移的只剩快照编排与交互式终端，一旦被调用会抛 `… is not migrated to the api client yet`（501）而不是静默失败 |
+| `api` | **建/启/停/删 + exec + 文件归档 + 卷/网络/镜像拉取 + 快照编排 + 更新检查**全部走自研客户端；仍未迁移的只剩交互式终端，一旦被调用会抛 `… is not migrated to the api client yet`（501）而不是静默失败 |
 
 1.8.2 起 `api` 档已经覆盖**命令执行与文件读写**：`exec_create` / `exec_start`（含 `demux` 帧解复用）/
 `exec_inspect` 与 `put_archive` / `get_archive` 都由 `app/dockerapi.py` 直接说 docker 协议，归档是流式读写的，
@@ -246,11 +246,25 @@ curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok,
   所以「拉取成功没有」只能靠读完这条流来判断，自研客户端会把这条流消费掉并在遇到 `error` 时抛异常。
 - `wait` 的 HTTP 请求会被 dockerd 一直挂着，这里的超时是**唯一**需要放宽的地方（其余调用 30s）。
 
-仍未迁移：**交互式终端（`exec_start(socket=True)`）**与 `snapshots.py` / `update.py` 里那几处编排。
-前者要绕过 `http.client` 拿回被劫持的 socket，现在会明确抛 501 而不是给半截功能。
+1.8.4 起连**快照编排与更新检查**也走门面，`snapshots.py` / `update.py` 里已经没有任何 `import docker`：
 
-换句话说：`api` 现在是「试运行档」，用来在真机上验证同一个引擎、两条路径给出的结果是否一致；等剩余写路径迁完、
-458 条 e2e 在两种模式下都绿了，默认值才会翻过来。
+- 快照助手容器要挂着被快照容器的卷跑，所以 `volumes_from=[…]` 被翻译成 `HostConfig.VolumesFrom`；
+  `containers.run(remove=True)` 翻译成 `HostConfig.AutoRemove`，由 dockerd 在助手退出后自己清理。
+- 「有没有新版本」不再靠 `docker-py` 的 `images.get_registry_data()`，而是直接
+  `GET /distribution/<镜像>/json` 读 `Descriptor.digest`：**一次约 1 KB 的请求**，不下载任何 layer。
+  自研侧的 `images.get_registry_data(ref).id` 就是那个摘要，`.attrs["RepoDigests"]`
+  也一并给出来，所以两种客户端下 `local_digest` / `remote_digest` 读到的东西形状一致。
+- 两族异常别名（`ENGINE_ERRORS` / `NOT_FOUND_ERRORS`）现在只在 `app/dockercompat.py` 定义一次，
+  `sandbox.py` / `snapshots.py` / `update.py` 都从那里取。将来删掉 `docker` 包时，这两个元组会自动
+  收缩到只剩自研异常，调用点的 `except` 一行都不用改（`dockercompat` 里的 import 是 try/except 保护的）。
+- `container.logs()` 的默认 `tail` 改回「全部」（`tail=all`），与 `docker-py` 的默认一致——
+  快照失败时要把助手容器的完整日志取回来看，截断会漏掉出错原因。
+
+仍未迁移：**交互式终端（`exec_start(socket=True)`）**。
+它要绕过 `http.client` 拿回被劫持的 socket，现在会明确抛 501 而不是给半截功能。
+
+换句话说：`api` 现在是「试运行档」，用来在真机上验证同一个引擎、两条路径给出的结果是否一致；等终端迁完、
+全部 e2e 在两种模式下都绿了，默认值才会翻过来。
 
 如果只想验证 exec 这条路：把 `SANDBOX_DOCKER_CLIENT=api` 打上，然后跑一次控制台里的命令（比如 `uname -a`）
 和一次文件上传/下载，看返回与 `sdk` 档是否一致；不一致时把 `SANDBOX_DOCKER_CLIENT=sdk` 改回来即可，数据不受影响。

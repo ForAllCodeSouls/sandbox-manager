@@ -48,7 +48,8 @@ CONTAINERS = [
     {"Id": "dead" * 8, "Names": ["/sbx-idle-zzzz"], "State": "exited",
      "Labels": {"app.sandbox.managed": "true"}, "Image": "sandbox-runtime:latest"},
 ]
-IMAGES = [{"Id": "sha256:aa", "RepoTags": ["sandbox-runtime:latest"]},
+IMAGES = [{"Id": "sha256:aa", "RepoTags": ["sandbox-runtime:latest"],
+           "RepoDigests": ["sandbox-runtime@sha256:l0cal0"]},
           {"Id": "sha256:bb", "RepoTags": ["<none>:<none>"]}]
 VOLUMES = {"Volumes": [{"Name": "sbx-1-data"}, {"Name": "sbx-2-data"}]}
 NETWORKS = [{"Name": "sandbox-net"}, {"Name": "sbx-net-1"}]
@@ -205,6 +206,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(404, {"message": "network absent not found"})
             return self._reply(200, {"Name": parts[1], "Id": "net0a1b2c",
                                      "Driver": "bridge", "Internal": True})
+        if len(parts) == 3 and parts[0] == "distribution" and parts[2] == "json":
+            if "nodist" in parts[1]:
+                return self._reply(404, {"message": "manifest for nodist:1 not found"})
+            return self._reply(200, {
+                "Descriptor": {"mediaType": "application/vnd.oci.image.index.v1+json",
+                               "digest": "sha256:regis7ry"},
+                "Platforms": [{"architecture": "amd64", "os": "linux"}]})
         if len(parts) == 3 and parts[0] == "exec":
             if parts[2] == "start":
                 _ = self._read_body()
@@ -507,6 +515,50 @@ def main() -> int:
         check("images.remove passes force/noprune",
               client.images.remove("sandbox-runtime:latest", noprune=True) is not None
               and "noprune=1" in [s for k, s in Handler.seen if k == "IMAGE-REMOVE"][-1])
+
+        # --- stage 2: digests without a pull, and the update path's shapes ---
+        pulls_before = len([s for k, s in Handler.seen if k == "POST" and "/images/create" in s])
+        check("registry: the digest is read off /distribution, not a pull",
+              api.image_registry_data("alpine:3.20") == "sha256:regis7ry")
+        check("registry: no layer download was triggered",
+              len([s for k, s in Handler.seen if k == "POST" and "/images/create" in s])
+              == pulls_before)
+        exc = _boom(lambda: api.image_registry_data("nodist:1"))
+        check("registry: an unknown manifest is NotFound",
+              isinstance(exc, dockerapi.NotFound), repr(exc))
+
+        reg = client.images.get_registry_data("sandbox-runtime:latest")
+        check("facade: get_registry_data exposes the digest as .id like docker-py",
+              reg.id == "sha256:regis7ry", reg.id)
+        check("facade: get_registry_data also answers RepoDigests, so both readers agree",
+              reg.attrs["RepoDigests"] == ["sandbox-runtime:latest@sha256:regis7ry"], reg.attrs)
+
+        image = client.images.get("sandbox-runtime:latest")
+        check("facade: images.get carries attrs, not a bare summary dict",
+              isinstance(image.attrs, dict) and image.attrs.get("Id") == "sha256:aa",
+              getattr(image, "attrs", None))
+        check("facade: images.get reads RepoDigests for the local digest check",
+              image.attrs.get("RepoDigests") == ["sandbox-runtime@sha256:l0cal0"], image.attrs)
+        check("facade: images.get accepts an id prefix",
+              client.images.get("sha256:aa").id == "sha256:aa")
+        exc = _boom(lambda: client.images.get("nothing:0"))
+        check("facade: images.get on an absent ref is NotFound",
+              isinstance(exc, dockercompat.NotFound), repr(exc))
+
+        client.containers.create(
+            "sandbox-runtime:latest", name="helper-1", entrypoint=["bash", "-lc", "true"],
+            volumes_from=["sbx-1-data"], remove=True, user="root", network_mode="none")
+        created = json.loads([s for k, s in Handler.seen if k == "CREATE"][-1])
+        host = created["HostConfig"]
+        check("create: volumes_from maps to HostConfig.VolumesFrom",
+              host.get("VolumesFrom") == ["sbx-1-data"], host.get("VolumesFrom"))
+        check("create: run(remove=True) maps to AutoRemove so the daemon cleans up",
+              host.get("AutoRemove") is True, host.get("AutoRemove"))
+
+        _ = inspected.logs()
+        check("logs: the default tail means all, the way docker-py does it",
+              "tail=all" in [s for k, s in Handler.seen if "/logs" in s][-1],
+              [s for k, s in Handler.seen if "/logs" in s][-1])
 
         volume = client.volumes.create(name="sbx-home", labels={"app.sandbox.managed": "true"})
         check("volumes: create returns the named volume", volume.name == "sbx-home", volume.name)

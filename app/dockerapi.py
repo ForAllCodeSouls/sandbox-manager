@@ -180,7 +180,8 @@ class DockerAPI:
         return self._json("GET", f"/containers/{urllib.parse.quote(name)}/json") or {}
 
     def logs(self, name: str, tail: int = 200, timestamps: bool = False) -> str:
-        query = {"stdout": "1", "stderr": "1", "tail": str(tail)}
+        query = {"stdout": "1", "stderr": "1",
+                 "tail": "all" if int(tail) < 0 else str(int(tail))}
         if timestamps:
             query["timestamps"] = "1"
         status, raw, _ = self._request(
@@ -312,6 +313,26 @@ class DockerAPI:
         finally:
             conn.close()
         return ref if ":" in ref else f"{ref}:latest"
+
+    def image_registry_data(self, ref: str) -> str:
+        """The digest the registry currently serves, without downloading layers.
+
+        `GET /distribution/{name}/json` is what `docker manifest inspect` uses;
+        it answers "is there a newer build?" for ~1 KB instead of a pull.
+        """
+        status, raw, _ = self._request(
+            "GET", f"/distribution/{urllib.parse.quote(ref, safe=':')}/json")
+        if status == 404:
+            raise NotFound(_error_text(raw) or f"no such image: {ref}")
+        if status >= 400:
+            raise DockerAPIError(_error_text(raw) or f"registry lookup failed ({status})", status)
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            return ""
+        descriptor = data.get("Descriptor") or {}
+        digest = descriptor.get("digest") or data.get("Digest") or ""
+        return str(digest)
 
     def image_remove(self, ref: str, force: bool = False, noprune: bool = False) -> list:
         query = urllib.parse.urlencode({"force": "1" if force else "0",
