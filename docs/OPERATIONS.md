@@ -109,7 +109,22 @@ curl -s $API/api/maintenance/backups -H "Authorization: Bearer $KEY" | jq '.coun
 
 `audit/verify` 里 `legacy` 是哈希链上线前的历史行数，正常；`ok=false` 才说明库被外部改过。
 
-### 4.3 演练建议
+### 4.3 审计 JSONL 的文件名是合同
+
+`SANDBOX_AUDIT_JSONL`（默认 `/data/audit.jsonl`）按 `SANDBOX_AUDIT_JSONL_MAX_BYTES`（默认 32 MiB）滚动成
+`.1` … `.4`，最旧的被丢掉，所以磁盘占用上界是 5 份。出事后大家会 `tail -f` 第一个路径，因此有两件事 1.9.10 之前是坏的：
+
+- **滚动之后 `/data/audit.jsonl` 必须还在**。旧实现在改名之后继续用同一个追加句柄写，新行全进了 `.1`，
+  `audit.jsonl` 反而消失，而且下一次尺寸检查直接失败 → 再也不会滚动，`.1` 一直涨。现在滚动完就关句柄重开。
+- **文件被删掉/被外部 logrotate 移走时，进程自己重建**。不用重启，下一次写就把文件建回来。
+
+自查一行就够：
+
+```bash
+ls -l /data/audit.jsonl*        # 应看到 audit.jsonl + 若干 .1 .2 .3 .4，每个都不超过上限
+```
+
+### 4.4 演练建议
 
 每季度做一次：起一台临时机器 → 用最新 bundle 恢复 → 建一个沙箱 → 跑 `echo ok` → 销毁。全程 10 分钟，能提前发现“备份在但恢复不了”的问题。
 

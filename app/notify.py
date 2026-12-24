@@ -40,19 +40,57 @@ _ALERT_COOLDOWN = 1800.0
 _last_alert: dict[str, float] = {}
 _last_alert_lock = threading.Lock()
 
+# The table is keyed by dedupe bucket, and drift buckets by "the set of victims",
+# so on a box where containers keep dying the table would collect one row per
+# incident for the lifetime of the process — a slow leak in the one code path
+# that runs when things are already going wrong.
+_ALERT_TABLE_MAX = 256
+
+
+def _prune_alerts_locked(now: float) -> None:
+    """Drop buckets that are past their cooldown, so they cannot grow forever.
+
+    A row older than the cooldown is indistinguishable from a missing row: the
+    next call passes the throttle either way. Called with ``_last_alert_lock``.
+    """
+    if len(_last_alert) <= _ALERT_TABLE_MAX:
+        return
+    cutoff = now - _ALERT_COOLDOWN
+    for key in [k for k, at in _last_alert.items() if at < cutoff]:
+        _last_alert.pop(key, None)
+
 
 # ---------------------------------------------------------------- audit trail
 
 
-def _rotate(path: Path) -> None:
-    """Size-based rotation keeping .1 .. .4, oldest dropped."""
-    if config.AUDIT_JSONL_MAX_BYTES <= 0:
-        return
+def _file_state(path: Path) -> str:
+    """Whether the trail needs rotating, re-opening, or nothing.
+
+    Three answers, because the caller has to act differently:
+
+    * ``"rotate"`` — the file is over the cap and has to be renamed.
+    * ``"reopen"`` — the file we remember is gone (deleted by hand, moved by an
+      external log shifter). The handle still points at the unnamed inode, so
+      every later row would go to a file nobody can open; re-open instead.
+    * ``"keep"`` — nothing to do.
+    """
     try:
-        if path.stat().st_size < config.AUDIT_JSONL_MAX_BYTES:
-            return
+        size = path.stat().st_size
+    except FileNotFoundError:
+        return "reopen"
     except OSError:
-        return
+        return "keep"
+    if config.AUDIT_JSONL_MAX_BYTES > 0 and size >= config.AUDIT_JSONL_MAX_BYTES:
+        return "rotate"
+    return "keep"
+
+
+def _rotate_files(path: Path) -> bool:
+    """Rename the trail to ``.1``, sliding ``.1``–``.4`` and dropping the oldest.
+
+    The caller MUST have closed the append handle first: on Windows a file that
+    is still open cannot be renamed, so rotation would fail there every time.
+    """
     try:
         if path.with_name(path.name + ".4").exists():
             path.with_name(path.name + ".4").unlink()
@@ -64,6 +102,8 @@ def _rotate(path: Path) -> None:
         path.replace(path.with_name(path.name + ".1"))
     except OSError:
         log.debug("audit rotation failed", exc_info=True)
+        return False
+    return True
 
 
 class _AuditHandle:
@@ -75,6 +115,16 @@ class _AuditHandle:
 _HANDLE = _AuditHandle()
 
 
+def _close_handle() -> None:
+    """Close the append handle, if any. Never raises."""
+    handle, _HANDLE.fh = _HANDLE.fh, None
+    if handle is not None:
+        try:
+            handle.close()
+        except OSError:
+            log.debug("cannot close the audit handle", exc_info=True)
+
+
 def record_audit(row: dict) -> None:
     """Append the row to the JSONL trail and queue it for the sink."""
     if not config.AUDIT_JSONL_PATH:
@@ -84,7 +134,19 @@ def record_audit(row: dict) -> None:
         path = Path(config.AUDIT_JSONL_PATH)
         path.parent.mkdir(parents=True, exist_ok=True)
         with _FILE_LOCK:
-            _rotate(path)
+            state = _file_state(path)
+            if state != "keep":
+                # Close first, always. Two reasons, both learned the hard way:
+                # renaming a file does not re-open the descriptor we already
+                # hold, so new rows would keep landing in the file that just
+                # became ``.1`` and ``audit.jsonl`` would vanish; and on Windows
+                # an open file cannot be renamed at all, so rotation would fail
+                # every single time. The trail is the thing nobody looks at
+                # until there is an incident, so this has to be right rather
+                # than merely quiet.
+                _close_handle()
+            if state == "rotate":
+                _rotate_files(path)
             if _HANDLE.fh is None:
                 _HANDLE.fh = path.open("a", encoding="utf-8")
             _HANDLE.fh.write(line + "\n")
@@ -93,7 +155,7 @@ def record_audit(row: dict) -> None:
             _HANDLE.fh.flush()
     except OSError:
         log.debug("cannot append to %s", config.AUDIT_JSONL_PATH, exc_info=True)
-        _HANDLE.fh = None
+        _close_handle()
     if config.AUDIT_SINK:
         try:
             _audit_queue.put_nowait(row)
@@ -129,9 +191,15 @@ def alert(event: str, dedupe_key: Optional[str] = None, **fields: Any) -> None:
         if now - _last_alert.get(key, 0.0) < _ALERT_COOLDOWN:
             return
         _last_alert[key] = now
+        _prune_alerts_locked(now)
     try:
         _alert_queue.put_nowait(payload)
     except queue.Full:
+        # Stamping the bucket before the enqueue is what stops two threads from
+        # both firing the same alert; but a dropped alert must not also buy 30
+        # minutes of silence, so hand the bucket back and let the next tick try.
+        with _last_alert_lock:
+            _last_alert.pop(key, None)
         log.debug("alert queue is full, dropping %s", event)
 
 
