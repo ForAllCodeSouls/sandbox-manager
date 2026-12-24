@@ -60,7 +60,7 @@ class StubContainer:
     def exec_run(self, cmd, user="", workdir=None, **_kwargs):
         self.calls.append(list(cmd))
         if self.boom:
-            from docker.errors import APIError
+            from app.dockerapi import DockerAPIError as APIError
 
             raise APIError("exec refused")
         return SimpleNamespace(exit_code=self.code, output=self.output)

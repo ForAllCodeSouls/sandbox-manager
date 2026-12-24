@@ -1,9 +1,11 @@
 """Talk to dockerd over its unix socket with nothing but the standard library.
 
-Why this exists: `docker` pulls in requests + urllib3, which is most of the
-image's third-party weight and 6-10 MB of RSS once imported — for what is, from
-our side, a handful of HTTP calls on a unix socket plus JSON we already know the
-shape of. This module is that transport, self-contained and dependency-free.
+Why this exists: `docker` pulled in requests + urllib3 + charset-normalizer,
+which was most of the image's third-party weight and several MB of RSS once
+imported — for what is, from our side, a handful of HTTP calls on a unix socket
+plus JSON we already know the shape of. Since 1.8.6 this module is the only
+transport and the SDK is no longer installed; `docs/FOOTPRINT.md` has the
+measured numbers.
 
 It is deliberately narrow. It knows the endpoints the manager actually uses and
 returns plain dicts, never SDK objects, so nothing here can silently grow a
@@ -267,11 +269,31 @@ class DockerAPI:
     def info(self) -> dict:
         return self._json("GET", "/info") or {}
 
+    @staticmethod
+    def _filter_query(filters: Optional[dict]) -> str:
+        """Encode a `filters` query parameter the way the engine wants it.
+
+        The engine's wire format is `{"key": ["value", ...]}` — every value is a
+        list of strings. docker-py silently accepted `{"dangling": True}` and
+        `{"label": "a=b"}` and normalised them on the way out; we have to do the
+        same, or the daemon answers 500 for a filter it cannot parse.
+        """
+        if not filters:
+            return ""
+        flat: dict[str, list[str]] = {}
+        for key, value in filters.items():
+            if isinstance(value, (list, tuple, set)):
+                flat[str(key)] = [str(v) for v in value]
+            else:
+                flat[str(key)] = [("true" if value is True else
+                                   "false" if value is False else str(value))]
+        return json.dumps(flat, separators=(",", ":"))
+
     def containers(self, all: bool = True, filters: Optional[dict] = None,
                    limit: Optional[int] = None) -> list[dict]:
         query: dict[str, str] = {"all": "1" if all else "0"}
         if filters:
-            query["filters"] = json.dumps(filters, separators=(",", ":"))
+            query["filters"] = self._filter_query(filters)
         if limit is not None:
             query["limit"] = str(limit)
         return self._json("GET", "/containers/json?" + urllib.parse.urlencode(query)) or []
@@ -300,13 +322,13 @@ class DockerAPI:
     def images(self, all: bool = False, filters: Optional[dict] = None) -> list[dict]:
         query: dict[str, str] = {"all": "1" if all else "0"}
         if filters:
-            query["filters"] = json.dumps(filters, separators=(",", ":"))
+            query["filters"] = self._filter_query(filters)
         return self._json("GET", "/images/json?" + urllib.parse.urlencode(query)) or []
 
     def volumes(self, filters: Optional[dict] = None) -> list[dict]:
         query = {}
         if filters:
-            query["filters"] = json.dumps(filters, separators=(",", ":"))
+            query["filters"] = self._filter_query(filters)
         suffix = ("?" + urllib.parse.urlencode(query)) if query else ""
         body = self._json("GET", "/volumes" + suffix) or {}
         return body.get("Volumes") or []
@@ -314,7 +336,7 @@ class DockerAPI:
     def networks(self, filters: Optional[dict] = None) -> list[dict]:
         query = {}
         if filters:
-            query["filters"] = json.dumps(filters, separators=(",", ":"))
+            query["filters"] = self._filter_query(filters)
         suffix = ("?" + urllib.parse.urlencode(query)) if query else ""
         return self._json("GET", "/networks" + suffix) or []
 
@@ -371,8 +393,13 @@ class DockerAPI:
         except ValueError as exc:
             raise DockerAPIError("docker sent non-JSON for wait", 502) from exc
 
-    def _simple(self, method: str, path: str) -> bool:
-        status, raw, _ = self._request(method, path)
+    def _simple(self, method: str, path: str, body: Any = None) -> bool:
+        payload = None
+        headers = None
+        if body is not None:
+            payload = json.dumps(body).encode()
+            headers = {"Content-Type": "application/json"}
+        status, raw, _ = self._request(method, path, payload, headers)
         if status == 404:
             raise NotFound(_error_text(raw) or "no such object")
         if status == 409:
@@ -434,6 +461,14 @@ class DockerAPI:
         digest = descriptor.get("digest") or data.get("Digest") or ""
         return str(digest)
 
+    def image_prune(self, filters: Optional[dict] = None) -> dict:
+        """`docker image prune`: the engine decides what is dangling; we pass the
+        filter through and return its report (`ImagesDeleted`, `SpaceReclaimed`)."""
+        suffix = ""
+        if filters:
+            suffix = "?" + urllib.parse.urlencode({"filters": self._filter_query(filters)})
+        return self._json("POST", "/images/prune" + suffix) or {}
+
     def image_remove(self, ref: str, force: bool = False, noprune: bool = False) -> list:
         query = urllib.parse.urlencode({"force": "1" if force else "0",
                                         "noprune": "1" if noprune else "0"})
@@ -465,6 +500,11 @@ class DockerAPI:
 
     def network(self, name: str) -> dict:
         return self._json("GET", f"/networks/{urllib.parse.quote(name)}") or {}
+
+    def network_connect(self, name: str, container: str) -> bool:
+        """Join an existing container to a network (used by the port proxy)."""
+        return self._simple("POST", f"/networks/{urllib.parse.quote(name)}/connect",
+                            {"Container": container})
 
     # --- exec --------------------------------------------------------------
     def exec_create(self, container: str, cmd: list[str], stdin: bool = False,
@@ -567,7 +607,7 @@ class DockerAPI:
         return HijackedSocket(raw, leftover, path)
 
     def exec_start(self, exec_id: str, stream: bool = True, demux: bool = True,
-                   socket: bool = False, tty: bool = False):
+                   socket: bool = False, tty: bool = False) -> Any:
         """SDK-shaped `exec_start`; `socket=True` returns the hijacked tty."""
         if socket:
             return self.exec_attach(exec_id, tty=tty)

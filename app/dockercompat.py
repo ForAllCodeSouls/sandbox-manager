@@ -5,10 +5,9 @@ pulls all live here, on top of `app/dockerapi.py`. Anything else raises instead
 of guessing — a half-migrated client that silently returns the wrong shape is
 worse than one that says "not migrated yet".
 
-This module is also where the two exception families meet. `sandbox`,
-`snapshots` and `update` all catch engine failures; they must behave the same
-whether the caller ended up with the SDK or with us, so they catch the two
-tuples defined below rather than `docker.errors` directly.
+This module is also where the engine's exception surface is defined. `sandbox`,
+`snapshots` and `update` catch the two tuples below, never a concrete class, so
+the shape of a failure stays one thing even if the transport changes.
 """
 
 from __future__ import annotations
@@ -22,22 +21,11 @@ __all__ = [
     "NOT_FOUND_ERRORS", "NotFound",
 ]
 
-# The SDK is still a dependency until the interactive terminal and the last
-# orchestrations move; guard the import so this module keeps working after it
-# is deleted from requirements.lock.
-try:  # pragma: no cover - exercised by whichever install is present
-    from docker.errors import APIError as _SDKAPIError
-    from docker.errors import DockerException as _SDKDockerError
-    from docker.errors import NotFound as _SDKNotFound
-
-    _SDK_ENGINE: tuple = (_SDKDockerError, _SDKAPIError)
-    _SDK_NOT_FOUND: tuple = (_SDKNotFound,)
-except Exception:  # noqa: BLE001 - the SDK being absent is a supported state
-    _SDK_ENGINE = ()
-    _SDK_NOT_FOUND = ()
-
-ENGINE_ERRORS: tuple = _SDK_ENGINE + (DockerAPIError,)
-NOT_FOUND_ERRORS: tuple = _SDK_NOT_FOUND + (NotFound,)
+# Since 1.8.6 there is one engine client, so there is one family per case.
+# Callers keep catching the tuples (never a concrete class) because that is what
+# makes the call sites transport-agnostic.
+ENGINE_ERRORS: tuple = (DockerAPIError,)
+NOT_FOUND_ERRORS: tuple = (NotFound,)
 
 
 def _pick_labels(attrs: dict) -> dict:
@@ -70,7 +58,7 @@ def _pick_name(attrs: dict) -> str:
 
 
 class Container:
-    """The SDK container surface, read-only plus exec/archive."""
+    """The container surface `sandbox.py` expects, shaped like docker-py's."""
 
     def __init__(self, attrs: dict, api: Optional[DockerAPI] = None) -> None:
         self.attrs: dict = attrs
@@ -320,8 +308,12 @@ def _create_payload(image: str, command: Any, kwargs: dict) -> tuple[dict, Optio
         host["SecurityOpt"] = list(kwargs["security_opt"])
     if kwargs.get("log_config"):
         cfg = kwargs["log_config"]
-        host["LogConfig"] = {"Type": cfg.get("type", "json-file"),
-                             "Config": dict(cfg.get("config") or {})}
+        # docker-py's LogConfig is a dict with capitalised keys; a plain dict is
+        # what we ask for now that the SDK is gone, so read both.
+        host["LogConfig"] = {
+            "Type": cfg.get("type") or cfg.get("Type") or "json-file",
+            "Config": dict(cfg.get("config") or cfg.get("Config") or {}),
+        }
     if kwargs.get("network_mode"):
         host["NetworkMode"] = kwargs["network_mode"]
     elif kwargs.get("network"):
@@ -365,10 +357,24 @@ class _Images:
         self._api = api
 
     def list(self, all: bool = False, name: Optional[str] = None,
-             filters: Optional[dict] = None, **kwargs: Any) -> list[dict]:
-        if kwargs or name:
-            raise DockerAPIError("images.list(name=...) is not migrated yet", 501)
-        return self._api.images(all=all, filters=filters)
+             filters: Optional[dict] = None, **kwargs: Any) -> list[_Image]:
+        if kwargs:
+            raise DockerAPIError(
+                f"images.list({', '.join(kwargs)}) is not migrated to the api client yet", 501)
+        rows = self._api.images(all=all, filters=filters)
+        if name:
+            # docker-py's `name=` is a client-side match on the repo part of a tag.
+            repo = name.rsplit(":", 1)[0] if ":" in name.rsplit("/", 1)[-1] else name
+            rows = [r for r in rows
+                    if any(t == name or t.rsplit(":", 1)[0] == repo
+                           for t in (r.get("RepoTags") or []))]
+        return [_Image.from_attrs(row, self._api) for row in rows]
+
+    def prune(self, filters: Optional[dict] = None, **kwargs: Any) -> dict:
+        if kwargs:
+            raise DockerAPIError(
+                f"images.prune({', '.join(kwargs)}) is not migrated to the api client yet", 501)
+        return self._api.image_prune(filters=filters)
 
     def pull(self, ref: str, tag: Optional[str] = None, **kwargs: Any) -> "_Image":
         if kwargs:
@@ -455,10 +461,11 @@ class _Volumes:
     def __init__(self, api: DockerAPI) -> None:
         self._api = api
 
-    def list(self, filters: Optional[dict] = None, **kwargs: Any) -> list[dict]:
+    def list(self, filters: Optional[dict] = None, **kwargs: Any) -> list[_Volume]:
         if kwargs:
             raise DockerAPIError("volumes.list() options are not migrated yet", 501)
-        return self._api.volumes(filters=filters)
+        # Objects, not rows: callers read `.attrs`/`.name` and call `.remove()`.
+        return [_Volume(row, self._api) for row in self._api.volumes(filters=filters)]
 
     def create(self, name: Optional[str] = None, labels: Optional[dict] = None,
                driver: Optional[str] = None, **kwargs: Any) -> _Volume:
@@ -490,6 +497,10 @@ class _Network:
     def remove(self) -> None:
         self._api.network_remove(self.name)
 
+    def connect(self, container: Any) -> None:
+        cid = getattr(container, "id", container)
+        self._api.network_connect(self.name, str(cid))
+
     def reload(self) -> None:
         self.attrs = self._api.network(self.name)
 
@@ -499,10 +510,16 @@ class _Networks:
         self._api = api
 
     def list(self, names: Optional[list[str]] = None, filters: Optional[dict] = None,
-             **kwargs: Any) -> list[dict]:
+             **kwargs: Any) -> list[_Network]:
+        if kwargs:
+            raise DockerAPIError("networks.list() options are not migrated yet", 501)
+        rows = self._api.networks(filters=filters)
+        # docker-py's `names=` is a client-side filter over the same listing.
         if names:
-            raise DockerAPIError("networks.list(names=...) is not migrated yet", 501)
-        return self._api.networks(filters=filters)
+            wanted = set(names)
+            rows = [r for r in rows
+                    if r.get("Name") in wanted or str(r.get("Id", ""))[:12] in wanted]
+        return [_Network(row, self._api) for row in rows]
 
     def create(self, name: str, driver: str = "bridge", internal: bool = False,
                labels: Optional[dict] = None, **kwargs: Any) -> _Network:

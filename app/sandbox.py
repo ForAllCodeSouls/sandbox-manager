@@ -30,9 +30,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-import docker
-from docker.errors import DockerException, ImageNotFound
-from docker.types import LogConfig
 from . import auth, config, dockercompat, harden, notify, snapshots, terminal, update
 from .models import CreateSandboxRequest, SandboxInfo, SandboxPublic, SshInfo
 from .store import Store
@@ -67,7 +64,7 @@ TMPFS = {
 
 # Every sandbox container keeps at most 3x10 MiB of stdout/stderr; without this
 # one `print` loop can fill /var/lib/docker and take the host down.
-LOG_CONFIG = LogConfig(type="json-file", config={"max-size": "10m", "max-file": "3"})
+LOG_CONFIG = {"type": "json-file", "config": {"max-size": "10m", "max-file": "3"}}
 
 
 ALLOWED_ROOTS = ("/workspace", "/home/sandbox")
@@ -263,7 +260,7 @@ def _live_members(manager: "SandboxManager", container) -> tuple[set[str], bool]
 
 class SandboxManager:
     def __init__(self) -> None:
-        self._client: Optional[docker.DockerClient] = None
+        self._client: Optional[dockercompat.ApiClient] = None
         self._store: Optional[Store] = None
         self._gc_task: Optional[asyncio.Task] = None
         self._cwd: dict[str, str] = {}
@@ -281,15 +278,14 @@ class SandboxManager:
     # ---------------------------------------------------------------- infra
 
     @property
-    def client(self) -> docker.DockerClient:
+    def client(self) -> dockercompat.ApiClient:
         if self._client is None:
-            if config.DOCKER_CLIENT == "api":
-                # Opt-in until every write path is migrated (docs/ROADMAP.md
-                # P2-6). The facade raises on anything it does not implement,
-                # so a half-migrated call fails loudly instead of silently.
-                self._client = dockercompat.ApiClient(base_url=config.DOCKER_HOST)
-            else:
-                self._client = docker.DockerClient(base_url=config.DOCKER_HOST)
+            # One client since 1.8.6: `app/dockerapi.py` speaks the engine's
+            # HTTP API over AF_UNIX directly, and `dockercompat` gives it the
+            # handful of docker-py shapes the rest of this file still speaks.
+            # Anything the facade has not implemented raises a 501 instead of
+            # returning a wrong answer.
+            self._client = dockercompat.ApiClient(base_url=config.DOCKER_HOST)
         return self._client
 
     @property
@@ -304,7 +300,7 @@ class SandboxManager:
         """Validate docker access, reconcile leftovers, clean orphan volumes."""
         try:
             self.client.ping()
-        except DockerException as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"docker unreachable: {scrub(exc)}", 500) from exc
         self._reconcile()
         self._sweep_orphan_containers()
@@ -408,7 +404,7 @@ class SandboxManager:
                 owner = (volume.attrs.get("Labels") or {}).get(SANDBOX_LABEL)
                 if owner and owner not in live:
                     orphan_volumes.append(volume.name)
-        except DockerException as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot inspect the docker engine: {scrub(exc)}", 500) from exc
         report = {
             "checked_at": time.time(),
@@ -465,9 +461,10 @@ class SandboxManager:
         try:
             self.client.images.get(ref)
             present = True
-        except ImageNotFound:
+        except NOT_FOUND_ERRORS:
+            # "no such image" — the only not-found this probe can hit.
             present = False
-        except DockerException as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot talk to the docker engine: {scrub(exc)}", 500) from exc
 
         # A local copy of a moving tag can be arbitrarily stale — that is how an
@@ -496,7 +493,7 @@ class SandboxManager:
             log.info("pulling sandbox image %s", ref)
             try:
                 self.client.images.pull(ref)
-            except DockerException as exc:
+            except ENGINE_ERRORS as exc:
                 if present:
                     log.warning("could not refresh %s, using the local copy: %s", ref, scrub(exc))
                     self._pull_at[ref] = time.time()
@@ -560,7 +557,7 @@ class SandboxManager:
             raise SandboxError(
                 f"container for sandbox {record['id']} no longer exists", 404
             ) from exc
-        except DockerException as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot reach container: {scrub(exc)}", 500) from exc
 
         if container.status == "running":
@@ -615,7 +612,7 @@ class SandboxManager:
                 container.stop(timeout=10)
             except NOT_FOUND_ERRORS:
                 continue
-            except DockerException as exc:
+            except ENGINE_ERRORS as exc:
                 log.warning("idle stop failed for %s: %s", sid, scrub(exc))
                 continue
             self.store.mark_idle_stopped(sid, now)
@@ -1879,7 +1876,7 @@ class SandboxManager:
         info = {}
         try:
             info = self.client.info() or {}
-        except DockerException as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"docker info failed: {scrub(exc)}", 500) from exc
         sandboxes = self.store.list()
         running = 0
@@ -2505,7 +2502,7 @@ class SandboxManager:
                         result = self.client.images.prune(filters={"dangling": True})
                         deleted_images = len(result.get("ImagesDeleted") or [])
                         freed = int(result.get("SpaceReclaimed") or 0)
-                    except DockerException as exc:
+                    except ENGINE_ERRORS as exc:
                         log.warning("image prune failed: %s", scrub(exc))
                     for tag in stale_tags:
                         try:

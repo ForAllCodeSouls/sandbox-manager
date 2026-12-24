@@ -6,7 +6,7 @@
 审计范围：`app/`（FastAPI 后端）、`app/static/`（原生前端）、`scripts/sandboxctl.py`、`tests/`、
 `docker-compose.yml` / `compose.dockge.yaml` / `app/compose.template.yaml`。
 
-最近一次审计：1.7.0（第十五批）。工作方式：逐文件读实现 + 对每条假设写一个能失败的用例，
+最近一次审计：1.8.6（删 `docker` 依赖当轮，见第 8 节；上一轮功能性审计 1.7.0 第十五批）。工作方式：逐文件读实现 + 对每条假设写一个能失败的用例，
 而不是只看 lint 输出。
 
 ---
@@ -209,3 +209,32 @@ SANDBOX_API_KEY=test-key python3 tests/test_job_resume.py
 # 三个静态检查（CI 同款）
 ruff check app tests && python3 -m py_compile app/*.py && node --check app/static/app.js
 ```
+
+## 8. 1.8.6 迁移审计：SDK 替我们兜过的那部分语义
+
+1.8.0–1.8.5 的写法有个共同点：默认值还是 `sdk`，所以只要哪条调用在 `api` 档没说通，
+线上跑的是 SDK，问题看不见。1.8.6 把默认翻成 `api`、并把 `docker` 包删掉之后，这些「一直存在、
+一直被兜住」的差集才暴露出来。这一节的每一条都是**先看到现象、再定位到语义差、再补用例**。
+
+| 编号 | 严重度 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| D-01 | 高 | 已修（1.8.6） | 端口反代要 `network.connect(container)`，门面里没有 → `AttributeError`，而调用点只 `except NOT_FOUND_ERRORS`，等于把反代整条打挂 |
+| D-02 | 高 | 已修（1.8.6） | `networks.list(names=[…])` 抛 501，而 `_ensure_shared_network()` 每个建沙箱的请求都会走它 |
+| D-03 | 高 | 已修（1.8.6） | `volumes.list()` / `images.list()` / `networks.list()` 返回裸 dict，调用点读 `.attrs` / `.name` / `.remove()` → GC 与运行时清理直接崩 |
+| D-04 | 中 | 已修（1.8.6） | `images.prune(filters=…)` 未迁移 → 维护页「清悬空镜像」501 |
+| D-05 | 中 | 已修（1.8.6） | `filters` 查询参数语义差：docker 要 `{"key": ["value"]}`，我们原样 `json.dumps`，`{"dangling": true}` 与 `{"label": "a=b"}` 都会被 daemon 拒 |
+| D-06 | 中 | 已修（1.8.6） | `log_config` 只认小写 `type/config` 键，docker-py 的 `LogConfig` 是大写 `Type/Config` → 容器的 `max-size`/`max-file` 其实一直没生效（1.8.3 引入，SDK 档掩盖） |
+| D-07 | 低 | 接受 | pyright 剩 15 个类型告警（`oidc` 的 `float()` 入参、`notify` 的句柄可空、`PtySession.on_close` 赋值），都不是运行期缺陷，pyright 不在 CI 门禁里；1.8.5 基线是 18 errors + 6 warnings，现在是 15 + 1 |
+
+**它们为什么能活八版**：`tests/fake_docker.py` 是照 SDK 的形状写的（`list()` 返回对象、`prune` 存在、
+`connect` 存在），e2e 注入的是它，所以 e2e 一直在验证「SDK 语义」而不是「我们的客户端」。这不是 fake 写错了，
+而是它**只能**验证到接口这一层；真语义只能靠 `tests/test_dockerapi.py` 那套真 UDS 契约用例，而它到 1.8.5
+为止只覆盖了「我们主动迁移过的调用」。
+
+**加固方式（已落地）**：契约用例按 `app/sandbox.py` 的**真实调用形状**补齐——`volumes.list(filters={"label": "…"})`
+返回对象、`images.list(name=repo)` 走客户端匹配、`images.prune` 报 `SpaceReclaimed`、`networks.list(names=[…])`、
+`networks.get(...).connect(id)`、以及 `exec_start(stream=True, demux=True)`（exec 路径用的正是这一组参数）。
+现在契约 125 条，任何一条再被「简化」成返回裸 dict 都会红。
+
+**复核方法**：`grep -rn "import docker" app tests scripts` 必须为空；`./.venv-nodeck/bin/python tests/test_dockerapi.py`
+（一个没装 docker 的 venv）必须全绿；再对照 `/api/info` 的 `docker_client` 与 `version` 确认线上跑的是 1.8.6。
