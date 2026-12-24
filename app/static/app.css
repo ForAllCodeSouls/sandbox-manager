@@ -418,6 +418,67 @@
   .stat-table .bar-mini i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--violet)); }
   .stat-table tr.jobs-head td { color: var(--dim); font-size: 11px; letter-spacing: 0.06em; padding-bottom: 2px; border-bottom-color: transparent; }
 
+  /* file browser (1.7.1): crumbs + toolbar + a real table with a fixed grid */
+  .crumbs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; margin: 6px 0 8px; }
+  .crumb {
+    font-family: var(--mono); font-size: 12px; padding: 3px 7px; border-radius: 7px;
+    background: transparent; border: 1px solid transparent; color: var(--muted); cursor: pointer;
+  }
+  .crumb:hover { background: var(--glass-strong); color: var(--text); }
+  .crumb.on { color: var(--cyan); border-color: rgba(34, 211, 238, 0.32); background: rgba(34, 211, 238, 0.08); }
+  .crumb-sep { color: var(--dim); font-size: 11px; }
+
+  .filebar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .filebar #lsPath { flex: 1 1 180px; min-width: 0; width: auto; height: 32px; padding: 5px 9px; font-family: var(--mono); font-size: 12px; }
+  .filebar #fileFilter { flex: 1 1 120px; min-width: 0; width: auto; height: 32px; padding: 5px 9px; font-size: 12.5px; }
+  .filebar select { flex: 0 0 auto; width: auto; height: 32px; padding: 4px 22px 4px 8px; font-size: 12px; border-radius: 9px; }
+  .filebar button { height: 32px; padding: 0 11px; font-size: 12.5px; }
+
+  .ftable-wrap {
+    margin-top: 8px; border: 1px solid var(--line); border-radius: 11px;
+    max-height: 300px; overflow: auto;
+  }
+  .ftable { width: 100%; border-collapse: collapse; }
+  .ftable thead th {
+    position: sticky; top: 0; z-index: 1; background: var(--panel-solid);
+    padding: 6px 10px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.05em;
+    text-transform: uppercase; color: var(--dim); text-align: left;
+    border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  .ftable thead th.fsize, .ftable thead th.fwhen { text-align: right; }
+  .ftable thead th.fact { width: 1%; }
+  .ftable tr.ftrow { cursor: pointer; border-top: 1px solid var(--line); }
+  .ftable tr.ftrow:first-child { border-top: 0; }
+  .ftable tr.ftrow:hover { background: var(--glass-strong); }
+  .ftable tr.ftrow.on { background: rgba(34, 211, 238, 0.10); outline: 1px solid rgba(34, 211, 238, 0.35); outline-offset: -1px; }
+  .ftable tr.ftrow:focus-visible { outline: 2px solid rgba(34, 211, 238, 0.55); outline-offset: -2px; }
+  .ftable td { padding: 7px 10px; font-size: 12.5px; vertical-align: middle; }
+  .ftable td.ficon { width: 22px; color: var(--cyan); font-family: var(--mono); text-align: center; padding-right: 0; }
+  .ftable td.fname {
+    font-family: var(--mono); font-size: 12px; color: var(--text);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0;
+  }
+  .ftable td.fsize { width: 84px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ftable td.fwhen { width: 96px; text-align: right; color: var(--dim); font-size: 11.5px; white-space: nowrap; }
+  .ftable td.fact { width: 1%; white-space: nowrap; text-align: right; }
+  .ftable td.fact button { padding: 2px 7px; font-size: 11px; margin-left: 4px; }
+  .ftable td.ftable-empty { padding: 18px 12px; color: var(--muted); font-size: 12.5px; text-align: center; }
+  .ftable td.ftable-empty.err { color: #f87171; }
+  html[data-theme="light"] .ftable td.ftable-empty.err { color: #b42318; }
+  .danger-text { color: #f87171; }
+  html[data-theme="light"] .danger-text { color: #b42318; }
+
+  @media (max-width: 720px) {
+    .filebar #lsPath { flex: 1 1 auto; min-width: 0; }
+    .filebar #fileFilter { flex: 1 1 110px; order: 2; }
+    .filebar #btnLs { order: 3; }
+    .filebar select { order: 4; }
+    .filebar #btnMkdir { order: 5; }
+    .ftable-wrap { max-height: 230px; }
+    .ftable td.fwhen, .ftable thead th.fwhen { display: none; }
+    .ftable td.fact button.f-ren { display: none; }  /* rename stays desktop-only */
+  }
+
   /* share modal: mint row + the per-link table (1.7.0) */
   .share-mint { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
   .share-mint select, .share-mint input {

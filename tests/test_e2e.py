@@ -1252,6 +1252,26 @@ def main() -> None:
     r = api.get(f"/api/sandboxes/{fsid}/files?path=/workspace&list=true", headers=AUTH)
     check("directory listing returns entries",
           r.status_code == 200 and any(i["name"] == "ten.txt" for i in r.json()["items"]), r.text[:120])
+    # 1.7.1: the console browser renders straight from this payload, so its shape
+    # is a contract now, not an implementation detail.
+    listing = r.json()
+    check("listing echoes the directory it read", isinstance(listing.get("path"), str) and bool(listing["path"].strip()),
+          str(listing)[:120])
+    check("every listing item carries name/type/bytes/mtime",
+          all({"name", "type", "bytes", "mtime"} <= set(i) for i in listing["items"]), str(listing["items"])[:160])
+    check("listing types stay within dir/file/link",
+          all(i["type"] in ("dir", "file", "link") for i in listing["items"]), str(listing["items"])[:160])
+    check("listing sizes and mtimes are ints",
+          all(isinstance(i["bytes"], int) and isinstance(i["mtime"], int) for i in listing["items"]),
+          str(listing["items"])[:160])
+    kinds = [i["type"] == "dir" for i in listing["items"]]
+    check("directories sort ahead of files", kinds == sorted(kinds, reverse=True), str(kinds))
+    check("missing directory is a 404, not a 500",
+          api.get(f"/api/sandboxes/{fsid}/files?path=/workspace/nope-nope&list=true",
+                  headers=AUTH).status_code == 404)
+    check("listing a file is refused",
+          api.get(f"/api/sandboxes/{fsid}/files?path=/workspace/ten.txt&list=true",
+                  headers=AUTH).status_code in (400, 404))
 
     r = api.post("/api/maintenance/backup", headers=AUTH)
     check("database backup is written", r.status_code == 200 and os.path.exists(r.json()["path"]), r.text[:120])
