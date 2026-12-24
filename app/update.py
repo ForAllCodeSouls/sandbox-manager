@@ -22,9 +22,9 @@ import socket
 import time
 from typing import Optional
 
-from docker.errors import DockerException, NotFound
 
 from . import config
+from .dockercompat import ENGINE_ERRORS, NOT_FOUND_ERRORS
 
 log = logging.getLogger("sandbox.update")
 
@@ -50,7 +50,7 @@ def local_digest(client, ref: str) -> str:
     """Digest of the local copy of ``ref``; falls back to the image id."""
     try:
         image = client.images.get(ref)
-    except (NotFound, DockerException):
+    except ENGINE_ERRORS:
         return ""
     attrs = getattr(image, "attrs", {}) or {}
     for repo_digest in attrs.get("RepoDigests") or []:
@@ -65,7 +65,7 @@ def remote_digest(client, ref: str) -> str:
         data = client.images.get_registry_data(ref)
     except AttributeError:  # older docker-py
         return ""
-    except (NotFound, DockerException) as exc:
+    except ENGINE_ERRORS as exc:
         log.debug("registry lookup failed for %s: %s", ref, exc)
         return ""
     return getattr(data, "id", "") or ""
@@ -78,7 +78,7 @@ def _self_container(client):
             continue
         try:
             return client.containers.get(candidate)
-        except (NotFound, DockerException):
+        except ENGINE_ERRORS:
             continue
     return None
 
@@ -121,7 +121,7 @@ def pull(client) -> dict:
     log.info("updating manager image %s", ref)
     try:
         client.images.pull(ref)
-    except DockerException as exc:
+    except ENGINE_ERRORS as exc:
         message = f"pull failed: {exc}"
         _state["last_result"] = message
         return {
@@ -192,7 +192,7 @@ def restart_self(client) -> dict:
             },
             environment={"DOCKER_HOST": "unix:///var/run/docker.sock"},
         )
-    except NotFound:
+    except NOT_FOUND_ERRORS:
         # First run on a host that never had the CLI image cached.
         try:
             client.images.pull("docker:cli")
@@ -201,10 +201,10 @@ def restart_self(client) -> dict:
                                   volumes={"/var/run/docker.sock": {"bind": "/var/run/docker.sock", "mode": "rw"},
                                            workdir: {"bind": workdir, "mode": "rw"}},
                                   environment={"DOCKER_HOST": "unix:///var/run/docker.sock"})
-        except DockerException as exc:
+        except ENGINE_ERRORS as exc:
             log.warning("cannot start the update helper: %s", exc)
             return {"restarted": False, "error": f"helper failed: {exc}"}
-    except DockerException as exc:
+    except ENGINE_ERRORS as exc:
         log.warning("cannot start the update helper: %s", exc)
         return {"restarted": False, "error": f"helper failed: {exc}"}
 

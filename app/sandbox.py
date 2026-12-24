@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Optional
 
 import docker
-from docker.errors import APIError, DockerException, ImageNotFound, NotFound
+from docker.errors import DockerException, ImageNotFound
 from docker.types import LogConfig
 from . import auth, config, dockercompat, harden, notify, snapshots, terminal, update
 from .models import CreateSandboxRequest, SandboxInfo, SandboxPublic, SshInfo
@@ -39,11 +39,11 @@ from .store import Store
 
 log = logging.getLogger("sandbox")
 
-# The api client raises its own exception family; the read paths should not have
-# to care which client is in play, so both are treated alike. Write paths never
-# reach the api client in this release (see app/dockercompat.py).
-NOT_FOUND_ERRORS = (NotFound, dockercompat.NotFound)
-ENGINE_ERRORS = (DockerException, APIError, dockercompat.DockerAPIError)
+# The engine failure surface is defined once, in dockercompat: both the SDK and
+# the api client land in the same two tuples, so callers never branch on which
+# client is in play.
+NOT_FOUND_ERRORS = dockercompat.NOT_FOUND_ERRORS
+ENGINE_ERRORS = dockercompat.ENGINE_ERRORS
 
 MANAGED_LABEL = "sandbox.managed"
 SANDBOX_LABEL = "sandbox.id"

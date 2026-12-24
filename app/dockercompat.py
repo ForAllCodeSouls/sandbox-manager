@@ -1,16 +1,14 @@
-"""A read-only stand-in for the parts of `docker.DockerClient` we actually use.
+"""A stand-in for the parts of `docker.DockerClient` the manager actually uses.
 
-The manager's read paths (`startup` reconcile, `list`, the drift check, status
-probes) only need a handful of SDK behaviours: `.containers.list/get`, `.images
-.list`, `.volumes.list`, `.networks.list`, `.df`, `.info`, `.ping`, and objects
-that expose `.id/.short_id/.name/.status/.labels/.attrs`.
+Read paths, exec/archive, container lifecycle, volumes, networks and image
+pulls all live here, on top of `app/dockerapi.py`. Anything else raises instead
+of guessing — a half-migrated client that silently returns the wrong shape is
+worse than one that says "not migrated yet".
 
-`dockercompat` provides exactly that on top of `app/dockerapi.py`. Anything not
-in that set raises instead of guessing — a half-migrated client that silently
-returns the wrong shape is worse than one that says "not migrated yet".
-
-Selection is `SANDBOX_DOCKER_CLIENT=api` (default stays `sdk` until every write
-path is migrated and the full e2e suite passes on both).
+This module is also where the two exception families meet. `sandbox`,
+`snapshots` and `update` all catch engine failures; they must behave the same
+whether the caller ended up with the SDK or with us, so they catch the two
+tuples defined below rather than `docker.errors` directly.
 """
 
 from __future__ import annotations
@@ -19,7 +17,27 @@ from typing import Any, Optional
 
 from .dockerapi import Conflict, DockerAPI, DockerAPIError, NotFound
 
-__all__ = ["ApiClient", "Container", "Conflict", "DockerAPIError", "NotFound"]
+__all__ = [
+    "ApiClient", "Container", "Conflict", "DockerAPIError", "ENGINE_ERRORS",
+    "NOT_FOUND_ERRORS", "NotFound",
+]
+
+# The SDK is still a dependency until the interactive terminal and the last
+# orchestrations move; guard the import so this module keeps working after it
+# is deleted from requirements.lock.
+try:  # pragma: no cover - exercised by whichever install is present
+    from docker.errors import APIError as _SDKAPIError
+    from docker.errors import DockerException as _SDKDockerError
+    from docker.errors import NotFound as _SDKNotFound
+
+    _SDK_ENGINE: tuple = (_SDKDockerError, _SDKAPIError)
+    _SDK_NOT_FOUND: tuple = (_SDKNotFound,)
+except Exception:  # noqa: BLE001 - the SDK being absent is a supported state
+    _SDK_ENGINE = ()
+    _SDK_NOT_FOUND = ()
+
+ENGINE_ERRORS: tuple = _SDK_ENGINE + (DockerAPIError,)
+NOT_FOUND_ERRORS: tuple = _SDK_NOT_FOUND + (NotFound,)
 
 
 def _pick_labels(attrs: dict) -> dict:
@@ -145,10 +163,12 @@ class Container:
     def get_archive(self, path: str):
         return self._require_api("get_archive").get_archive(self.id, path)
 
-    def logs(self, tail: int = 100, timestamps: bool = False, **kwargs: Any) -> bytes:
+    def logs(self, tail: int = -1, timestamps: bool = False, **kwargs: Any) -> bytes:
         if kwargs:
             raise DockerAPIError(f"logs({', '.join(kwargs)}) is not migrated yet", 501)
-        return self._require_api("logs").logs(self.id, tail=tail, timestamps=timestamps).encode()
+        # docker-py's logs() returns everything by default; -1 means "all".
+        return self._require_api("logs").logs(self.id, tail=tail,
+                                              timestamps=timestamps).encode()
 
     def _require_api(self, what: str) -> DockerAPI:
         if self._api is None:
@@ -269,6 +289,7 @@ def _create_payload(image: str, command: Any, kwargs: dict) -> tuple[dict, Optio
         "mem_limit", "memswap_limit", "nano_cpus", "pids_limit", "read_only", "tmpfs",
         "cap_drop", "cap_add", "security_opt", "log_config", "init", "network",
         "network_mode", "user", "entrypoint", "extra_hosts", "stop_signal",
+        "volumes_from", "remove", "auto_remove",
     }
     if unknown:
         raise DockerAPIError(
@@ -309,6 +330,11 @@ def _create_payload(image: str, command: Any, kwargs: dict) -> tuple[dict, Optio
         extra = kwargs["extra_hosts"]
         host["ExtraHosts"] = ([f"{k}:{v}" for k, v in extra.items()]
                               if isinstance(extra, dict) else list(extra))
+    if kwargs.get("volumes_from"):
+        host["VolumesFrom"] = list(kwargs["volumes_from"])
+    if kwargs.get("remove") or kwargs.get("auto_remove"):
+        # docker-py's run(remove=True) means "let the daemon delete it on exit".
+        host["AutoRemove"] = True
     if kwargs.get("stop_signal"):
         host["StopSignal"] = kwargs["stop_signal"]
 
@@ -358,11 +384,25 @@ class _Images:
                 f"images.remove({', '.join(kwargs)}) is not migrated to the api client yet", 501)
         return self._api.image_remove(image, force=force, noprune=noprune)
 
-    def get(self, name: str) -> dict:
-        rows = self._api.images(filters={"reference": name})
-        if not rows:
-            raise NotFound(f"no such image: {name}")
-        return rows[0]
+    def get(self, name: str) -> "_Image":
+        """Look one image up by reference or id, the way `docker images get` does."""
+        for row in self._api.images():
+            tags = list(row.get("RepoTags") or [])
+            if name in tags or row.get("Id") == name or str(row.get("Id", "")).startswith(name):
+                return _Image.from_attrs(row, self._api)
+        raise NotFound(f"no such image: {name}")
+
+    def get_registry_data(self, ref: str) -> "_Image":
+        """Registry-side digest, no layer download (used by the update check).
+
+        `docker-py` exposes it as `.id`; we keep that name and also answer
+        `.attrs["RepoDigests"]` so both digest readers agree.
+        """
+        digest = self._api.image_registry_data(ref)
+        image = _Image(ref, self._api,
+                       attrs={"RepoDigests": [f"{ref}@{digest}"] if digest else []})
+        image.id = digest
+        return image
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):
@@ -371,14 +411,25 @@ class _Images:
 
 
 class _Image:
-    def __init__(self, ref: str, api: DockerAPI) -> None:
+    def __init__(self, ref: str, api: DockerAPI, attrs: Optional[dict] = None) -> None:
         self.id = ref
         self.short_id = ref.split(":")[-1][:12]
         self.tags = [ref]
+        self.attrs = attrs or {}
         self._api = api
 
+    @classmethod
+    def from_attrs(cls, attrs: dict, api: DockerAPI) -> "_Image":
+        ident = str(attrs.get("Id") or "")
+        tags = list(attrs.get("RepoTags") or [])
+        image = cls(tags[0] if tags else ident, api, attrs=attrs)
+        image.id = ident
+        image.short_id = ident.split(":")[-1][:12]
+        image.tags = tags
+        return image
+
     def __repr__(self) -> str:
-        return f"<Image: {self.tags[0]}>"
+        return f"<Image: {self.tags[0] if self.tags else self.id}>"
 
 
 class _Volume:

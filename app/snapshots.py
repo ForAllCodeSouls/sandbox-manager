@@ -22,9 +22,9 @@ import time
 import uuid
 from typing import Optional
 
-from docker.errors import DockerException, NotFound
 
 from . import config
+from .dockercompat import ENGINE_ERRORS, NOT_FOUND_ERRORS
 
 log = logging.getLogger("sandbox.snapshot")
 
@@ -55,7 +55,7 @@ def _ensure_helper_image(client) -> None:
         return
     try:
         client.images.get(ref)
-    except NotFound:
+    except NOT_FOUND_ERRORS:
         log.info("pulling %s for the snapshot helper", ref)
         client.images.pull(ref)
     _HELPER_IMAGE_CACHE[ref] = True
@@ -96,7 +96,7 @@ def _run_helper(
         if container is not None:
             try:
                 container.remove(force=True)
-            except DockerException:
+            except ENGINE_ERRORS:
                 pass
 
 
@@ -331,7 +331,7 @@ def restore(
     container = None
     try:
         container = client.containers.get(record["container_id"])
-    except NotFound:
+    except NOT_FOUND_ERRORS:
         container = None
 
     was_running = False
