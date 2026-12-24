@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.42",
+    version="1.9.43",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -627,7 +627,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.42",
+        "version": "1.9.43",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -686,7 +686,8 @@ def api_audit(limit: int = Query(default=100, ge=1, le=500),
               offset: int = Query(default=0, ge=0, le=1_000_000), actor: Optional[str] = None,
               req: Optional[str] = None, since: Optional[int] = None,
               until: Optional[int] = None,
-              status: Optional[str] = Query(default=None, description="404 or 4xx")) -> dict:
+              status: Optional[str] = Query(default=None, description="404 or 4xx"),
+              method: Optional[str] = Query(default=None, description="GET / PUT / POST")) -> dict:
     """Recent API calls, newest first, one page at a time.
 
     The console's audit panel filters by actor, request id, time window and class
@@ -697,8 +698,9 @@ def api_audit(limit: int = Query(default=100, ge=1, le=500),
     """
     try:
         rows = manager.store.audit_tail(limit, actor, req, since=since, until=until,
-                                        status=status, offset=offset)
-        total = manager.store.audit_count(actor, req, since=since, until=until, status=status)
+                                        status=status, offset=offset, method=method)
+        total = manager.store.audit_count(actor, req, since=since, until=until, status=status,
+                                          method=method)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"items": rows, "count": len(rows), "total": total,
@@ -1577,6 +1579,7 @@ def audit_export(
     actor: Optional[str] = None,
     req: Optional[str] = None,
     status: Optional[str] = Query(default=None, description="404 or 4xx"),
+    method: Optional[str] = Query(default=None, description="GET / PUT / POST"),
     limit: int = Query(default=50000, ge=1, le=100000),
 ) -> Response:
     if status:
@@ -1588,7 +1591,8 @@ def audit_export(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     if format == "json":
         rows = manager.store.audit_range(
-            since=since, until=until, actor=actor, limit=limit, req=req, status=status
+            since=since, until=until, actor=actor, limit=limit, req=req, status=status,
+            method=method,
         )
         return JSONResponse({"items": rows, "count": len(rows)})
     fields = ["id", "ts", "actor", "scope", "ip", "req", "method", "path", "status", "ms"]
@@ -1611,7 +1615,8 @@ def audit_export(
         buffer.seek(0)
         buffer.truncate(0)
         emitted = 0
-        for row in manager.store.audit_iter(since=since, until=until, actor=actor, status=status):
+        for row in manager.store.audit_iter(since=since, until=until, actor=actor, status=status,
+                                            req=req, method=method):
             writer.writerow(_safe(row))
             yield buffer.getvalue().encode()
             buffer.seek(0)

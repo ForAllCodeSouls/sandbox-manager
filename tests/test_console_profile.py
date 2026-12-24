@@ -192,12 +192,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.42", 'version="1.9.42"' in MAIN and '"version": "1.9.42"' in MAIN)
+check("main.py reports 1.9.43", 'version="1.9.43"' in MAIN and '"version": "1.9.43"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.42"}, str(sorted(_versions)))
-check("index.html pins ?v=223 on both assets",
-      "app.css?v=223" in HTML and "app.js?v=223" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.43"}, str(sorted(_versions)))
+check("index.html pins ?v=224 on both assets",
+      "app.css?v=224" in HTML and "app.js?v=224" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
@@ -470,8 +470,17 @@ check("...that narrows to that key, and lets go on a second click",
 check("a row with no actor does not get a button for nothing",
       'who.textContent = "—";' in JS)
 check("the actor link stays quiet until hovered",
-      "button.tiny.link.audit-actor {" in CSS
+      "button.tiny.link.audit-actor,\n  button.tiny.link.audit-method {" in CSS
       and "border-bottom: 1px dashed var(--line-strong)" in CSS)
+# 1.9.43: the verb is the other column worth narrowing by, and it now has a
+# server-side filter to narrow with.
+check("the method in an audit row is a door too",
+      'el("button", "tiny link audit-method", verb)' in JS)
+check("...that also lets go on a second click",
+      'auditView.method = auditView.method === verb ? "" : verb;' in JS)
+check("...and travels to the server", '"method=" + encodeURIComponent(auditView.method)' in JS)
+check("the actor and the verb share one quiet style",
+      "button.tiny.link.audit-actor,\n  button.tiny.link.audit-method {" in CSS)
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)
 

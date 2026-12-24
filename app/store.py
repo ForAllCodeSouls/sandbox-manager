@@ -452,25 +452,19 @@ class Store:
         until: Optional[int] = None,
         actor: Optional[str] = None,
         status: Optional[str] = None,
+        req: Optional[str] = None,
+        method: Optional[str] = None,
     ):
-        """Yield audit rows lazily: a 100k-row CSV must not sit in memory."""
-        query = "SELECT * FROM audit WHERE 1=1"
-        args: list = []
-        if since:
-            query += " AND ts >= ?"
-            args.append(int(since))
-        if until:
-            query += " AND ts <= ?"
-            args.append(int(until))
-        if actor:
-            query += " AND actor = ?"
-            args.append(actor)
-        if status:
-            low, high = status_bounds(status)
-            query += " AND status BETWEEN ? AND ?"
-            args.extend((low, high))
-        query += " ORDER BY id ASC"
-        yield from self._walk(query, tuple(args))
+        """Yield audit rows lazily: a 100k-row CSV must not sit in memory.
+
+        1.9.43: it used to drop `req` on the floor, so "filter to this request id,
+        then export" handed back the whole trail as a CSV.
+        """
+        self.flush_audit()
+        where, args = self._audit_filter(actor, req, since=since, until=until, status=status,
+                                         method=method)
+        yield from self._walk("SELECT * FROM audit WHERE 1=1" + where + " ORDER BY id ASC",
+                              tuple(args))
 
     def update_share_token(
         self,
@@ -1067,12 +1061,17 @@ class Store:
 
     def _audit_filter(self, actor: Optional[str] = None, req: Optional[str] = None,
                       since: Optional[int] = None, until: Optional[int] = None,
-                      status: Optional[str] = None) -> tuple[str, list]:
+                      status: Optional[str] = None, method: Optional[str] = None
+                      ) -> tuple[str, list]:
         """The WHERE clause every audit reader shares.
 
         1.9.35: the console can walk past the newest page, so "how many rows
-        match this filter" became a second question over the same four
-        conditions. Two copies would drift apart one condition at a time.
+        match this filter" became a second question over the same conditions.
+        1.9.43: there were three copies by then -- `audit_range` and `audit_iter`
+        hand-rolled their own, and neither knew about `req`, so filtering the
+        panel by request id and pressing 导出 CSV exported everything. Every
+        reader goes through here now, and a new condition cannot reach one of
+        them and miss the others.
         """
         query = ""
         args: list = []
@@ -1094,17 +1093,22 @@ class Store:
             low, high = status_bounds(status)
             query += " AND status BETWEEN ? AND ?"
             args.extend((low, high))
+        if method:
+            # Stored upper-cased by the middleware; accept either case here.
+            query += " AND method = ?"
+            args.append(str(method).strip().upper())
         return query, args
 
     def audit_tail(self, limit: int = 200, actor: Optional[str] = None,
                    req: Optional[str] = None, since: Optional[int] = None,
                    until: Optional[int] = None, status: Optional[str] = None,
-                   offset: int = 0) -> list[dict]:
+                   offset: int = 0, method: Optional[str] = None) -> list[dict]:
         """Newest first; `offset` walks older through the same filter."""
         if offset < 0:
             raise ValueError("offset must be >= 0")
         self.flush_audit()
-        where, args = self._audit_filter(actor, req, since=since, until=until, status=status)
+        where, args = self._audit_filter(actor, req, since=since, until=until, status=status,
+                                         method=method)
         query = "SELECT * FROM audit WHERE 1=1" + where + " ORDER BY id DESC LIMIT ? OFFSET ?"
         args.append(int(limit))
         args.append(int(offset))
@@ -1114,14 +1118,15 @@ class Store:
 
     def audit_count(self, actor: Optional[str] = None, req: Optional[str] = None,
                     since: Optional[int] = None, until: Optional[int] = None,
-                    status: Optional[str] = None) -> int:
+                    status: Optional[str] = None, method: Optional[str] = None) -> int:
         """Rows the filter matches, for the pager's "第 x / y 页".
 
         Same WHERE clause as `audit_tail`, and cheap for the same reason the
         panel exists at all: the audit table is capped by `AUDIT_LIMIT`.
         """
         self.flush_audit()
-        where, args = self._audit_filter(actor, req, since=since, until=until, status=status)
+        where, args = self._audit_filter(actor, req, since=since, until=until, status=status,
+                                         method=method)
         with self._lock:
             row = self._conn.execute(
                 "SELECT COUNT(*) AS n FROM audit WHERE 1=1" + where, args).fetchone()
@@ -1211,28 +1216,13 @@ class Store:
         limit: int = 50000,
         req: Optional[str] = None,
         status: Optional[str] = None,
+        method: Optional[str] = None,
     ) -> list[dict]:
-        """Ascending slice of the audit table, for CSV export."""
+        """Ascending slice of the audit table, for the JSON export."""
         self.flush_audit()
-        query = "SELECT * FROM audit WHERE 1=1"
-        args: list = []
-        if since:
-            query += " AND ts >= ?"
-            args.append(int(since))
-        if until:
-            query += " AND ts <= ?"
-            args.append(int(until))
-        if actor:
-            query += " AND actor = ?"
-            args.append(actor)
-        if status:
-            low, high = status_bounds(status)
-            query += " AND status BETWEEN ? AND ?"
-            args.extend((low, high))
-        if req:
-            query += " AND req = ?"
-            args.append(req)
-        query += " ORDER BY id LIMIT ?"
+        where, args = self._audit_filter(actor, req, since=since, until=until, status=status,
+                                         method=method)
+        query = "SELECT * FROM audit WHERE 1=1" + where + " ORDER BY id LIMIT ?"
         args.append(int(limit))
         return list(self._walk(query, tuple(args)))
 
