@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.25",
+    version="1.9.26",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -404,6 +404,21 @@ def openapi_for_admins() -> JSONResponse:
     return JSONResponse(app.openapi())
 
 
+def drift_age(drift: Optional[dict]) -> Optional[int]:
+    """Seconds since the drift summary was written, or None if there is none.
+
+    One reader for the metric, the maintenance panel and the metric-history
+    sampler: two call sites computing "now - checked_at" independently is how
+    they end up disagreeing by a rounding rule.
+    """
+    if not drift:
+        return None
+    checked = drift.get("checked_at")
+    if not isinstance(checked, (int, float)):
+        return None
+    return max(0, int(time.time() - checked))
+
+
 @app.get("/metrics", include_in_schema=False)
 def prometheus(request: Request) -> Response:
     if not config.METRICS_ENABLED:
@@ -458,6 +473,12 @@ def prometheus(request: Request) -> Response:
         extra["sandbox_manager_drift_missing"] = drift["missing"]
         extra["sandbox_manager_drift_orphan_containers"] = drift["orphan_containers"]
         extra["sandbox_manager_drift_orphan_volumes"] = drift["orphan_volumes"]
+        # 1.9.26: counts say "clean", the age says whether anyone looked lately.
+        # An alerting rule on the counts alone cannot tell a 5-minute-old reading
+        # from a 6-hour-old one left behind by a stuck GC loop.
+        age = drift_age(drift)
+        if age is not None:
+            extra["sandbox_manager_drift_age_seconds"] = age
     body = metrics.render(extra)
     return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
 
@@ -587,7 +608,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.25",
+        "version": "1.9.26",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1361,6 +1382,9 @@ def maintenance_report() -> dict:
             "summary": manager.last_drift(),
             "check_seconds": config.DRIFT_CHECK,
             "autorepair": config.DRIFT_AUTOREPAIR,
+            # 1.9.26: the console shows "多久之前"; a stuck GC loop would
+            # otherwise keep an old "一致" on screen looking freshly measured.
+            "age_seconds": drift_age(manager.last_drift()),
         },
         "side_channels": notify.sink_state(),
         "metric_history": {
@@ -1489,7 +1513,12 @@ def maintenance_drift(fresh: bool = Query(default=False)) -> dict:
     """The GC loop's last drift reading, or a live one with `?fresh=true`."""
     if fresh:
         return manager.drift()
-    return {"summary": manager.last_drift(), "check_seconds": config.DRIFT_CHECK}
+    last = manager.last_drift()
+    return {
+        "summary": last,
+        "check_seconds": config.DRIFT_CHECK,
+        "age_seconds": drift_age(last),
+    }
 
 
 # --------------------------------------------------------------------- recordings

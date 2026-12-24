@@ -617,7 +617,27 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 | `"startup"` | 进程启动时那趟 reconcile + 两次清扫。启动总会修，所以 `drifted`/`repaired` 同为真；`missing_names` 是 reconcile 之前拍的照（记录删了才没有名字） |
 | `"gc"` | 周期巡检（`SANDBOX_DRIFT_CHECK`）或手动点按钮写的最新一份 |
 
-启动那份摘要是**首份**摘要：重启后维护面板立刻有内容，不用等一个巡检周期。想强制重测仍旧用 `GET /api/maintenance/drift?fresh=true`。注意摘要里的 `drifted` 是**修复前**那一趟的结论，所以渲染顺序必须是先 `repaired` 再 `drifted`：先判 `drifted` 会让一次成功的修复之后仍显示「漂移：…」。
+启动那份摘要是**首份**摘要：重启后维护面板立刻有内容，不用等一个巡检周期。想强制重测仍旧用 `GET /api/maintenance/drift?fresh=true`。
+
+1.9.26 起 `drift` 块多一个 `age_seconds`（整数秒，没有读数时是 `null`）：
+
+```json
+{
+  "drift": {
+    "summary": {"checked_at": 1798134170.42, "...": "..."},
+    "check_seconds": 300,
+    "autorepair": false,
+    "age_seconds": 42
+  }
+}
+```
+
+`age_seconds` 由同一个函数算出，`/metrics` 的 `sandbox_manager_drift_age_seconds` 与 `GET /api/maintenance/drift` 用的是同一份，
+不会各算一遍再对不上。口径：
+
+- 没有摘要、或摘要里没有 `checked_at`（旧版 manager）→ `null`，`/metrics` 也**不输出**这条指标。0 会被误读成「刚扫过」，所以不写 0。
+- `checked_at` 超前于本机时间（时钟回拨/NTP 校正）→ 取下界 `0`，不出现负数。
+- 控制台把超过 `2 × check_seconds`（且至少 120 秒）的读数当「陈旧」，改写措辞并染成琥珀色；这只改界面措辞，不改 API 数值。注意摘要里的 `drifted` 是**修复前**那一趟的结论，所以渲染顺序必须是先 `repaired` 再 `drifted`：先判 `drifted` 会让一次成功的修复之后仍显示「漂移：…」。
 
 前五个字段是**总数**，`_ids` / `_names` 是**最多 10 条的样本**，只为了让控制台那一行说出「哪台不见了」。要完整明细（含 `container_id`、`expires_at`）就用上面这份 `?fresh=true` 的实时报告。控制台的三按钮面板读实时报告，主界面的「漂移」行读摘要。
 

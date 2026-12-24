@@ -126,6 +126,12 @@ jobs:
       - name: repair says what it removed
         run: python3 tests/test_drift_detail.py
 
+      # 1.9.26: the counts cannot tell a reading taken a second ago from one
+      # taken before lunch. Age is shared by /metrics, the panel and the drift
+      # endpoint; this pins all three to the same arithmetic.
+      - name: drift reading has an age (and it is honest)
+        run: python3 tests/test_drift_freshness.py
+
       - name: gc respects busy
         run: python3 tests/test_gc_busy.py
 

@@ -903,17 +903,23 @@
     // Saying "刚修复" about a cleanup that happened at boot reads like a repair
     // the operator just triggered, so name the origin instead.
     const boot = s.origin === "startup";
+    // How long ago this was measured, appended to every branch below: "一致" is
+    // only reassuring while it is recent (1.9.26).
+    const age = driftAge(block);
+    const when = age === null ? "" : " · " + (driftStale(block)
+      ? "这份摘要停在 " + agoLabel(age) + "，巡检可能卡住了"
+      : agoLabel(age));
     if (s.repaired) {
       const went = repairSentence(s.repair_detail);
       if (s.repair_incomplete) {
         return (boot ? "启动时清了半截：" : "修了一半：") + (went ? went + "，" : "") +
-          "卡在 " + skippedSentence(s.repair_detail) + " · 下一轮自动扫描会再试";
+          "卡在 " + skippedSentence(s.repair_detail) + " · 下一轮自动扫描会再试" + when;
       }
-      if (!went) return (boot ? "启动时查过：一致" : "已修复") + " · 看护 " + s.sandboxes + " 个沙箱";
-      return (boot ? "启动时清掉了：" : "刚修复：") + went + " · 看护 " + s.sandboxes + " 个沙箱";
+      if (!went) return (boot ? "启动时查过：一致" : "已修复") + " · 看护 " + s.sandboxes + " 个沙箱" + when;
+      return (boot ? "启动时清掉了：" : "刚修复：") + went + " · 看护 " + s.sandboxes + " 个沙箱" + when;
     }
     if (!s.drifted) {
-      return (boot ? "启动时查过：一致" : "一致") + " · 看护 " + s.sandboxes + " 个沙箱";
+      return (boot ? "启动时查过：一致" : "一致") + " · 看护 " + s.sandboxes + " 个沙箱" + when;
     }
     // The GC summary stores counts (`missing: 1`), older builds stored arrays.
     // Reading `.length` off a number is undefined, so the line used to degrade
@@ -930,7 +936,7 @@
     if (count(s.orphan_containers)) bits.push(count(s.orphan_containers) + " 个无主容器" + label(s.orphan_container_names));
     if (count(s.orphan_volumes)) bits.push(count(s.orphan_volumes) + " 个无主卷" + label(s.orphan_volume_names));
     if (!bits.length) bits.push("计数对不上，点「自检漂移」看明细");
-    return "漂移：" + bits.join(" · ") + (block.autorepair ? "（自动修复已开）" : "（未自动修复）");
+    return "漂移：" + bits.join(" · ") + (block.autorepair ? "（自动修复已开）" : "（未自动修复）") + when;
   }
 
   // 1.9.23: a repair deletes rows, containers and volumes, and the old verdict
@@ -962,6 +968,25 @@
     const items = (detail && detail.skipped) || [];
     if (!items.length) return "";
     return items.slice(0, 3).join("；") + (items.length > 3 ? " 等 " + items.length + " 处" : "");
+  }
+
+  // 1.9.26: a summary carries `checked_at`, and the counts say nothing about how
+  // old they are. A GC loop stuck behind a long image pull keeps an "一致" from
+  // 40 minutes ago on screen, indistinguishable from one measured just now.
+  function driftAge(block) {
+    const s = block && block.summary;
+    if (!s || !s.checked_at) return null;
+    return Math.max(0, Math.round(Date.now() / 1000 - Number(s.checked_at)));
+  }
+
+  function driftStale(block) {
+    const age = driftAge(block);
+    if (age === null) return false;
+    const every = Number(block.check_seconds) || 0;
+    // Two missed periods is the signal; with checks off (0) only a very old
+    // reading is worth flagging, so use the 5-minute default as the yardstick.
+    const limit = Math.max(120, (every || 300) * 2);
+    return age > limit;
   }
 
   function driftVerdict(report) {
@@ -1040,13 +1065,17 @@
             (res.metric_history.last_sample_at ? " · 最近 " + clockTime(res.metric_history.last_sample_at) : "")
           : "关闭"],
         ["备份", res.backups && res.backups.enabled ? "每 " + Math.round(res.backups.interval_seconds / 3600) + " 小时 · 保留 " + res.backups.keep + " 份 · 现有 " + res.backups.items.length : "关闭"],
-        ["漂移", driftLine(res.drift)],
+        ["漂移", driftLine(res.drift), driftStale(res.drift) ? "warn" : ""],
       ];
       rows.forEach(function (pair) {
         try {
           const tr = el("tr");
           tr.appendChild(el("td", "name", String(pair[0])));
-          tr.appendChild(el("td", "", String(pair[1] === undefined ? "—" : pair[1])));
+          const cell = el("td", "", String(pair[1] === undefined ? "—" : pair[1]));
+          // A stale maintenance reading is not "clean", it is "unknown": amber,
+          // the same tone the rest of the console uses for "look at this".
+          if (pair[2] === "warn") cell.style.color = "var(--amber)";
+          tr.appendChild(cell);
           table.appendChild(tr);
         } catch (rowErr) {
           console.warn("maint row failed", pair, rowErr);
