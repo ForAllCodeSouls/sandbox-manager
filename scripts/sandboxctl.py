@@ -413,6 +413,31 @@ def cmd_snapshot_repair(args) -> None:
         sys.exit(3)
 
 
+def cmd_snapshot_digest(args) -> None:
+    """Backfill sha256 for rows that have none, so restore/repair can verify them."""
+    query = {}
+    if args.dry_run:
+        query["dry_run"] = "true"
+    if args.id:
+        query["id"] = args.id
+    path = "/api/maintenance/snapshots/digest"
+    if query:
+        path += "?" + urllib.parse.urlencode(query)
+    result = _request("POST", path) or {}
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+    done = result.get("sealed_count", 0)
+    print(f"checked {result.get('checked', 0)} snapshot(s): {result.get('already_sealed', 0)} already "
+          f"signed, {'would seal' if args.dry_run else 'sealed'} {done}")
+    for row in result.get("sealed") or []:
+        print(f"  = {row['id']}  {row['digest'][:16]}…")
+    for row in result.get("missing") or []:
+        print(f"  ! {row['id']}  {row['reason']}")
+    if result.get("missing_count"):
+        sys.exit(3)
+
+
 def cmd_prune(args) -> None:
     images = not args.no_images
     if not images and not args.snapshots:
@@ -539,6 +564,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="report what would be pulled")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_snapshot_repair)
+
+    p = snap_sub.add_parser("digest", help="backfill sha256 for snapshots that have none (admin key)")
+    p.add_argument("--id", default=None, metavar="SNAP", help="only this snapshot")
+    p.add_argument("--dry-run", action="store_true", help="compute and report, write nothing")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_snapshot_digest)
 
     p = sub.add_parser("prune", help="dangling images and expired snapshots (admin key)")
     p.add_argument("--no-images", action="store_true", help="do not touch images")

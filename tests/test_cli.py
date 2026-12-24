@@ -194,7 +194,33 @@ def main() -> None:
     finally:
         store.drop_snapshot("snap-cli-lost")
 
-    # 9. usage errors are still caught by argparse ---------------------------
+    # 9. digest: sealing is what makes the other two checks meaningful ---------
+    seal_file = Path(tempfile.gettempdir()) / "cli-seal.tar.gz"
+    seal_file.write_bytes(b"cli-seal")
+    store.add_snapshot({
+        "id": "snap-cli-unsigned", "sandbox_id": alpha["id"], "label": "old",
+        "created_at": int(time.time()), "size_bytes": 8,
+        "path": str(seal_file), "remote": None, "sha256": None,
+    })
+    try:
+        code, out, err, calls = run(["snapshot", "digest", "--dry-run", "--id", "snap-cli-unsigned"], api)
+        check("cli: digest --dry-run adds the flag and the id",
+              calls[-1][1].endswith("?dry_run=true&id=snap-cli-unsigned"), str(calls[-1]))
+        check("cli: digest --dry-run says 'would seal'", code == 0 and "would seal" in out, out + err)
+
+        code, out, err, _ = run(["snapshot", "digest", "--id", "snap-cli-unsigned"], api)
+        check("cli: digest seals the row", code == 0 and "sealed 1" in out, out + err)
+        code, out, err, _ = run(["snapshot", "digest", "--id", "snap-cli-unsigned"], api)
+        check("cli: a sealed row is not rehashed",
+              code == 0 and "already signed" in out and "sealed 0" in out, out + err)
+    finally:
+        try:
+            seal_file.unlink()
+        except OSError:
+            pass
+        store.drop_snapshot("snap-cli-unsigned")
+
+    # 10. usage errors are still caught by argparse --------------------------
     code, out, err, _ = run(["snapshot"], api)
     check("cli: `snapshot` alone exits non-zero", code != 0, out + err)
 

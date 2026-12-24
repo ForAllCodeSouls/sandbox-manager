@@ -1043,15 +1043,24 @@
         $("snapRetainOut").textContent = "";
         $("btnSnapRepair").disabled = true;
         $("btnSnapRepair").title = "本地副本都在";
+        $("btnSnapSeal").disabled = true;
+        $("btnSnapSeal").title = "所有快照都有校验和";
         return;
       }
       let lost = 0;
+      let unsig = 0;
+      let unsigLost = 0;
       res.items.forEach((row) => {
         const tr = el("tr", "ftrow");
         let name = row.sandbox_name || (row.sandbox_id || "").slice(0, 8);
         if (row.label) name += " · " + row.label;
         if (!row.local_present && !row.remote) name += "（文件已丢失）";
         else if (!row.local_present && row.remote) { name += "（仅远端）"; lost += 1; }
+        // An unsigned row whose archive is gone cannot be sealed: there is
+        // nothing to read, so counting it towards the button would lie.
+        if (!row.signed && row.local_present) unsig += 1;
+        else if (!row.signed) unsigLost += 1;
+        if (!row.signed) name += "（无校验和）";
         const cell = el("td", "fname", name);
         cell.title = row.id;
         tr.appendChild(cell);
@@ -1065,10 +1074,16 @@
       $("snapRetainOut").textContent = res.count + " 份 · 共 " + fmtBytes(res.total_bytes) +
         (res.due_count ? " · 到期 " + fmtBytes(res.due_bytes) + " 待清" : "") +
         (lost ? " · " + lost + " 份本地文件不在了（可拉回）" : "") +
+        (unsig ? " · " + unsig + " 份无校验和（可补算）" : "") +
+        (unsigLost ? " · " + unsigLost + " 份无校验和且归档不在本地" : "") +
         (p.snapshot_on_delete ? " · 销毁沙箱时也会自动打一份" : "");
       const repair = $("btnSnapRepair");
       repair.disabled = !lost;
       repair.title = lost ? lost + " 份的本地归档不在了，远端还有" : "本地副本都在";
+      const seal = $("btnSnapSeal");
+      seal.disabled = !unsig;
+      seal.title = unsig ? unsig + " 份没有 sha256，可补算"
+        : (unsigLost ? unsigLost + " 份无校验和的归档不在本地，补算不了" : "所有快照都有校验和");
     } catch (err) {
       const tr = el("tr");
       const td = el("td", "ftable-empty err", err.message);
@@ -1077,6 +1092,7 @@
       body.appendChild(tr);
       $("snapPolicy").textContent = "";
       $("btnSnapRepair").disabled = true;
+      $("btnSnapSeal").disabled = true;
     }
   }
 
@@ -1114,10 +1130,29 @@
     } catch (err) { toast("拉回失败：" + err.message, "err"); }
   }
 
+  // Sealing reads the archive once and writes only the digest column: no file is
+  // moved and no container is touched, so it is safe to run while sandboxes work.
+  async function sealSnapshots() {
+    try {
+      const res = await api("/api/maintenance/snapshots/digest", { method: "POST", admin: true });
+      const done = res.sealed_count || 0;
+      const bad = res.missing_count || 0;
+      toast(done ? "补算 " + done + " 份" : (bad ? bad + " 份读不到，先拉回" : "都已具备校验和"),
+            done ? "ok" : (bad ? "err" : ""));
+      await loadSnapRetention();
+      const out = $("snapRetainOut");
+      out.textContent = (out.textContent ? out.textContent + " · " : "") +
+        "补算摘要 " + done +
+        (bad ? " · " + bad + " 份没有本地文件：" +
+          (res.missing || []).map((m) => m.id).join("、") : "");
+    } catch (err) { toast("补算失败：" + err.message, "err"); }
+  }
+
   $("btnMaint").onclick = () => { open("ovMaint"); loadMaint(); loadBackups(); loadSnapRetention(); };
   $("btnSnapRetain").onclick = () => loadSnapRetention();
   $("btnSnapSweep").onclick = () => sweepSnapshots();
   $("btnSnapRepair").onclick = () => repairSnapshots();
+  $("btnSnapSeal").onclick = () => sealSnapshots();
   $("btnPruneDry").onclick = () => runPrune(true);
   $("btnPruneNow").onclick = () => runPrune(false);
   $("btnDriftCheck").onclick = () => runDrift(false);

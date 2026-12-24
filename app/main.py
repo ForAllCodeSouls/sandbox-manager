@@ -144,7 +144,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.7.4",
+    version="1.7.5",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -506,6 +506,7 @@ _ENDPOINT_HINTS = {
     "GET /api/maintenance/drift": "last drift reading (counts; ?fresh=true measures now)",
     "GET /api/maintenance/snapshots": "snapshot retention plan: ttl, per-row expiry, what is already due",
     "POST /api/maintenance/snapshots/repair": "pull missing local snapshot archives back from s3",
+    "POST /api/maintenance/snapshots/digest": "backfill sha256 for snapshots that have none",
     "POST /api/maintenance/backup": "VACUUM INTO a sqlite copy, old ones rotated",
     "GET /api/maintenance/backups": "list the sqlite copies and full bundles",
     "GET /api/maintenance/backups/{name}": "download an archive (X-SHA256 header)",
@@ -571,7 +572,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.7.4",
+        "version": "1.7.5",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1325,6 +1326,18 @@ async def maintenance_snapshots_repair(
     is safe to call while sandboxes are busy — and safe to call twice.
     """
     return await asyncio.to_thread(manager.snapshot_repair, dry_run, snap_id)
+
+
+@app.post("/api/maintenance/snapshots/digest", dependencies=[Depends(require_admin)])
+async def maintenance_snapshots_digest(
+    dry_run: bool = Query(default=False), snap_id: Optional[str] = Query(default=None, alias="id")
+) -> dict:
+    """Backfill sha256 for snapshots recorded without one, so they can be verified.
+
+    Reads each archive once (1 MiB chunks) and never overwrites a digest that is
+    already there; a row whose local file is gone is reported, not pulled.
+    """
+    return await asyncio.to_thread(manager.snapshot_seal, dry_run, snap_id)
 
 
 @app.post("/api/maintenance/backup", dependencies=[Depends(require_admin)])

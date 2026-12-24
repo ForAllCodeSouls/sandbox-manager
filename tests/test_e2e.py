@@ -964,6 +964,85 @@ def main() -> None:
     check("repair also advertises itself",
           any("snapshots/repair" in str(k)
               for k in api.get("/api/info", headers=AUTH).json()["endpoints"]))
+
+    # 1.7.5: rows recorded before 1.7.0 have no sha256, so `repair` can pull them
+    # back but has nothing to verify against. Sealing reads the archive once and
+    # writes the digest back; a second run must be a no-op, not a rehash storm.
+    seal_path = Path(config.SNAPSHOT_DIR) / msid / "seal.tar.gz"
+    seal_path.parent.mkdir(parents=True, exist_ok=True)
+    seal_path.write_bytes(b"seal-bytes")
+    seal_row = {
+        "id": "snap-seal-0001", "sandbox_id": msid, "label": "unsigned",
+        "created_at": int(time.time()), "size_bytes": len(b"seal-bytes"),
+        "path": str(seal_path), "remote": None, "sha256": None,
+    }
+    store.add_snapshot(seal_row)
+    expected_digest = snapmod.digest(str(seal_path))
+    try:
+        dry_seal = api.post("/api/maintenance/snapshots/digest?dry_run=true&id=snap-seal-0001",
+                            headers=AUTH)
+        check("seal --dry-run answers", dry_seal.status_code == 200, dry_seal.text[:200])
+        check("seal --dry-run computes but does not store",
+              dry_seal.json()["sealed_count"] == 1
+              and dry_seal.json()["sealed"][0]["stored"] is False
+              and store.get_snapshot("snap-seal-0001")["sha256"] is None, dry_seal.text[:200])
+        sealed = api.post("/api/maintenance/snapshots/digest?id=snap-seal-0001", headers=AUTH)
+        check("seal writes the digest", sealed.status_code == 200, sealed.text[:200])
+        check("the digest matches the bytes on disk",
+              sealed.json()["sealed"][0]["digest"] == expected_digest,
+              str(sealed.json())[:200])
+        check("the row is now signed",
+              bool(store.get_snapshot("snap-seal-0001")["sha256"]), "sha256 still empty")
+        plan_now = api.get("/api/maintenance/snapshots", headers=AUTH).json()
+        check("the plan reports the row as signed",
+              next(i for i in plan_now["items"] if i["id"] == "snap-seal-0001")["signed"] is True,
+              str(plan_now["items"])[:200])
+        again_seal = api.post("/api/maintenance/snapshots/digest?id=snap-seal-0001",
+                              headers=AUTH).json()
+        check("seal never overwrites an existing digest",
+              again_seal["already_sealed"] == 1 and again_seal["sealed_count"] == 0,
+              str(again_seal)[:200])
+        # A digest written twice must not differ: this is the whole point.
+        check("set_snapshot_digest refuses to overwrite",
+              store.set_snapshot_digest("snap-seal-0001", "f" * 64) is False
+              and store.get_snapshot("snap-seal-0001")["sha256"] == expected_digest)
+
+        # A signed row whose file vanished is not a sealing problem — it already
+        # has its digest, and it is `repair` that owes the operator a file.
+        seal_path.unlink()
+        no_file = api.post("/api/maintenance/snapshots/digest?id=snap-seal-0001",
+                           headers=AUTH).json()
+        check("a signed row with no file is not reported as unsealed",
+              no_file["already_sealed"] == 1 and no_file["missing_count"] == 0, str(no_file)[:200])
+
+        # An unsigned row with no file, on the other hand, cannot be rescued by
+        # sealing at all, so it must say so instead of quietly counting zero.
+        store.add_snapshot({
+            "id": "snap-seal-0002", "sandbox_id": msid, "label": "unsigned-lost",
+            "created_at": int(time.time()), "size_bytes": 3,
+            "path": "/tmp/sandbox-seal-missing.tar", "remote": None, "sha256": None,
+        })
+        gone_seal = api.post("/api/maintenance/snapshots/digest?id=snap-seal-0002",
+                             headers=AUTH)
+        check("seal does not invent a digest for a missing archive",
+              gone_seal.status_code == 200 and gone_seal.json()["missing_count"] == 1,
+              gone_seal.text[:200])
+        check("seal tells you to repair first",
+              "repair" in gone_seal.json()["missing"][0]["reason"], gone_seal.text[:240])
+        store.drop_snapshot("snap-seal-0002")
+    finally:
+        try:
+            seal_path.unlink()
+        except OSError:
+            pass
+        store.drop_snapshot("snap-seal-0001")
+    check("seal rejects an unknown snapshot id",
+          api.post("/api/maintenance/snapshots/digest?id=nosuchsnap", headers=AUTH).status_code == 404)
+    check("seal needs a key",
+          api.post("/api/maintenance/snapshots/digest").status_code == 401)
+    check("seal advertises itself",
+          any("snapshots/digest" in str(k)
+              for k in api.get("/api/info", headers=AUTH).json()["endpoints"]))
     check("maintenance reports the history cadence",
           api.get("/api/maintenance", headers=AUTH).json()["metric_history"]["enabled"] is True)
     maint_hist = api.get("/api/maintenance", headers=AUTH).json()["metric_history"]

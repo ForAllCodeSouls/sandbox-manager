@@ -308,6 +308,20 @@ curl -s -X POST "$API/api/maintenance/snapshots/repair" -H "Authorization: Beare
 健康行一律跳过，第二次调用是空转。校验不过的副本会被立刻删掉并以 `unrecoverable` 返回原因——一份验不了的
 tar 比没有更危险。控制台「维护 → 快照保留」里的「拉回丢失副本」按钮是同一个调用（没有丢文件时是灰的）。
 
+**老快照没有校验和（1.7.5 起）**：1.7.0 之前的行 `sha256` 是空的，这类行既不显示「已签名」，`repair` 拉回来
+也没法比对。补算是纯本地读一遍归档、只写摘要列，不动文件也不碰容器：
+
+```bash
+python3 scripts/sandboxctl.py snapshot digest --dry-run  # 只算不写，看要补几份
+python3 scripts/sandboxctl.py snapshot digest            # 真写回
+curl -s -X POST "$API/api/maintenance/snapshots/digest?dry_run=true" -H "Authorization: Bearer $KEY" \
+  | jq '{checked, already_sealed, sealed_count, missing}'
+```
+
+- 已经有摘要的行一律跳过（**绝不覆盖**），所以重复执行安全，也不会把后来被篡改的文件盖成"合法"。
+- 本地文件不在了的未签名行会进 `missing`，理由里会让你先 `repair`——补算救不了没有的文件，此时 CLI 退出码 3。
+- 控制台「维护 → 快照保留」里出现「N 份无校验和（可补算）」时，「补算摘要」按钮才亮。
+
 想彻底避免这件事：要留证的快照先在 `PATCH /api/sandboxes/{id}` 备注里写清楚，或者把
 `SANDBOX_SNAPSHOT_TTL` 调大；`SANDBOX_SNAPSHOT_ON_DELETE=true` 只是「删沙箱时自动打一份」，
 **不**豁免保留期。

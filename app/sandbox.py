@@ -2103,6 +2103,66 @@ class SandboxManager:
             "unrecoverable_count": len(unrecoverable),
         }
 
+    def snapshot_seal(self, dry_run: bool = False, snap_id: Optional[str] = None) -> dict:
+        """Backfill the sha256 of snapshots that were recorded without one.
+
+        `signed` in the retention plan means "this row can be verified", and a row
+        created before 1.7.0 (or one whose digest pass failed) has no digest — so
+        `repair` can pull it back but has nothing to check it against. Sealing
+        reads the archive once, in 1 MiB chunks, and writes the digest back;
+        `restore`/`refetch` then verify it like any other.
+
+        A row whose local file is gone is *not* an error here: sealing never pulls
+        anything, it only reads what is on disk. It is reported so the operator
+        runs `repair` first instead of wondering why the count is short.
+        """
+        if snap_id:
+            one = self.store.get_snapshot(snap_id)
+            if one is None:
+                raise SandboxError(f"snapshot {snap_id} not found", 404)
+            rows = [one]
+        else:
+            rows = self.store.snapshots()
+        sealed: list[dict] = []
+        missing: list[dict] = []
+        already = 0
+        for row in rows:
+            if row.get("sha256"):
+                already += 1
+                continue
+            path = row.get("path") or ""
+            if not path or not os.path.exists(path):
+                missing.append({
+                    "id": row["id"],
+                    "sandbox_id": row["sandbox_id"],
+                    "reason": "local archive is gone; pull it back with snapshot repair first",
+                })
+                continue
+            digest = snapshots.digest(path)
+            if not digest:
+                missing.append({
+                    "id": row["id"],
+                    "sandbox_id": row["sandbox_id"],
+                    "reason": "archive could not be read",
+                })
+                continue
+            if dry_run:
+                sealed.append({"id": row["id"], "sandbox_id": row["sandbox_id"],
+                               "digest": digest, "stored": False})
+                continue
+            stored = self.store.set_snapshot_digest(row["id"], digest)
+            sealed.append({"id": row["id"], "sandbox_id": row["sandbox_id"],
+                           "digest": digest, "stored": stored})
+        return {
+            "dry_run": dry_run,
+            "checked": len(rows),
+            "already_sealed": already,
+            "sealed": sealed,
+            "sealed_count": len(sealed),
+            "missing": missing,
+            "missing_count": len(missing),
+        }
+
     def snapshot_restore(self, sid: str, snap_id: str) -> dict:
         record = self._must_get(sid)
         snap = self.store.get_snapshot(snap_id)
