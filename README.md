@@ -554,6 +554,7 @@ curl -s -X POST $API/api/sandboxes \
 | — | — | **1.9.2**：建议弹窗多三行**差值**（CPU / 内存 / 存活：省 X / 多 X / 持平，省的是绿、多的是琥珀色，从不标红——多出来是「要不要查一下」而不是错误），以及样本不够时直说「还差 N 次采样（现在 1/3）」；`min_samples` 由接口给出，前端不写死门槛 |
 | — | — | **1.9.3**：`sandboxctl.py profile` 也给出「现在 vs 建议」的差值行（`now` / `suggested` / `delta`，CPU、内存、剩余存活各一格），`--json` 仍是纯 JSON 供脚本吃；控制台「存活」那一行原先读的是接口里根本不存在的 `item.ttl`——NaN 让差值判定误判成「持平」，现在改读 `ttl_remaining`（永久沙箱直接不显示这行），`fmtDelta` 也拒绝非有限值，不再把「没数据」说成「持平」 |
 | — | — | **1.9.4**（只动测试与 CI，运行时代码与版本号不变）：新增 `tests/test_console_contract.py`——真建一台沙箱、读 `/api/sandboxes` 的真实 payload，把 `app.js` 里每个 `item.<field>` 逐一对一遍，接进 `test` job。1.9.3 之前的控制台测试只断言源码字符串，所以「读一个接口从不发的字段」能一路全绿 |
+| — | — | **1.9.9**：`sandboxctl.py` 补上最后一块缺口 `share`——发链接、列链接、废一条、废全部，以前只能在控制台点。token 只出现一次（服务端存哈希），所以命令把它打在 stdout 第一行并提示「copy it now」；`--read` 限定只读、`--ttl 0` 明确念出「永不过期 = 漏出去的 shell」、`--revoke-all` 只作用于当前沙箱且非 tty 必须 `--yes`。CLI 契约测试 53 → **74** 条，其中一条拿新签的 token 真去开沙箱，另一条确认公开视图不带 `id`/`share_token`/`ssh` 三样东西。服务端零改动，版本串不动 |
 | — | — | **1.9.8**：把 `docs/FOOTPRINT.md` 的数字从 1.6.7 重测到 1.9.7（**纯文档，零代码改动**）——八个版本的功能压下来没有变胖：GHCR 上 amd64 镜像压缩后 **71.16 MiB**（arm64 71.35 MiB，逐层相加，不是换算）、镜像内 site-packages **34.1 MiB wheels**、启动峰值 RSS **32.7 MB**、`import app.main` 中位 **374 ms**（2 核云主机，别跟老机器上的 238 ms 比）、启动加载 **497** 个模块（比 1.8.6 多 2 个，就是 `health`/`profile`）。顺带实测否掉一个「预编译 `app/` 能省启动时间」的假设：有没有 `.pyc` 都在 376–385 ms，不改 |
 | — | — | **1.9.7**：修掉 1.9.6 的结论新鲜度问题——结论只描述「运行中的容器」，`freeze` 之后卡片是 `paused`，那个 `unhealthy` 却还在，于是暂停的沙箱被画上一枚「健康检查失败」。现在 `lookup()` 认状态：条目必须是在 running 时取的，调用方传进来的当前状态也必须是 running，否则一律当没有结论；`freeze` 的沙箱也不再被巡检。不新增任何 inspect，静态资源无改动（`?v=199` 保持不变，不为同样的字节让浏览器重下） |
 | — | — | **1.9.6**：健康检查结论从弹窗推到卡片，且**不给列表轮询加任何 inspect**——1.9.5 的结论只有点开弹窗才看得到，而列表每 15 秒轮询一次、逐容器 inspect 得不偿失。新增 `app/health.py`：后台按 `SANDBOX_HEALTH_INTERVAL`（默认 60 秒）只 inspect **一台**最久没检查的运行中沙箱，结论存内存（上限 512 条，删沙箱即丢）；`GET /api/sandboxes` 白送这个结论，卡片只对 `unhealthy` 打一枚琥珀 chip（点它直接开「建议」弹窗），`healthy`/`starting`/`unknown` 一律不出声——一直在的 chip 没人看。顺带修掉一个真问题：单台读取（`GET /api/sandboxes/{id}`）会顺手刷新缓存，否则刚在弹窗里看到的结论要等一分钟才一致；CLI `list` 的 marks 列同样只在 `health=unhealthy` 时出现 |
@@ -975,6 +976,13 @@ python3 scripts/sandboxctl.py snapshot rm <snap_id> --yes
 python3 scripts/sandboxctl.py snapshot repair                 # 本地归档丢了但有远端的，拉回来
 python3 scripts/sandboxctl.py snapshot repair --dry-run       # 只报数，不下载
 python3 scripts/sandboxctl.py prune --snapshots --dry-run
+
+# 分享链接（1.9.9 起，不依赖控制台）
+python3 scripts/sandboxctl.py share <id>                                  # 24 小时的 exec 链接
+python3 scripts/sandboxctl.py share <id> --read --ttl 3600 --label "给同事看日志"
+python3 scripts/sandboxctl.py share <id> --list                           # 谁发过、还剩多久、撤销了没
+python3 scripts/sandboxctl.py share <id> --revoke <share_id>              # 只废这一条
+python3 scripts/sandboxctl.py share <id> --revoke-all --yes               # 这个沙箱的所有链接一次废掉
 ```
 
 `snapshot list` 读的是保留计划（`GET /api/maintenance/snapshots`），所以表里的 `DUE` 和「到期」列就是**下一次清扫真会删**的那份，不是另算的一套；`marks` 列还会标 `unsigned`（没有 sha256）、`remote-only`（本地没了但对象存储有）、`LOST`（两边都没有）。
@@ -982,6 +990,8 @@ python3 scripts/sandboxctl.py prune --snapshots --dry-run
 `snapshot create --wait` 用 `?async=true` 提交后台任务再轮询，打大卷时不会把连接吊死；`snapshot rm` 在非交互（管道/定时任务）里必须显式 `--yes`，否则直接以退出码 2 拒绝；`prune` 需要 admin key，`--dry-run` 只报数字不删东西。
 
 `snapshot repair` 是「仅远端」「文件已丢失」那两行的对症动作：把本地缺失的归档从对象存储拉回来并校验 sha256，**不重启容器、不碰数据库**（行里本来就有 path/sha256/remote，缺的只是文件），所以可重复执行。无法挽回的行（没有远端副本、或拉回来校验不过）会原样列出原因并以**退出码 3** 结束——和「连不上管理端」的 1 区分开，定时任务可以据此决定要不要报警。
+
+`share` 打印的 token **只出现一次**：服务端存的是哈希，链接没复制就只能重新发一条，不会「再显示一遍」。所以它把 URL 直接打在 stdout 第一行，方便 `$(...)` 抓走；`--json` 给出 `token`/`url`/`expires_at` 供脚本用。`--read` 只给「看信息 + 下文件」，不给 exec、不给上传；`--ttl 0` 是永不过期，命令会把这句话原样念出来（`a link without a deadline is a leaked shell`）。`--revoke-all` 只作用于**这一个沙箱**，同一个调用不会碰到别人的链接，非交互环境必须带 `--yes`，否则退出码 2。
 
 `list` 的最后一列就是「标记」：标签写成 `k=v`，后面跟备注。`label` 会先把现有标签读回来再合并——`--set env=debug` 不会把 `owner` 抹掉，要删就用 `--unset env`。
 

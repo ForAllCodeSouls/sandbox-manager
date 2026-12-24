@@ -14,6 +14,11 @@ Usage:
     python3 scripts/sandboxctl.py ssh  <id>
     python3 scripts/sandboxctl.py rm   <id>
 
+    python3 scripts/sandboxctl.py share  <id> --ttl 3600 --read --label "给同事看日志"
+    python3 scripts/sandboxctl.py share  <id> --list
+    python3 scripts/sandboxctl.py share  <id> --revoke <share_id>
+    python3 scripts/sandboxctl.py share  <id> --revoke-all --yes
+
     python3 scripts/sandboxctl.py snapshot list [--sandbox <id>] [--due]
     python3 scripts/sandboxctl.py snapshot create <id> --label before-upgrade --wait
     python3 scripts/sandboxctl.py snapshot restore <id> <snap_id>
@@ -163,6 +168,72 @@ def cmd_label(args) -> None:
 def cmd_info(args) -> None:
     info = _request("GET", f"/api/sandboxes/{args.sid}")
     print(json.dumps(info, indent=2, ensure_ascii=False))
+
+
+def cmd_share(args) -> None:
+    """Mint, list or revoke share links.
+
+    Minting prints the token once and only once: the server keeps a hash, so a
+    link nobody copied has to be minted again rather than looked up. That is the
+    whole reason this command exists — the console can do the same thing, but a
+    link handed to a colleague usually comes from a script or a terminal.
+    """
+    base = f"/api/sandboxes/{args.sid}"
+
+    if args.list:
+        data = _request("GET", base + "/shares") or {}
+        if args.json:
+            print(json.dumps(data, indent=2, ensure_ascii=False))
+            return
+        items = data.get("items") or []
+        if not items:
+            print("no share links")
+            return
+        print(f"{'id':10} {'scope':6} {'state':9} {'expires':17} {'by':12} label")
+        for item in items:
+            exp = _fmt_ts(item.get("expires_at")) if item.get("expires_at") else "never"
+            print(
+                f"{item['id']:10} {item.get('scope') or '-':6} {item.get('state') or '-':9} "
+                f"{exp:17} {(item.get('created_by') or '-'):12} {item.get('label') or '-'}"
+            )
+        print(
+            f"\n{data.get('active', 0)} active of {len(items)}; "
+            "tokens are stored hashed, so a live link cannot be printed again"
+        )
+        return
+
+    if args.revoke:
+        _request("DELETE", base + "/shares/" + urllib.parse.quote(args.revoke, safe=""))
+        print(f"revoked {args.revoke}")
+        return
+
+    if args.revoke_all:
+        if not args.yes and not _confirm(f"revoke every link for {args.sid}?"):
+            sys.exit(2)
+        _request("DELETE", base + "/share")
+        print(f"revoked every link for {args.sid}")
+        return
+
+    query = {"ttl_seconds": args.ttl, "scope": "read" if args.read else "exec"}
+    if args.label:
+        query["label"] = args.label
+    share = _request("POST", base + "/share?" + urllib.parse.urlencode(query)) or {}
+    if args.json:
+        print(json.dumps(share, indent=2, ensure_ascii=False))
+        return
+    if not share.get("token"):
+        print("the manager did not return a token", file=sys.stderr)
+        sys.exit(1)
+    print(f"url        : {share.get('url') or '/s/' + share['token']}")
+    print(f"share_id   : {share.get('id')}   (revoke with --revoke {share.get('id')})")
+    print(f"scope      : {share.get('scope')}  {share.get('scope_note') or ''}".rstrip())
+    if share.get("expires_at"):
+        print(f"expires    : {_fmt_ts(share['expires_at'])}  ({_human_left(share['expires_at'] - time.time())})")
+    else:
+        print("expires    : never  (a link without a deadline is a leaked shell)")
+    if share.get("label"):
+        print(f"label      : {share['label']}")
+    print("shown once : the manager stores only a hash, so copy it now")
 
 
 MEM_UNITS = {"k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}
@@ -627,6 +698,20 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("ssh-key", help="rotate ssh key for a sandbox")
     p.add_argument("sid")
     p.set_defaults(func=cmd_ssh_key)
+
+    p = sub.add_parser("share", help="mint / list / revoke share links")
+    p.add_argument("sid")
+    p.add_argument("--ttl", type=int, default=86400, metavar="SECONDS",
+                   help="how long the link works (default 86400; 0 = never expires)")
+    p.add_argument("--read", action="store_true",
+                   help="read-only link: info + download, no exec, no upload")
+    p.add_argument("--label", default=None, help="why this link exists")
+    p.add_argument("--list", action="store_true", help="show the links this sandbox has issued")
+    p.add_argument("--revoke", default=None, metavar="SHARE_ID", help="revoke one link by id")
+    p.add_argument("--revoke-all", action="store_true", help="revoke every link at once")
+    p.add_argument("--yes", action="store_true", help="skip the prompt for --revoke-all")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_share)
 
     snap = sub.add_parser("snapshot", help="list / create / restore / delete snapshots")
     snap_sub = snap.add_subparsers(dest="action", required=True)

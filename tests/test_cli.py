@@ -265,6 +265,82 @@ def main() -> None:
     check("cli: --json stays pure json (no human delta lines)",
           "delta" not in out_json and "suggested" not in out_json, out_json)
 
+    # 11.5 share: minting is the one thing the console cannot do for a script --
+    # The token is printed once and only once (the server keeps a hash), so the
+    # command is useless unless it puts the URL on stdout the first time.
+    code, out, err, calls = run(["share", alpha["id"], "--json"], api)
+    minted = json.loads(out) if code == 0 else {}
+    check("cli: share mints with the default ttl and exec scope",
+          calls[-1][0] == "POST" and "ttl_seconds=86400" in calls[-1][1]
+          and "scope=exec" in calls[-1][1], str(calls[-1]))
+    check("cli: share --json carries a usable token",
+          bool(minted.get("token")) and minted.get("sandbox") == alpha["id"], out[:300])
+
+    # The fresh token has to actually open the sandbox — a 200 on the mint says
+    # nothing about the link working.
+    opened = api.get(f"/api/share/{minted.get('token')}", headers={})
+    body = opened.json() if opened.status_code == 200 else {}
+    check("cli: the minted link really opens the sandbox",
+          opened.status_code == 200 and body.get("name") == alpha["name"], opened.text[:200])
+    # The public view deliberately has no id, no share token and no private key:
+    # a link that leaks the row id turns into a probe for the next endpoint.
+    check("cli: the public view withholds id / token / ssh key",
+          not ({"id", "share_token", "ssh"} & set(body)), str(sorted(body)))
+
+    code, out, err, calls = run(
+        ["share", beta["id"], "--read", "--ttl", "0", "--label", "for-review"], api)
+    check("cli: share sends scope, ttl and label",
+          "scope=read" in calls[-1][1] and "ttl_seconds=0" in calls[-1][1]
+          and "label=for-review" in calls[-1][1], str(calls[-1]))
+    check("cli: the human form says the link never expires",
+          code == 0 and "never" in out and "leaked shell" in out, out + err)
+    check("cli: the human form warns that the token is shown once",
+          "shown once" in out, out)
+    check("cli: the human form prints the revoke hint with the id",
+          "--revoke " + minted.get("id", "?") not in out and "revoke with --revoke" in out, out)
+
+    code, out, err, calls = run(["share", alpha["id"], "--list"], api)
+    check("cli: --list hits the shares collection",
+          calls[-1] == ("GET", f"/api/sandboxes/{alpha['id']}/shares", None), str(calls[-1]))
+    check("cli: --list shows the link it just minted",
+          code == 0 and minted.get("id") in out, out + err)
+    check("cli: --list says why the token is not printed",
+          "hashed" in out, out)
+    check("cli: --list counts active links",
+          f"{1 if minted else 0} active of" in out or "active of" in out, out)
+
+    code, out, err, _ = run(["share", alpha["id"], "--list", "--json"], api)
+    listed = json.loads(out) if code == 0 else {}
+    check("cli: --list --json stays pure json",
+          code == 0 and isinstance(listed.get("items"), list)
+          and all(set(item) - {"token"} == set(item) for item in listed["items"]), out[:300])
+    check("cli: --list never leaks a token",
+          minted.get("token") not in out, out[:300])
+
+    code, out, err, calls = run(["share", alpha["id"], "--revoke", minted["id"]], api)
+    check("cli: --revoke deletes exactly that link",
+          calls[-1] == ("DELETE", f"/api/sandboxes/{alpha['id']}/shares/{minted['id']}", None),
+          str(calls[-1]))
+    check("cli: --revoke confirms by id", code == 0 and minted["id"] in out, out + err)
+    revoked = api.get(f"/api/share/{minted.get('token')}", headers={})
+    check("cli: the revoked link stops working", revoked.status_code == 404, revoked.text[:200])
+
+    code, out, err, calls = run(["share", alpha["id"], "--revoke-all"], api)
+    check("cli: --revoke-all without --yes refuses and sends nothing",
+          code == 2 and "not a tty" in err and calls == [], out + err)
+
+    code, out, err, calls = run(["share", alpha["id"], "--revoke-all", "--yes"], api)
+    check("cli: --revoke-all --yes issues one DELETE on the collection",
+          calls == [("DELETE", f"/api/sandboxes/{alpha['id']}/share", None)], str(calls))
+    code, out, err, _ = run(["share", alpha["id"], "--list"], api)
+    check("cli: after the panic button nothing is active on that sandbox",
+          code == 0 and "0 active of" in out, out)
+    # The panic button is per sandbox: a colleague's link on another sandbox is
+    # not collateral damage. That is the whole reason it is a path, not a global.
+    code, out, err, _ = run(["share", beta["id"], "--list"], api)
+    check("cli: the same call leaves another sandbox's links alone",
+          code == 0 and "0 active of" not in out and "2 active of 2" in out, out)
+
     # 12. usage errors are still caught by argparse --------------------------
     code, out, err, _ = run(["snapshot"], api)
     check("cli: `snapshot` alone exits non-zero", code != 0, out + err)
