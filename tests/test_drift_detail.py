@@ -100,6 +100,14 @@ def main() -> None:
     check("...its container too",
           MANAGER.client.containers.get(keeper_row["container_id"]).status == "running")
 
+    # The unattended repair is the one nobody watches, so its detail has to
+    # survive into the summary the console and /api/maintenance read (1.9.23).
+    last = MANAGER.last_drift() or {}
+    check("...and the summary keeps the detail for the console",
+          last.get("repaired") is True and
+          (last.get("repair_detail") or {}).get("volumes") == ["leftover-vol"],
+          str(last)[:200])
+
     again = MANAGER.drift()
     check("afterwards the host is clean", again["drifted"] is False, str(again)[:200])
 

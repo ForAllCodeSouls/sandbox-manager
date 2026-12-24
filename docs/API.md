@@ -586,6 +586,8 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 }
 ```
 
+1.9.23 起摘要还带 `"repaired": true|false` 和 `"repair_detail": {...}|null`（结构同上，只有真修过才有内容），所以控制台主表那行在自动修复之后能直接说「刚修复：删掉 1 个无主卷（sbx-aaaa1111-vol）」，不必再发一次 `?fresh=true`。
+
 前五个字段是**总数**，`_ids` / `_names` 是**最多 10 条的样本**，只为了让控制台那一行说出「哪台不见了」。要完整明细（含 `container_id`、`expires_at`）就用上面这份 `?fresh=true` 的实时报告。控制台的三按钮面板读实时报告，主界面的「漂移」行读摘要。
 
 ---
