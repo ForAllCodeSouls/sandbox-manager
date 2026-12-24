@@ -417,12 +417,20 @@ class SandboxManager:
                 "drift repaired: %d missing rows, %d orphan containers, %d orphan volumes",
                 len(missing), len(orphans), len(orphan_volumes),
             )
+        # Counts are what /metrics and the console badges read; the samples are
+        # what a human needs at 03:00 ("which one is gone?"). Ten is enough to
+        # recognise the pattern and small enough to keep the summary SQLite-free
+        # and cheap to render.
         self._last_drift = {
             "checked_at": report["checked_at"],
             "sandboxes": report["sandboxes"],
             "missing": len(missing),
             "orphan_containers": len(orphans),
             "orphan_volumes": len(orphan_volumes),
+            "missing_ids": [m["id"] for m in missing[:10]],
+            "missing_names": [m["name"] for m in missing[:10]],
+            "orphan_container_names": sorted(orphans)[:10],
+            "orphan_volume_names": sorted(orphan_volumes)[:10],
             "drifted": report["drifted"],
         }
         return report
@@ -1357,28 +1365,116 @@ class SandboxManager:
             )
         return key
 
-    def rotate_share(self, sid: str, ttl_seconds: int = 86400, scope: str = "exec") -> dict:
-        """Mint a share link. A link without a deadline is a leaked shell."""
+    def rotate_share(
+        self,
+        sid: str,
+        ttl_seconds: int = 86400,
+        scope: str = "exec",
+        label: Optional[str] = None,
+        actor: Optional[str] = None,
+    ) -> dict:
+        """Mint one more share link. A link without a deadline is a leaked shell.
+
+        Each call adds a row instead of overwriting the previous token, so two
+        people can hold two links and one can be revoked without blindsiding the
+        other. The old behaviour (one link per sandbox, rotate convulsively) is
+        still available through ``revoke_share``.
+        """
         record = self._must_get(sid)
+        if scope not in ("read", "exec"):
+            raise SandboxError("share scope must be 'read' or 'exec'", 400)
         token = secrets.token_urlsafe(24)
         ttl = int(ttl_seconds or 0)
         expires_at = int(time.time()) + ttl if ttl > 0 else None
-        if scope not in ("read", "exec"):
-            raise SandboxError("share scope must be 'read' or 'exec'", 400)
-        self.store.update_share_token(sid, token, expires_at, scope)
+        share_id = self.store.create_share_link(
+            sid,
+            token,
+            scope,
+            label=(label or "").strip()[:64] or None,
+            expires_at=expires_at,
+            created_by=actor,
+        )
         return {
+            "id": share_id,
             "token": token,
+            "hint": token[:8],
             "expires_at": expires_at,
             "scope": scope,
+            "label": (label or "").strip()[:64] or None,
             "url": f"/s/{token}",
             "sandbox": record["id"],
         }
 
-    def revoke_share(self, sid: str) -> None:
+    def shares(self, sid: str) -> list[dict]:
+        """Every link this sandbox has issued, newest first, token never included."""
+        record = self._must_get(sid)
+        now = int(time.time())
+        out: list[dict] = []
+        for row in self.store.list_share_links(sid):
+            expires_at = row.get("expires_at")
+            if row.get("revoked_at"):
+                state = "revoked"
+            elif expires_at and int(expires_at) < now:
+                state = "expired"
+            else:
+                state = "active"
+            out.append({
+                "id": row["id"],
+                "hint": row["token_hint"],
+                "scope": row["scope"],
+                "label": row.get("label"),
+                "created_at": row["created_at"],
+                "expires_at": expires_at,
+                "revoked_at": row.get("revoked_at"),
+                "created_by": row.get("created_by"),
+                "state": state,
+            })
+        legacy = record.get("share_token")
+        if legacy:
+            # A link minted before 1.7.0 lives in the sandboxes row, not in the
+            # shares table. Keep showing it instead of silently dropping it.
+            legacy_exp = record.get("share_expires_at")
+            out.append({
+                "id": "legacy",
+                "hint": "legacy",
+                "scope": (record.get("share_scope") or "exec"),
+                "label": "1.7.0 之前的单个链接",
+                "created_at": None,
+                "expires_at": legacy_exp,
+                "revoked_at": None,
+                "created_by": None,
+                "state": "expired" if legacy_exp and int(legacy_exp) < now else "active",
+            })
+        return out
+
+    def revoke_share_link(self, sid: str, share_id: str) -> bool:
         self._must_get(sid)
-        self.store.update_share_token(sid, None)
+        if share_id == "legacy":
+            had = bool(self._must_get(sid).get("share_token"))
+            self.store.update_share_token(sid, None)
+            return had
+        return self.store.revoke_share_link(sid, share_id)
+
+    def revoke_share(self, sid: str) -> int:
+        """Kill every link at once — the panic button."""
+        self._must_get(sid)
+        return self.store.revoke_all_share_links(sid)
 
     def find_by_share(self, token: str, need: str = "read") -> dict:
+        link = self.store.get_share_link(token)
+        if link is not None:
+            if link.get("revoked_at"):
+                raise SandboxError("share link is invalid or has been revoked", 404)
+            expires_at = link.get("expires_at")
+            if expires_at and int(expires_at) < int(time.time()):
+                raise SandboxError("share link has expired", 410)
+            record = self.store.get(link["sandbox_id"])
+            if record is None:
+                raise SandboxError("share link is invalid or has been revoked", 404)
+            have = (link.get("scope") or "exec").lower()
+            if need == "exec" and have != "exec":
+                raise SandboxError("this share link is read-only", 403)
+            return record
         record = self.store.get_by_share_token(token)
         if record is None:
             raise SandboxError("share link is invalid or has been revoked", 404)
@@ -1538,6 +1634,11 @@ class SandboxManager:
             except Exception:
                 log.exception("reap failed for %s", record["id"])
         self._prune_snapshots()
+        # Dead links are history for a month, then they are just rows.
+        try:
+            self.store.purge_share_links(30 * 86400)
+        except Exception:  # noqa: BLE001 - housekeeping must never kill the loop
+            log.exception("share link purge failed")
         return removed
 
     def _prune_snapshots(self) -> int:
@@ -1591,11 +1692,25 @@ class SandboxManager:
                         log.warning("drift check skipped: %s", exc)
                     else:
                         if report["drifted"]:
+                            # The digest is the throttle bucket: a new set of
+                            # victims pages immediately, the same set does not
+                            # repeat for 30 minutes.
+                            digest = ",".join(
+                                sorted(item["id"] for item in report["missing"])
+                                + sorted(report["orphan_containers"])
+                                + sorted(report["orphan_volumes"])
+                            )
                             notify.alert(
                                 "drift",
+                                dedupe_key="drift:" + (digest or "unknown"),
+                                sandboxes=report["sandboxes"],
                                 missing=len(report["missing"]),
                                 orphan_containers=len(report["orphan_containers"]),
                                 orphan_volumes=len(report["orphan_volumes"]),
+                                missing_ids=[item["id"] for item in report["missing"][:5]],
+                                missing_names=[item["name"] for item in report["missing"][:5]],
+                                orphan_container_names=report["orphan_containers"][:5],
+                                orphan_volume_names=report["orphan_volumes"][:5],
                                 repaired=report["repaired"],
                             )
                     last_drift = now

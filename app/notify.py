@@ -104,8 +104,15 @@ def record_audit(row: dict) -> None:
 # ---------------------------------------------------------------- alerts
 
 
-def alert(event: str, **fields: Any) -> None:
-    """Fire-and-forget event, throttled per event name."""
+def alert(event: str, dedupe_key: Optional[str] = None, **fields: Any) -> None:
+    """Fire-and-forget event, throttled per event name.
+
+    ``dedupe_key`` overrides the throttle bucket. That matters for drift: two
+    different sandboxes dying inside one cooldown window are two incidents, not
+    one, so the caller passes the set of victims as the key and a *new* victim
+    alerts immediately while the same one stays quiet. It is never sent in the
+    payload — receivers only see ``event`` and the fields.
+    """
     payload = {
         "ts": int(time.time()),
         "iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -116,7 +123,7 @@ def alert(event: str, **fields: Any) -> None:
     log.info("alert %s %s", event, json.dumps(fields, ensure_ascii=False, default=str))
     if not config.ALERT_WEBHOOK:
         return
-    key = event
+    key = dedupe_key or event
     now = time.time()
     with _last_alert_lock:
         if now - _last_alert.get(key, 0.0) < _ALERT_COOLDOWN:

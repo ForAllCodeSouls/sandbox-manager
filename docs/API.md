@@ -293,8 +293,10 @@ curl -s -X POST $API/api/jobs/<job_id>/retry -H "Authorization: Bearer $KEY" | j
 
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
-| POST | `/api/sandboxes/{id}/share?scope=read\|exec&ttl_seconds=` | write | 生成/轮换链接（query 参数，不是 JSON body）。重发生效即吊销旧的 |
-| DELETE | `/api/sandboxes/{id}/share` | write | 立刻吊销 |
+| POST | `/api/sandboxes/{id}/share?scope=read\|exec&ttl_seconds=&label=` | write | **再加**一条链接（query 参数，不是 JSON body）。1.7.0 起不吊销已有的 |
+| GET | `/api/sandboxes/{id}/shares` | read | 已发出的链接列表（不含 token），带 `state` 与 `active` 计数 |
+| DELETE | `/api/sandboxes/{id}/shares/{share_id}` | write | 只吊销这一条（已撤销 / 不存在都是 404） |
+| DELETE | `/api/sandboxes/{id}/share` | write | 全部吊销（含 1.7.0 之前的旧链接） |
 | GET | `/s/{token}` | 无 | 公开的分享页（浏览器打开） |
 | GET | `/api/share/{token}/files?path=` | token | 读文件（两种分享都可） |
 | PUT | `/api/share/{token}/files?path=` | token | 写文件（仅 exec 分享） |
@@ -302,12 +304,42 @@ curl -s -X POST $API/api/jobs/<job_id>/retry -H "Authorization: Bearer $KEY" | j
 | GET | `/api/share/{token}` | 无 | 取分享沙箱的公开信息（JSON，页面同源） |
 
 ```bash
-curl -s -X POST "$API/api/sandboxes/$SID/share?scope=read&ttl_seconds=7200" \
-  -H "Authorization: Bearer $KEY" | jq '{url, scope, expires_at}'
-# 吊销
+curl -s -X POST "$API/api/sandboxes/$SID/share?scope=read&ttl_seconds=7200&label=for-alice" \
+  -H "Authorization: Bearer $KEY" | jq '{id, url, scope, expires_at, label}'
+# 只吊销这一条
+curl -s -X DELETE $API/api/sandboxes/$SID/shares/1a2b3c4d -H "Authorization: Bearer $KEY"
+# 全吊销
 curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 ```
 分享 token 等价于这个沙箱的访问权，**发出去就等于把 shell 给出去了**（read 只能读文件，exec 能跑命令），用完就撤。
+
+### 7.1 列表与状态（1.7.0）
+
+```json
+{
+  "items": [
+    {
+      "id": "1a2b3c4d",
+      "hint": "Xy7pQ2mN",
+      "scope": "read",
+      "label": "for-alice",
+      "created_at": 1798062055,
+      "expires_at": 1798065655,
+      "revoked_at": null,
+      "created_by": "bootstrap",
+      "state": "active"
+    }
+  ],
+  "active": 1,
+  "note": "tokens are stored hashed: a link can be revoked but not re-printed"
+}
+```
+
+- `hint` 是 token 的前 8 位，**只用于人眼区分两条链接**，拿它拼不出可用的 URL。
+- `state`：`active` / `expired`（过了 `expires_at`）/ `revoked`（被人撤了）。撤销的行保留 30 天作为历史，之后由 GC 清理。
+- `expires_at: null` 表示这条链接不过期——发出去之前想清楚。
+- 1.7.0 之前存在 `sandboxes.share_token` 上的那条老链接会以 `id: "legacy"` 出现在同一张表里，`DELETE /api/sandboxes/{id}/shares/legacy` 可以先撤它。
+- **token 只在 `POST` 的响应里出现一次**，库里只有 `sha256:` 哈希与前 8 位提示。
 
 ---
 
@@ -419,6 +451,28 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 `?repair=true` 会依次跑「删缺容器的行 + 删无主容器 + 删无主卷」，然后重新扫一遍返回结果。修复是**破坏性**的：删掉的卷回不来，所以默认关掉，只能手动点。
 
 自动巡检由 `SANDBOX_DRIFT_CHECK`（秒，默认 300，0 关闭）驱动，挂在 GC 循环里；需要自动修就开 `SANDBOX_DRIFT_AUTOREPAIR=true`。`/metrics` 里读的是**上次巡检的结果**（`sandbox_manager_drift_missing` / `_orphan_containers` / `_orphan_volumes`），不会在 scrape 时去扫全宿主。
+
+### 9.1 上次巡检的摘要（1.7.0）
+
+`GET /api/maintenance` 的 `drift.summary` 和 `GET /api/maintenance/drift` 的 `summary` 是**计数 + 样本**，不是上面那份完整报告：
+
+```json
+{
+  "checked_at": 1798072785.7,
+  "sandboxes": 7,
+  "missing": 1,
+  "orphan_containers": 0,
+  "orphan_volumes": 1,
+  "missing_ids": ["0060d47719c2"],
+  "missing_names": ["sbx-0060d477-0060"],
+  "orphan_container_names": [],
+  "orphan_volume_names": ["sbx-aaaa1111-vol"],
+  "drifted": true,
+  "repaired": false
+}
+```
+
+前五个字段是**总数**，`_ids` / `_names` 是**最多 10 条的样本**，只为了让控制台那一行说出「哪台不见了」。要完整明细（含 `container_id`、`expires_at`）就用上面这份 `?fresh=true` 的实时报告。控制台的三按钮面板读实时报告，主界面的「漂移」行读摘要。
 
 ---
 

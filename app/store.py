@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -112,6 +113,20 @@ CREATE TABLE IF NOT EXISTS api_keys (
     max_ttl      INTEGER,                  -- seconds; NULL / 0 = no cap
     rpm          INTEGER                   -- requests per minute; NULL / 0 = no cap
 );
+
+CREATE TABLE IF NOT EXISTS shares (
+    id          TEXT PRIMARY KEY,          -- short public id, used by the console
+    sandbox_id  TEXT NOT NULL,
+    token_hash  TEXT NOT NULL UNIQUE,      -- sha256 of the link token; never the token
+    token_hint  TEXT NOT NULL,             -- first 8 chars, display only
+    scope       TEXT NOT NULL,             -- read | exec
+    label       TEXT,                      -- "给张三看的" — why this link exists
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER,                   -- NULL = never expires
+    revoked_at  INTEGER,                   -- set on revoke; the row stays as history
+    created_by  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_shares_sandbox ON shares(sandbox_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS audit (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -297,6 +312,9 @@ class Store:
     def delete(self, sandbox_id: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM sandboxes WHERE id = ?", (sandbox_id,))
+            # A deleted sandbox must not leave live links behind that 404 only
+            # because the row is gone; drop them with it.
+            self._conn.execute("DELETE FROM shares WHERE sandbox_id = ?", (sandbox_id,))
             self._conn.commit()
 
     def update_expires(self, sandbox_id: str, expires_at: int) -> None:
@@ -459,6 +477,106 @@ class Store:
         rec = dict(row)
         rec["ssh_private_key"] = open_secret(rec.get("ssh_private_key"))
         return rec
+
+    # -- share links (1.7.0) -------------------------------------------------
+    #
+    # A sandbox can hand out several links at once (one per person, one per
+    # ticket) and each is revoked on its own. Only the hash is stored, so the
+    # console can never re-print a URL — `token_hint` is the first 8 chars and
+    # exists purely so two rows can be told apart.
+
+    def create_share_link(
+        self,
+        sandbox_id: str,
+        token: str,
+        scope: str,
+        label: Optional[str] = None,
+        expires_at: Optional[int] = None,
+        created_by: Optional[str] = None,
+    ) -> str:
+        share_id = secrets.token_hex(4)
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO shares (id, sandbox_id, token_hash, token_hint, scope, label,"
+                " created_at, expires_at, revoked_at, created_by)"
+                " VALUES (?,?,?,?,?,?,?,?,NULL,?)",
+                (
+                    share_id,
+                    sandbox_id,
+                    hash_share_token(token),
+                    token[:8],
+                    scope,
+                    label,
+                    int(time.time()),
+                    expires_at,
+                    created_by,
+                ),
+            )
+            self._conn.commit()
+        return share_id
+
+    def list_share_links(self, sandbox_id: str) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, sandbox_id, token_hint, scope, label, created_at, expires_at,"
+                " revoked_at, created_by FROM shares WHERE sandbox_id = ?"
+                " ORDER BY created_at DESC, id DESC",
+                (sandbox_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_share_link(self, token: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM shares WHERE token_hash = ?", (hash_share_token(token),)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def revoke_share_link(self, sandbox_id: str, share_id: str) -> bool:
+        """True when a row was actually flipped (already-revoked counts as False)."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE shares SET revoked_at = ? WHERE id = ? AND sandbox_id = ?"
+                " AND revoked_at IS NULL",
+                (int(time.time()), share_id, sandbox_id),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def revoke_all_share_links(self, sandbox_id: str) -> int:
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE shares SET revoked_at = ? WHERE sandbox_id = ? AND revoked_at IS NULL",
+                (int(time.time()), sandbox_id),
+            )
+            self._conn.execute(
+                "UPDATE sandboxes SET share_token = NULL, share_expires_at = NULL,"
+                " share_scope = NULL WHERE id = ?",
+                (sandbox_id,),
+            )
+            self._conn.commit()
+            return cursor.rowcount
+
+    def purge_share_links(self, keep_seconds: int) -> int:
+        """Drop dead rows once they are old enough to stop being interesting.
+
+        Revoked and expired links are kept for a while so the console can say
+        "this one was revoked 3 minutes ago by ops", but keeping them forever
+        turns a small table into a log.
+        """
+        if keep_seconds <= 0:
+            return 0
+        now = int(time.time())
+        cutoff = now - int(keep_seconds)
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM shares WHERE"
+                " (revoked_at IS NOT NULL AND revoked_at < ?)"
+                " OR (revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at < ?)",
+                (cutoff, cutoff),
+            )
+            self._conn.commit()
+            return cursor.rowcount
 
     def update_ssh_key(self, sandbox_id: str, public_key: str, private_key: Optional[str] = None) -> None:
         with self._lock:

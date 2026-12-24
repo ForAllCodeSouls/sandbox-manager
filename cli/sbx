@@ -10,6 +10,9 @@
     sbx put <id> ./local.txt /workspace/local.txt
     sbx get <id> /workspace/local.txt ./copy.txt
     sbx logs <id> --tail 50
+    sbx share <id> --ttl 1d --label for-alice
+    sbx shares <id>
+    sbx unshare <id> --share 1a2b3c4d
     sbx snap <id> --label before-refactor
     sbx snaps <id>
     sbx restore <id> <snapshot-id>
@@ -24,6 +27,8 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
+from urllib.parse import quote
 
 try:
     import requests
@@ -153,6 +158,43 @@ def cmd_restore(args) -> None:
     print("restored")
 
 
+def cmd_share(args) -> None:
+    query = f"?ttl_seconds={_ttl(args.ttl)}&scope={args.scope}"
+    if args.label:
+        query += "&label=" + quote(args.label)
+    row = call("POST", f"/api/sandboxes/{args.id}/share{query}")
+    print(row["url"])
+    expires = row.get("expires_at")
+    print(
+        f"id={row['id']}  scope={row['scope']}  label={row.get('label') or '-'}  "
+        f"expires={'never' if not expires else time.strftime('%Y-%m-%d %H:%M', time.localtime(expires))}"
+    )
+    print("(the token is not stored in clear: this line is the only copy)")
+
+
+def cmd_shares(args) -> None:
+    rows = call("GET", f"/api/sandboxes/{args.id}/shares")
+    for item in rows["items"]:
+        expires = item.get("expires_at")
+        print(
+            f"{item['id']:<8} {item['scope']:<5} {item['state']:<8} "
+            f"{item.get('label') or '-':<20} "
+            f"expires={'never' if not expires else time.strftime('%Y-%m-%d %H:%M', time.localtime(expires))}"
+        )
+    print(f"{rows['active']} active / {len(rows['items'])} total")
+
+
+def cmd_unshare(args) -> None:
+    if args.all:
+        call("DELETE", f"/api/sandboxes/{args.id}/share")
+        print("every link revoked")
+        return
+    if not args.share:
+        sys.exit("pass a share id (see `sbx shares <id>`) or --all")
+    call("DELETE", f"/api/sandboxes/{args.id}/shares/{args.share}")
+    print(f"{args.share} revoked")
+
+
 def cmd_rm(args) -> None:
     call("DELETE", f"/api/sandboxes/{args.id}")
     print("destroyed")
@@ -252,6 +294,23 @@ def main() -> None:
     restore.add_argument("id")
     restore.add_argument("snapshot")
     restore.set_defaults(func=cmd_restore)
+
+    share = sub.add_parser("share", help="mint another share link")
+    share.add_argument("id")
+    share.add_argument("--ttl", default="24h", help="24h / 7d / 0 (never expires)")
+    share.add_argument("--scope", default="exec", choices=("exec", "read"))
+    share.add_argument("--label", help="why this link exists")
+    share.set_defaults(func=cmd_share)
+
+    shares = sub.add_parser("shares", help="list share links (no tokens)")
+    shares.add_argument("id")
+    shares.set_defaults(func=cmd_shares)
+
+    unshare = sub.add_parser("unshare", help="revoke one link, or --all of them")
+    unshare.add_argument("id")
+    unshare.add_argument("--share", help="share id from `sbx shares`")
+    unshare.add_argument("--all", action="store_true", help="revoke every link")
+    unshare.set_defaults(func=cmd_unshare)
 
     rm = sub.add_parser("rm", help="destroy a sandbox")
     rm.add_argument("id")

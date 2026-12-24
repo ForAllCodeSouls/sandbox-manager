@@ -418,6 +418,23 @@
   .stat-table .bar-mini i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--violet)); }
   .stat-table tr.jobs-head td { color: var(--dim); font-size: 11px; letter-spacing: 0.06em; padding-bottom: 2px; border-bottom-color: transparent; }
 
+  /* share modal: mint row + the per-link table (1.7.0) */
+  .share-mint { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .share-mint select, .share-mint input {
+    height: 34px; padding: 6px 10px; font-size: 12.5px; border-radius: 9px;
+  }
+  /* A bare select inherits width:100% and would stack three rows of controls. */
+  .share-mint select { flex: 0 0 auto; width: auto; max-width: 46%; padding-right: 26px; }
+  .share-mint input { flex: 1 1 150px; min-width: 0; }
+  .share-table-empty { color: var(--dim); font-size: 12px; }
+  #shareTable td.when { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+  #shareTable tr.dead td { opacity: 0.55; }
+  #shareTable .state-tag { font-size: 10.5px; }
+  @media (max-width: 720px) {
+    .share-mint select, .share-mint input { flex: 1 1 100%; }
+    .stat-table-wrap > #shareTable { min-width: 460px; }
+  }
+
   .toast-wrap { position: fixed; left: 50%; transform: translateX(-50%); bottom: 26px; z-index: 200; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
   .toast {
     background: var(--toast-bg); border: 1px solid var(--line-strong); color: var(--text);
@@ -607,4 +624,21 @@
     .stat-table-wrap > .stat-table { min-width: 520px; }
     .usage-bars { height: 52px; gap: 2px; }
     .usage-axis { font-size: 10px; }
+  }
+  #shareTable td:first-child {
+    min-width: 132px; max-width: 260px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #shareTable td:nth-child(5) { white-space: nowrap; }
+  /* On a 390px phone the six columns cannot all fit; creation time is the one
+     people never read while deciding to revoke, so it yields to expiry+state. */
+  @media (max-width: 720px) {
+    .stat-table-wrap > #shareTable { min-width: 0; }
+    #shareTable th:nth-child(3), #shareTable td:nth-child(3) { display: none; }
+    #shareTable td:first-child { min-width: 96px; max-width: 140px; }
+  }
+  @media (max-width: 720px) {
+    #shareTable td, #shareTable th { padding: 7px 4px; }
+    #shareTable .state-tag { padding: 2px 5px; font-size: 10px; }
+    #shareTable button { padding: 3px 8px; font-size: 12px; }
   }
