@@ -165,6 +165,7 @@ curl -s "http://IP:55221/api/sandboxes/$NEW/files?path=marker.txt" -H "Authoriza
 | 单沙箱资源 | `SANDBOX_DEFAULT_CPUS` / `MEMORY` / `PIDS` | 默认 1 核 1g 256 pids，跑编译可提到 2g |
 | 镜像层占用 | `SANDBOX_KEEP_IMAGES`（默认 2） | 每次 CI 出新镜像都会堆一层，2 周跑一次 `prune`。**1.8.7 起只删「没人用」的旧标签**：默认镜像、模板镜像、任何沙箱正在用的镜像一律保护，`KEEP_IMAGES` 数不到它们头上；`prune` 响应里的 `stale_image_tags` 就是真正会被 untag 的清单，按从旧到新排列，先 `?dry_run=true` 看一眼再动手 |
 | 快照 | `SANDBOX_SNAPSHOT_MAX_BYTES` / `TTL` | 单档 2 GB 上限，30 天过期 |
+| 宿主上的残留卷/网络 | `prune` / 手工 `docker volume rm` | 1.8.8 起删除沙箱不会因为卷被占用而失败，被拒的卷会留在宿主上并在日志与 `sandbox_leftovers` 告警里点名；`GET /api/maintenance/drift` 的「无主卷」就是它们的总账 |
 | 备份 | `BACKUP_KEEP` / `BACKUP_MAX_BYTES` | 7 份 / 10 GiB，按库大小调整 |
 | 录制 | `RECORD_TTL` / `RECORD_KEEP` | 7 天 / 200 个 |
 | 指标历史 | `SANDBOX_HISTORY_INTERVAL` / `POINTS` | 只在内存里，720 × 20 秒 ≈ 4 小时，几十 KB；嫌吵设 0 |
@@ -188,6 +189,7 @@ curl -s "http://IP:55221/api/sandboxes/$NEW/files?path=marker.txt" -H "Authoriza
 | 备份 verify 报哈希不符 | 文件被改/传坏 | 重新打一份，别用这份 |
 | `readyz` 503 | `GET /api/logs` | DB 锁、卷权限、docker socket 不可用 |
 | 沙箱列表里有，但 exec/file 全 404 | `POST /api/maintenance/reconcile` | 容器被人删了（漂移），见 7.1 |
+| 删沙箱返回 200/204，但日志里有 `host leftovers not cleaned yet` | `docker volume ls -qf name=sbx-`、`GET /api/maintenance/docker`、`GET /api/maintenance/drift` | 卷还被别的容器占着（预删快照助手、崩过一轮的 restore/clone 助手）。**1.8.8 起删沙箱一定成功**：记录照删、容器照删，只剩卷/网络留在宿主上，警告与 `sandbox_leftovers` 告警各一条；等占用方消失后再 `prune` 或删卷 |
 | 分享链接报 404 但没过期 | `GET /api/sandboxes/{id}/shares` 看 `state` | 被人撤了（`revoked`），或者沙箱已删 |
 | 分享链接报 410 | 同上，看 `expires_at` | 过期了；重发一条，别把 TTL 设成 0 |
 

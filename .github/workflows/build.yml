@@ -79,6 +79,13 @@ jobs:
       - name: Image cleanup never untags a ref in use
         run: python3 tests/test_image_cleanup.py
 
+      # 1.8.8: DELETE used to 500 *after* force-removing the container when the
+      # engine refused a volume (409 while a snapshot helper still mounts it).
+      # The row survived its own container, so drift reported it forever and
+      # every retry hit the same error.
+      - name: Deleting a sandbox survives a hostile engine
+        run: python3 tests/test_teardown.py
+
       # Not a gate, a receipt: the numbers printed here go into docs/FOOTPRINT.md.
       - name: Footprint (wheels, import time, startup RSS)
         env:

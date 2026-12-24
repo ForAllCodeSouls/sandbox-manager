@@ -323,9 +323,13 @@ class SandboxManager:
                 self.client.containers.get(record["container_id"])
             except NOT_FOUND_ERRORS:
                 log.warning("container for %s is gone, dropping record", record["id"])
-                self._remove_volumes_quietly(record)
-                self._remove_network_quietly(record)
+                leftover = self._teardown(record)
                 self.store.delete(record["id"])
+                if leftover:
+                    log.warning(
+                        "record %s dropped; leftovers still on host: %s",
+                        record["id"], ", ".join(sorted(set(leftover))),
+                    )
             except ENGINE_ERRORS:
                 log.exception("reconcile: docker error for %s", record["id"])
 
@@ -1581,10 +1585,34 @@ class SandboxManager:
                 log.info("pre-delete snapshot stored for %s", sid)
             except Exception as exc:  # noqa: BLE001 - deleting must still work
                 log.warning("pre-delete snapshot failed for %s: %s", sid, exc)
-        self._teardown(record)
+        leftovers = self._teardown(record)
         self.store.delete(sid)
+        if leftovers:
+            # The record is gone on purpose: the container is gone too, so the
+            # only thing left to clean is disk. `drift` reports orphan volumes,
+            # so this warning and that endpoint tell the same story twice.
+            log.warning(
+                "sandbox %s deleted; host leftovers not cleaned yet: %s",
+                sid, ", ".join(sorted(set(leftovers))),
+            )
+            notify.alert(
+                "sandbox_leftovers",
+                dedupe_key=sid,
+                sandbox=sid,
+                names=", ".join(sorted(set(leftovers)))[:400],
+            )
 
-    def _teardown(self, record: dict) -> None:
+    def _teardown(self, record: dict) -> list[str]:
+        """Force-remove container, volumes and network; return what we could not remove.
+
+        This **never raises**. The caller's next step is `store.delete`, and a
+        record that outlives its own container is far worse than a leftover
+        volume: `drift` reports it forever, `DELETE` fails on every retry, and
+        only someone with sqlite access can clean it up. So every step
+        degrades to "log it, keep going" and the leftovers come back as names
+        the caller can report.
+        """
+        leftover: list[str] = []
         self._invalidate_status()
         # Snapshot locks are keyed by sandbox id; a months-old manager would
         # otherwise keep one dead lock object per sandbox ever created.
@@ -1598,17 +1626,30 @@ class SandboxManager:
             log.info("container %s already gone", record["container_id"])
         except ENGINE_ERRORS:
             log.exception("cannot look up container %s", record["container_id"])
+            leftover.append(record["container_id"])
 
         if container is not None:
             try:
                 container.remove(force=True)
+            except NOT_FOUND_ERRORS:
+                log.debug("container %s vanished before remove", record["container_id"])
             except ENGINE_ERRORS:
                 log.exception("force-remove failed for %s", record["container_id"])
+                leftover.append(record["container_id"])
 
-        self._remove_volumes_quietly(record)
-        self._remove_network_quietly(record)
+        leftover.extend(self._remove_volumes_quietly(record))
+        leftover.extend(self._remove_network_quietly(record))
+        return leftover
 
-    def _remove_volumes_quietly(self, record: dict) -> None:
+    def _remove_volumes_quietly(self, record: dict) -> list[str]:
+        """Remove the data volumes; return names the engine refused to drop.
+
+        `volumes.remove` answers 409 while *any* container still references the
+        volume — the pre-delete snapshot helper, a restore that crashed, or the
+        clone helper are all realistic. That is a "try again later", not a
+        reason to fail the whole delete.
+        """
+        leftover: list[str] = []
         for vol_name in (record.get("home_volume"), record.get("work_volume")):
             if not vol_name:
                 continue
@@ -1616,15 +1657,23 @@ class SandboxManager:
                 self.client.volumes.get(vol_name).remove(force=True)
             except NOT_FOUND_ERRORS:
                 log.debug("volume %s already gone", vol_name)
+            except ENGINE_ERRORS as exc:
+                log.warning("cannot remove volume %s yet: %s", vol_name, scrub(exc))
+                leftover.append(vol_name)
+        return leftover
 
-    def _remove_network_quietly(self, record: dict) -> None:
+    def _remove_network_quietly(self, record: dict) -> list[str]:
         name = record.get("network_name")
         if not name:
-            return
+            return []
         try:
             self.client.networks.get(name).remove()
         except NOT_FOUND_ERRORS:
             log.debug("network %s already gone", name)
+        except ENGINE_ERRORS as exc:
+            log.warning("cannot remove network %s yet: %s", name, scrub(exc))
+            return [name]
+        return []
 
     # ---------------------------------------------------------------- gc
 
