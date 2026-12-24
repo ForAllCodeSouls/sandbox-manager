@@ -1695,40 +1695,41 @@
   }
 
   /* ------------------------------------------------------------ actions */
-  async function toggleFreeze(item, btn) {
+  // 1.9.33: same rule as the maintenance panel (1.9.32) -- a card action holds
+  // its own button until the request settles. 销毁 was the worst of the three:
+  // the confirm box opened *before* anything was disabled, so a double click
+  // opened two boxes and the second DELETE came back 404 right after the green
+  // 「已销毁」. The confirm now lives inside the hold, so it can only be asked once.
+  function toggleFreeze(item, btn) {
     const frozen = item.status === "paused";
-    btn.disabled = true;
-    btn.textContent = frozen ? "解冻中…" : "冻结中…";
-    try {
-      const row = await api("/api/sandboxes/" + item.id + "/" + (frozen ? "thaw" : "freeze"), { method: "POST", json: {} });
-      toast(item.name + (frozen ? " 已解冻" : " 已冻结，内存保留、CPU 归零"), "ok");
-      await loadList(true);
-    } catch (err) {
-      toast(err.message, "err");
-      btn.disabled = false;
-      btn.textContent = frozen ? "解冻" : "冻结";
-    }
+    return withBusy(btn, frozen ? "解冻中…" : "冻结中…", async () => {
+      try {
+        await api("/api/sandboxes/" + item.id + "/" + (frozen ? "thaw" : "freeze"), { method: "POST", json: {} });
+        toast(item.name + (frozen ? " 已解冻" : " 已冻结，内存保留、CPU 归零"), "ok");
+        await loadList(true);
+      } catch (err) { toast(err.message, "err"); }
+    });
   }
 
-  async function renewSandbox(item, btn) {
-    btn.disabled = true;
-    try {
-      await api("/api/sandboxes/" + item.id + "/renew", { method: "POST", json: { ttl_seconds: 3600 } });
-      toast("已延长 1 小时", "ok");
-      await loadList(true);
-    } catch (err) { toast(err.message, "err"); }
-    finally { btn.disabled = false; }
+  function renewSandbox(item, btn) {
+    return withBusy(btn, "续期中…", async () => {
+      try {
+        await api("/api/sandboxes/" + item.id + "/renew", { method: "POST", json: { ttl_seconds: 3600 } });
+        toast("已延长 1 小时", "ok");
+        await loadList(true);
+      } catch (err) { toast(err.message, "err"); }
+    });
   }
 
-  async function destroySandbox(item, btn) {
-    if (!(await askConfirm("销毁 " + item.name + "？容器和两个卷都会删除，无法恢复。", "销毁"))) return;
-    btn.disabled = true;
-    try {
-      await api("/api/sandboxes/" + item.id, { method: "DELETE" });
-      toast("已销毁", "ok");
-      await loadList(true);
-    } catch (err) { toast(err.message, "err"); }
-    finally { btn.disabled = false; }
+  function destroySandbox(item, btn) {
+    return withBusy(btn, "销毁中…", async () => {
+      if (!(await askConfirm("销毁 " + item.name + "？容器和两个卷都会删除，无法恢复。", "销毁"))) return;
+      try {
+        await api("/api/sandboxes/" + item.id, { method: "DELETE" });
+        toast("已销毁", "ok");
+        await loadList(true);
+      } catch (err) { toast(err.message, "err"); }
+    });
   }
 
   /* ------------------------------------------------------------ bookkeeping */
