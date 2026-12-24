@@ -379,6 +379,7 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 | GET | `/api/maintenance/snapshots` | read | 快照保留计划：`policy`（ttl/keep_forever/sweep_seconds）、`items[*]` 带 `expires_at` / `expires_in`（负数=已到期）/ `due` / `local_present` / `remote` |
 | POST | `/api/maintenance/snapshots/repair` | admin | 把本地缺失、远端还在的归档拉回来并校验 sha256（不重启容器、不改库）；`?dry_run=true` 只报数，`?id=` 只处理一份。返回 `repaired[*]` / `unrecoverable[*]`（带原因） |
 | POST | `/api/maintenance/snapshots/digest` | admin | 给没有 sha256 的老快照补算摘要并写回；`?dry_run=true` 只算不写，`?id=` 只处理一份。返回 `checked` / `already_sealed` / `sealed[*]`（`digest`、`stored`）/ `missing[*]`（带原因） |
+| GET | `/api/maintenance/docker` | read | 自研 unix-socket 客户端的一次自检（不经 docker SDK）：`client=api`、`socket`、`ok`、`ping`、`version` / `api_version`，以及 `containers` / `images` / `volumes` 计数；连不上时 `ok:false` + `reason`，仍然是 200 |
 | POST | `/api/maintenance/backup` | admin | `VACUUM INTO` 一份库；`?full=true` 打完整包（库+录制+快照+审计+TLS） |
 | GET | `/api/maintenance/backups` | admin | 备份列表 |
 | GET | `/api/maintenance/backups/{name}` | admin | 下载备份，响应头带 `X-SHA256` |

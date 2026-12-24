@@ -1043,6 +1043,19 @@ def main() -> None:
     check("seal advertises itself",
           any("snapshots/digest" in str(k)
               for k in api.get("/api/info", headers=AUTH).json()["endpoints"]))
+
+    # 1.8.0: the console can now ask dockerd directly, without the docker SDK.
+    # This box has no daemon, so the answer must be a readable "unreachable",
+    # never a 500 and never a hung request.
+    sock = api.get("/api/maintenance/docker", headers=AUTH)
+    check("the socket probe answers", sock.status_code == 200, sock.text[:200])
+    check("the probe names its transport", sock.json().get("client") == "api", sock.text[:200])
+    check("a missing daemon is reported, not raised",
+          sock.json().get("ok") is False and bool(sock.json().get("reason")), sock.text[:240])
+    check("the probe needs a key", api.get("/api/maintenance/docker").status_code == 401)
+    check("the probe advertises itself",
+          any("maintenance/docker" in str(k)
+              for k in api.get("/api/info", headers=AUTH).json()["endpoints"]))
     check("maintenance reports the history cadence",
           api.get("/api/maintenance", headers=AUTH).json()["metric_history"]["enabled"] is True)
     maint_hist = api.get("/api/maintenance", headers=AUTH).json()["metric_history"]

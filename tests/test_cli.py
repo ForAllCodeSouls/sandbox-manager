@@ -220,7 +220,18 @@ def main() -> None:
             pass
         store.drop_snapshot("snap-cli-unsigned")
 
-    # 10. usage errors are still caught by argparse --------------------------
+    # 10. docker: the receipt for the self-built socket client --------------
+    code, out, err, calls = run(["docker"], api)
+    check("cli: docker hits the probe endpoint",
+          calls[-1][0] == "GET" and calls[-1][1] == "/api/maintenance/docker", str(calls[-1]))
+    check("cli: docker names the transport it used", " via " in out, out + err)
+    # This box has no daemon, so the honest outcome is "unreachable" + exit 3;
+    # if a real daemon ever answers here, the same line must say ok + exit 0.
+    check("cli: the exit code follows the probe verdict",
+          (code == 0) == ("docker ok" in out) and (code == 3) == ("unreachable" in out),
+          f"code={code} out={out!r}")
+
+    # 11. usage errors are still caught by argparse --------------------------
     code, out, err, _ = run(["snapshot"], api)
     check("cli: `snapshot` alone exits non-zero", code != 0, out + err)
 
