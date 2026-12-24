@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.33", 'version="1.9.33"' in MAIN and '"version": "1.9.33"' in MAIN)
+check("main.py reports 1.9.34", 'version="1.9.34"' in MAIN and '"version": "1.9.34"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.33"}, str(sorted(_versions)))
-check("index.html pins ?v=214 on both assets",
-      "app.css?v=214" in HTML and "app.js?v=214" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.34"}, str(sorted(_versions)))
+check("index.html pins ?v=215 on both assets",
+      "app.css?v=215" in HTML and "app.js?v=215" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=213", "?v=212", "?v=211", "?v=210", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -291,6 +291,17 @@ check("...and 销毁 cannot ask twice",
       JS.index("withBusy(btn, \"销毁中…\"") < JS.index('askConfirm("销毁 "'))
 check("...with no leftover hand-rolled disable in those three",
       "btn.disabled" not in _ACTIONS and "btn.textContent" not in _ACTIONS)
+
+# 1.9.34: an emptied box must be able to clear a note or a label set. Before
+# this, null meant both "cancelled" and "typed nothing", so 「留空则清除」 lied.
+check("the text box can tell cancelled from emptied",
+      "allowEmpty" in JS and 'allowEmpty ? "" : null' in JS)
+check("...and Enter honours it too",
+      "done(input.value.trim() || (allowEmpty ? \"\" : null));" in JS)
+check("...and askText passes the flag through",
+      "function askText(body, value, allowEmpty)" in JS)
+check("...and the two 留空则清 callers ask for it",
+      'item.note || "", true)' in JS and "labelsToText(item.labels), true)" in JS)
 
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)

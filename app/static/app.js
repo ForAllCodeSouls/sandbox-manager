@@ -236,7 +236,10 @@
   // ---------------------------------------------------------------- dialogs
   // window.confirm/prompt look like 1998 and block the whole page; these
   // in-page dialogs return a promise instead and match the console styling.
-  function dialog({ title, body, value, okText, danger }) {
+  // 1.9.34: `null` used to mean both "cancelled" and "typed nothing", so the two
+  // callers that promise 「留空则清除」 could never actually clear anything. allowEmpty
+  // makes Enter/确定 hand back "" -- cancel still hands back null.
+  function dialog({ title, body, value, okText, danger, allowEmpty }) {
     return new Promise((resolve) => {
       const opener = document.activeElement;
       const ov = el("div", "overlay open dlg");
@@ -283,7 +286,10 @@
       };
       const onKey = (e) => {
         if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(value !== undefined ? null : false); }
-        if (e.key === "Enter" && value !== undefined) { e.preventDefault(); done(input.value.trim() || null); }
+        if (e.key === "Enter" && value !== undefined) {
+          e.preventDefault();
+          done(input.value.trim() || (allowEmpty ? "" : null));
+        }
       };
       // Tab must not walk out of a modal and land on the page behind it.
       box.addEventListener("keydown", (e) => {
@@ -298,7 +304,9 @@
       });
       x.onclick = () => done(value !== undefined ? null : false);
       cancel.onclick = () => done(value !== undefined ? null : false);
-      ok.onclick = () => done(value !== undefined ? (input.value.trim() || null) : true);
+      ok.onclick = () => done(value !== undefined
+        ? (input.value.trim() || (allowEmpty ? "" : null))
+        : true);
       ov.addEventListener("click", (e) => { if (e.target === ov) done(value !== undefined ? null : false); });
       document.addEventListener("keydown", onKey);
       (input || ok).focus();
@@ -310,8 +318,8 @@
     return dialog({ title: "请确认", body, okText: okText || "继续", danger: true });
   }
 
-  function askText(body, value) {
-    return dialog({ title: "输入", body, value, okText: "确定" });
+  function askText(body, value, allowEmpty) {
+    return dialog({ title: "输入", body, value, okText: "确定", allowEmpty: !!allowEmpty });
   }
 
   function open(id) { $(id).classList.add("open"); }
@@ -1757,7 +1765,7 @@
 
   async function editNote(item) {
     if (SHARE_MODE) return;
-    const next = await askText("写一句备注，留空则清除（最多 200 字）", item.note || "");
+    const next = await askText("写一句备注，留空则清除（最多 200 字）", item.note || "", true);
     if (next === null) return;
     await patchSandbox(item, { note: next }, next ? "备注已保存" : "备注已清除");
   }
@@ -1781,7 +1789,7 @@
   async function editLabels(item) {
     if (SHARE_MODE) return;
     const next = await askText("标签写成 key=value，逗号分隔，例如 owner=客户A, env=debug（留空则全部清除）",
-      labelsToText(item.labels));
+      labelsToText(item.labels), true);
     if (next === null) return;
     const labels = textToLabels(next);
     const keys = Object.keys(labels);
