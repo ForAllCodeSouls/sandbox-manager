@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.26",
+    version="1.9.27",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -404,6 +404,18 @@ def openapi_for_admins() -> JSONResponse:
     return JSONResponse(app.openapi())
 
 
+def drift_every() -> Optional[int]:
+    """How often the GC loop re-measures drift, or None when it never does.
+
+    `SANDBOX_DRIFT_CHECK=0` is a supported setting: the loop only runs the
+    check while the interval is positive. Handing 0 to the console made it
+    print "每 0 分钟自动扫一次", and made the staleness rule fall back to a
+    5-minute yardstick -- so a reading nobody is refreshing got flagged
+    "巡检可能卡住了" forever. Off is not "every zero seconds" (1.9.27).
+    """
+    return config.DRIFT_CHECK if config.DRIFT_CHECK > 0 else None
+
+
 def drift_age(drift: Optional[dict]) -> Optional[int]:
     """Seconds since the drift summary was written, or None if there is none.
 
@@ -608,7 +620,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.26",
+        "version": "1.9.27",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1380,7 +1392,7 @@ def maintenance_report() -> dict:
         "snapshots": manager.store.snapshot_stats(),
         "drift": {
             "summary": manager.last_drift(),
-            "check_seconds": config.DRIFT_CHECK,
+            "check_seconds": drift_every(),
             "autorepair": config.DRIFT_AUTOREPAIR,
             # 1.9.26: the console shows "多久之前"; a stuck GC loop would
             # otherwise keep an old "一致" on screen looking freshly measured.
@@ -1516,7 +1528,7 @@ def maintenance_drift(fresh: bool = Query(default=False)) -> dict:
     last = manager.last_drift()
     return {
         "summary": last,
-        "check_seconds": config.DRIFT_CHECK,
+        "check_seconds": drift_every(),
         "age_seconds": drift_age(last),
     }
 

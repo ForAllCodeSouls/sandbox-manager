@@ -893,7 +893,13 @@
     // database and the engine can disagree.
     if (!block) return "—";
     const s = block.summary;
-    if (!s) return "还没扫过（每 " + Math.round((block.check_seconds || 0) / 60) + " 分钟自动扫一次）";
+    if (!s) {
+      // "每 0 分钟自动扫一次" was what an operator with SANDBOX_DRIFT_CHECK=0
+      // got, which reads like a bug rather than a setting (1.9.27).
+      return block.check_seconds
+        ? "还没扫过（每 " + Math.round(block.check_seconds / 60) + " 分钟自动扫一次）"
+        : "还没扫过（自动巡检已关闭，点「自检漂移」可以现在扫）";
+    }
     // Repair first, drift second: the summary stores `drifted` from *before* the
     // repair ran, so checking drift first printed "漂移：…" one line after a
     // clean fix, which reads like the fix failed. Automatic repair is
@@ -908,7 +914,7 @@
     const age = driftAge(block);
     const when = age === null ? "" : " · " + (driftStale(block)
       ? "这份摘要停在 " + agoLabel(age) + "，巡检可能卡住了"
-      : agoLabel(age));
+      : block.check_seconds ? agoLabel(age) : agoLabel(age) + "（自动巡检已关闭）");
     if (s.repaired) {
       const went = repairSentence(s.repair_detail);
       if (s.repair_incomplete) {
@@ -983,10 +989,13 @@
     const age = driftAge(block);
     if (age === null) return false;
     const every = Number(block.check_seconds) || 0;
-    // Two missed periods is the signal; with checks off (0) only a very old
-    // reading is worth flagging, so use the 5-minute default as the yardstick.
-    const limit = Math.max(120, (every || 300) * 2);
-    return age > limit;
+    // Two missed periods is the signal. With automatic checks off there is no
+    // promise about freshness to break: an hour-old reading is not "stuck", it
+    // is the last one anybody asked for, and claiming otherwise trains people
+    // to ignore the amber (1.9.27). Same when the server sends no interval at
+    // all (older manager) -- silence beats inventing a 5-minute yardstick.
+    if (!every) return false;
+    return age > Math.max(120, every * 2);
   }
 
   function driftVerdict(report) {

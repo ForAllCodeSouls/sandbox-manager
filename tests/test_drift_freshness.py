@@ -73,6 +73,35 @@ def main() -> None:
     check("a summary from the future reads as just now, never negative",
           age_from(api) == 0, str(age_from(api)))
 
+    # -------------------------------------------- automatic checks switched off
+    # DRIFT_CHECK=0 is a supported setting (the GC loop guards on > 0). Sending
+    # 0 to the panel printed "每 0 分钟自动扫一次" and made the staleness rule
+    # fall back to a 5-minute yardstick, so a reading nobody refreshes sat on
+    # screen flagged "巡检可能卡住了" forever (1.9.27).
+    from app import config  # noqa: PLC0415
+
+    keep = config.DRIFT_CHECK
+    try:
+        config.DRIFT_CHECK = 0
+        MANAGER._last_drift = {"checked_at": time.time() - 3600, "sandboxes": 2,
+                               "drifted": False, "missing": 0, "orphan_containers": 0,
+                               "orphan_volumes": 0}
+        body = api.get("/api/maintenance", headers=AUTH).json()
+        off = body.get("drift") or {}
+        check("with automatic checks off the panel gets null, not 0",
+              off.get("check_seconds") is None, str(off.get("check_seconds")))
+        drift = api.get("/api/maintenance/drift", headers=AUTH).json()
+        check("...and the drift endpoint says the same",
+              drift.get("check_seconds") is None, str(drift.get("check_seconds")))
+        check("...while still reporting the age of the last manual reading",
+              isinstance(drift.get("age_seconds"), int) and 3595 <= drift["age_seconds"] <= 3605,
+              str(drift.get("age_seconds")))
+    finally:
+        config.DRIFT_CHECK = keep
+    back = api.get("/api/maintenance/drift", headers=AUTH).json()
+    check("turning checks back on restores the interval",
+          back.get("check_seconds") == keep, str(back.get("check_seconds")))
+
     # ------------------------------------------------------- no reading at all
     MANAGER._last_drift = None
     body = api.get("/api/maintenance", headers=AUTH).json()
