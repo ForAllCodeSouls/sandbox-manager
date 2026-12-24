@@ -101,6 +101,7 @@ docker exec -u sandbox <容器名> rm /workspace/out
 | A-03 | 低 | 已修（1.7.0） | 分享链接一旦泄漏只能等过期，没法按链接撤销 |
 | A-04 | 低 | 已确认安全 | `/api/usage` 按 `key_id` 聚合，`key_id` 不在哈希链覆盖范围内 |
 | A-05 | 中 | 已确认安全 | 1.7.0 的 `shares` 表：只存哈希、撤销行保留 30 天、删沙箱级联删链接 |
+| A-07 | 中 | 已加固（1.9.11） | 审计链的**自身盲区**：`prev`/`hash` 都是可写列，能改库的人把整条链重算一遍后 `audit_verify()` 照样 `ok`，「谁动过日志」无从证明。1.9.11 加本机锚点 `audit.anchor`（每 30 秒一行 `(id, hash)`，tmp+rename、0600，`off` 可关），`audit_verify()` 多返回 `anchor`，链被重算就 `mismatch`、库被换回旧备份就 `behind`。明确不做外部依赖（S3/etcd）：单机离线要能用，锚点与数据库必须分卷/分机备份才有效，这条写进 `docs/OPERATIONS.md` 4.4 |
 | A-06 | 低 | 已确认安全 | `shares.label` 是自由文本，进表格一律 `textContent`，不进 URL 也不进日志模板 |
 
 `scope_allows()` 用 rank 表（`read`=1、`write`=2、`admin`=3，未知作用域 rank 0 直接拒绝），

@@ -229,6 +229,13 @@ SESSION_SECRET_PATH = _str("SANDBOX_SESSION_SECRET_PATH", "/data/session.secret"
 AUDIT_JSONL_PATH = _str("SANDBOX_AUDIT_JSONL", "/data/audit.jsonl")
 AUDIT_JSONL_MAX_BYTES = _int("SANDBOX_AUDIT_JSONL_MAX_BYTES", 32 * 1024 * 1024)
 AUDIT_SINK = _str("SANDBOX_AUDIT_SINK")  # POST {"items": [...]} per batch
+# The newest audit hash is stamped to a one-line file (default: `audit.anchor`
+# beside the database) every AUDIT_ANCHOR_SECONDS. Rewriting the table means
+# rebuilding the whole chain; the anchor is the copy that rebuild does not touch,
+# so /api/audit/verify can still say "this head was never here". Empty or `on`
+# means the default path, `off` / `none` / `0` disable it.
+AUDIT_ANCHOR = _str("SANDBOX_AUDIT_ANCHOR", "")
+AUDIT_ANCHOR_SECONDS = _int("SANDBOX_AUDIT_ANCHOR_SECONDS", 30)
 ALERT_WEBHOOK = _str("SANDBOX_ALERT_WEBHOOK")  # POST one JSON object per event
 WEBHOOK_TIMEOUT = _int("SANDBOX_WEBHOOK_TIMEOUT", 8)
 

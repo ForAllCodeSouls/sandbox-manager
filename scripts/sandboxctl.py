@@ -25,6 +25,8 @@ Usage:
     python3 scripts/sandboxctl.py snapshot rm <snap_id> --yes
     python3 scripts/sandboxctl.py snapshot repair [--id <snap_id>] [--dry-run]
     python3 scripts/sandboxctl.py prune --snapshots --dry-run
+    python3 scripts/sandboxctl.py audit          # chain + anchor, exit 1 on a break
+    python3 scripts/sandboxctl.py audit --limit 500 --strict
 """
 
 from __future__ import annotations
@@ -626,6 +628,69 @@ def cmd_prune(args) -> None:
         print(f"  {note}")
 
 
+def cmd_audit(args) -> None:
+    """Recompute the chain, then check the newest link against the anchor file."""
+    path = "/api/audit/verify"
+    if args.limit:
+        path += f"?limit={int(args.limit)}"
+    result = _request("GET", path) or {}
+    anchor = result.get("anchor") or {}
+    state = str(anchor.get("state") or "missing")
+    chain_ok = bool(result.get("ok"))
+    # `trimmed` is normal on a long-lived box and `missing` just means the first
+    # batch has not been flushed yet; only a rewritten head is an accusation.
+    bad = (not chain_ok) or state in ("mismatch", "behind")
+    if args.strict and state != "match":
+        bad = True
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        window = result.get("window") or []
+        head = str(result.get("head") or "")
+        if chain_ok:
+            span = f"{window[0]}..{window[-1]}" if len(window) == 2 else "empty"
+            print(
+                f"chain  ok   {result.get('checked', 0)} row(s) checked"
+                f" · window {span} · head {head[:12] or '-'}"
+            )
+        else:
+            print(
+                f"chain  BROKEN at row {result.get('broken_id')}"
+                f" · {result.get('reason', 'no reason given')}"
+                f" · {result.get('checked', 0)} row(s) verified before it"
+            )
+        label = {
+            "match": "ok  ",
+            "mismatch": "BAD ",
+            "behind": "OLD ",
+            "trimmed": "gone",
+            "missing": "none",
+            "disabled": "off ",
+        }.get(state, state)
+        if state == "match":
+            print(f"anchor {label} row {anchor.get('id')} stamped {_fmt_ts(anchor.get('ts'))}")
+            print(f"       {anchor.get('path', '')}")
+        elif state == "disabled":
+            print("anchor off    no file is being written (SANDBOX_AUDIT_ANCHOR=off)")
+        elif state == "missing":
+            print(f"anchor none   {anchor.get('path', '')} has not been written yet")
+        else:
+            print(f"anchor {label} {state} · newest row in the table is {anchor.get('newest')}")
+            print(f"       {anchor.get('path', '')}")
+        if state == "match":
+            pass
+        elif state == "mismatch":
+            print("  ! the table was rebuilt: the anchored hash is not the row's hash")
+        elif state == "behind":
+            print("  ! the database is older than the anchor: an old copy was restored")
+        elif state == "trimmed":
+            print("  · the anchored row was dropped by retention, nothing to compare")
+        elif state == "missing" and args.strict:
+            print("  ! --strict asked for an anchor and there is none")
+    if bad:
+        sys.exit(1)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sandboxctl", description="client for sandbox-manager")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -764,6 +829,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="report only, delete nothing")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_prune)
+
+    p = sub.add_parser("audit", help="recompute the audit chain and check the anchor")
+    p.add_argument("--limit", type=int, default=None, help="check only the newest N rows")
+    p.add_argument("--strict", action="store_true",
+                   help="a missing or trimmed anchor is a failure too")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_audit)
 
     return parser
 

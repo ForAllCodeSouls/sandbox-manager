@@ -258,6 +258,8 @@ services:
       SANDBOX_AUDIT_JSONL: "${SANDBOX_AUDIT_JSONL:-/data/audit.jsonl}"
       SANDBOX_AUDIT_JSONL_MAX_BYTES: "${SANDBOX_AUDIT_JSONL_MAX_BYTES:-33554432}"
       SANDBOX_AUDIT_LIMIT: "${SANDBOX_AUDIT_LIMIT:-20000}"
+      SANDBOX_AUDIT_ANCHOR: "${SANDBOX_AUDIT_ANCHOR:-}"
+      SANDBOX_AUDIT_ANCHOR_SECONDS: "${SANDBOX_AUDIT_ANCHOR_SECONDS:-30}"
       SANDBOX_RECORD_DIR: "${SANDBOX_RECORD_DIR:-/data/recordings}"
       SANDBOX_RECORD_MAX_BYTES: "${SANDBOX_RECORD_MAX_BYTES:-16777216}"
       SANDBOX_BACKUP_DIR: "${SANDBOX_BACKUP_DIR:-/data/backups}"
@@ -544,16 +546,21 @@ curl -s -X POST $API/api/sandboxes \
 
 顶栏「审计」按钮（快捷键 `u`）就是这张表的窗口：按 actor、状态（`2xx` / `4xx` / `5xx` 或不填）、时间窗（15 分钟 / 1 小时 / 24 小时）、请求号筛，全部在服务端筛完再返回，页面上永远不会下载 500 行只为丢掉 480 行。面板里还能一键「校验哈希链」（断了会红着告诉你是第几行）和「导出 CSV」——导出走 `fetch` + blob，密钥不会被拼进 URL 留在历史记录里。点任意一行的时间就是复制它的 request_id，贴进日志弹窗的 grep 框里就能捞出那次调用的 traceback。 面板顶上的「按 key 汇总」页签（快捷键 `y`）换一个问法：同一段时间里每把 key 调了多少次、失败几次、平均与最慢多久、最后一次是什么时候，上面还有一条按天的调用柱状图（失败叠加成红顶）。没有密钥的调用（bootstrap、OIDC 登录、60 秒终端票据）单独按 actor 列出来——「没带 key 却一直在调」本身就是要看见的异常。
 
+**哈希链的盲点与本机锚点（1.9.11）**：`prev` / `hash` 只是表里的两列，能改库的人也能把整条链重算一遍，这时「校验哈希链」照样说 ok。所以管理器把最新的 `(id, hash)` 每 30 秒写进 `audit.anchor`（数据库旁边，一行 JSON，tmp+rename 原子替换，权限 0600）：`GET /api/audit/verify` 多返回一个 `anchor`（`match` / `mismatch` / `behind` / `trimmed` / `missing` / `disabled`），`sandboxctl.py audit` 把两个结论并排打出来，链断了或头被重算过就退出码 1，可以直接进 cron 或告警脚本。说清它管什么：锚点只证明「这个头当时真的存在过」，字段级改动仍然是链的活；反过来链被整体重算、而锚点没被一起改（它不在库里），锚点就会指着一个已经不存在的哈希。
+
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `SANDBOX_METRICS_ENABLED` | `true` | `GET /metrics`（Prometheus 文本，需要 key 或会话 cookie） |
 | `SANDBOX_AUDIT_ENABLED` | `true` | 每个 `/api/*` 调用的审计行 |
 | `SANDBOX_AUDIT_JSONL` | `/data/audit.jsonl` | 审计 JSONL 落盘，32 MiB 滚动 |
 | `SANDBOX_AUDIT_SINK` | 空 | 审计批量外发（POST `{"items":[...]}`） |
+| `SANDBOX_AUDIT_ANCHOR` | 空（= 数据库旁的 `audit.anchor`） | 审计链的**本机锚点**：把最新 `(id, hash)` 写成一行 JSON，`off` 关闭、也可给绝对路径。文件必须和数据库分开备份才有意义 |
+| `SANDBOX_AUDIT_ANCHOR_SECONDS` | `30` | 锚点最短重写间隔（秒），下限 5 |
 | `SANDBOX_ALERT_WEBHOOK` | 空 | 告警推送（磁盘、停机、过期、冻结、漂移），同类事件 30 分钟一次；漂移按「这一批受害者」去重，并带上沙箱 id/名称样本 |
 | — | — | **1.9.2**：建议弹窗多三行**差值**（CPU / 内存 / 存活：省 X / 多 X / 持平，省的是绿、多的是琥珀色，从不标红——多出来是「要不要查一下」而不是错误），以及样本不够时直说「还差 N 次采样（现在 1/3）」；`min_samples` 由接口给出，前端不写死门槛 |
 | — | — | **1.9.3**：`sandboxctl.py profile` 也给出「现在 vs 建议」的差值行（`now` / `suggested` / `delta`，CPU、内存、剩余存活各一格），`--json` 仍是纯 JSON 供脚本吃；控制台「存活」那一行原先读的是接口里根本不存在的 `item.ttl`——NaN 让差值判定误判成「持平」，现在改读 `ttl_remaining`（永久沙箱直接不显示这行），`fmtDelta` 也拒绝非有限值，不再把「没数据」说成「持平」 |
 | — | — | **1.9.4**（只动测试与 CI，运行时代码与版本号不变）：新增 `tests/test_console_contract.py`——真建一台沙箱、读 `/api/sandboxes` 的真实 payload，把 `app.js` 里每个 `item.<field>` 逐一对一遍，接进 `test` job。1.9.3 之前的控制台测试只断言源码字符串，所以「读一个接口从不发的字段」能一路全绿 |
+| — | — | **1.9.11**：给审计链加**本机锚点**——`prev`/`hash` 是表里的列，能改库的人可以把整条链重算一遍而「校验哈希链」仍然报 ok；现在每 30 秒把最新 `(id, hash)` 落到数据库旁的 `audit.anchor`（一行 JSON、原子替换、0600），`/api/audit/verify` 多一个 `anchor` 结论，新命令 `sandboxctl.py audit [--limit N] [--strict] [--json]` 把链与锚点并排打印、被重算过就退出码 1。附带把 `tests/test_console_profile.py` 的版本锚点跟到 1.9.11；新增 `tests/test_audit_anchor.py` 27 条 + CLI 契约 9 条进 CI。不做外部依赖（不要求 S3/ETCD），离线单机也有第二条证据 |
 | — | — | **1.9.10**：修掉审计 JSONL 滚动的死路——滚动把文件改名成 `.1` 之后，进程还在用**旧句柄**往里写：结果 `audit.jsonl` 从磁盘上消失、下一次 `stat()` 拿不到文件、滚动再也不触发，`.1` 一路涨到上限，而所有新行都写进了没有名字的 inode。现在滚动后关句柄重开，`audit.jsonl` 永远在原位；文件被人删掉/移走时也会自动重建，不用重启。同一次还收紧了告警节流表（按 dedupe bucket 记时间，漂移按「受害者集合」分桶，等于一次事故一行、永不回收 → 加了超过 256 行才做的过期清理），以及队列满时**不再白拿 30 分钟静默**（先把桶还回去，下一 tick 还能再发）。新增 `tests/test_notify.py` 22 条进 CI；顺手修掉版本锚点测试的子串误判（`1.9.10` 含 `1.9.1`，老写法一升版就红） |
 | — | — | **1.9.9**：`sandboxctl.py` 补上最后一块缺口 `share`——发链接、列链接、废一条、废全部，以前只能在控制台点。token 只出现一次（服务端存哈希），所以命令把它打在 stdout 第一行并提示「copy it now」；`--read` 限定只读、`--ttl 0` 明确念出「永不过期 = 漏出去的 shell」、`--revoke-all` 只作用于当前沙箱且非 tty 必须 `--yes`。CLI 契约测试 53 → **74** 条，其中一条拿新签的 token 真去开沙箱，另一条确认公开视图不带 `id`/`share_token`/`ssh` 三样东西。服务端零改动，版本串不动 |
 | — | — | **1.9.8**：把 `docs/FOOTPRINT.md` 的数字从 1.6.7 重测到 1.9.7（**纯文档，零代码改动**）——八个版本的功能压下来没有变胖：GHCR 上 amd64 镜像压缩后 **71.16 MiB**（arm64 71.35 MiB，逐层相加，不是换算）、镜像内 site-packages **34.1 MiB wheels**、启动峰值 RSS **32.7 MB**、`import app.main` 中位 **374 ms**（2 核云主机，别跟老机器上的 238 ms 比）、启动加载 **497** 个模块（比 1.8.6 多 2 个，就是 `health`/`profile`）。顺带实测否掉一个「预编译 `app/` 能省启动时间」的假设：有没有 `.pyc` 都在 376–385 ms，不改 |

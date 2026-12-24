@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.10",
+    version="1.9.11",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -469,7 +469,7 @@ _ENDPOINT_HINTS = {
     "DELETE /api/sandboxes/{id}/files?path=": "delete a file or an empty directory",
     "POST /api/sandboxes/{id}/files/mkdir": "create a directory {path}",
     "POST /api/sandboxes/{id}/files/rename": "rename or move {path} to {to}",
-    "GET /api/audit/verify": "recompute the audit hash chain",
+    "GET /api/audit/verify": "recompute the audit hash chain and check the anchor",
     "GET /api/usage": "calls, errors and latency per key (?since=&until=)",
     "POST /api/sandboxes": "create a throw-away sandbox (returns ssh private key once)",
     "GET /api/templates": "image presets available to create",
@@ -586,7 +586,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.10",
+        "version": "1.9.11",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -619,7 +619,12 @@ def api_logs(lines: int = Query(default=300, ge=1, le=2000), grep: Optional[str]
 
 @app.get("/api/audit/verify", dependencies=[Depends(require_admin)])
 def api_audit_verify(limit: Optional[int] = Query(default=None, ge=1, le=200000)) -> dict:
-    """Recompute the audit hash chain; a break means the log was edited outside the manager."""
+    """Recompute the audit hash chain, then compare the head with the anchor file.
+
+    A break means the log was edited outside the manager. `anchor` says whether the
+    newest row still has the hash the manager stamped to disk earlier, which is the
+    one thing a full chain rebuild cannot fake.
+    """
     return manager.store.audit_verify(limit=limit)
 
 
