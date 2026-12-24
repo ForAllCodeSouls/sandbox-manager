@@ -833,6 +833,57 @@ def main() -> None:
           again.status_code == 304 and again.content == b"", "%s %r" % (again.status_code, again.content[:40]))
     check("maintenance aggregates the snapshot store",
           isinstance(api.get("/api/maintenance", headers=AUTH).json().get("snapshots"), dict))
+
+    # 1.7.2: the retention plan is what the console table renders, so its numbers
+    # have to match the sweep's own rule (created_at < now - ttl) exactly.
+    plan_res = api.get("/api/maintenance/snapshots", headers=AUTH)
+    check("snapshot retention answers", plan_res.status_code == 200, plan_res.text[:160])
+    plan = plan_res.json()
+    check("retention carries a policy block",
+          {"ttl_seconds", "keep_forever", "sweep_seconds"} <= set(plan["policy"]), str(plan)[:200])
+    check("retention totals agree with the item list",
+          plan["count"] == len(plan["items"])
+          and plan["total_bytes"] == sum(i["size_bytes"] for i in plan["items"]), str(plan)[:200])
+    if plan["policy"]["keep_forever"]:
+        check("keep-forever rows carry no deadline",
+              all(i["expires_at"] is None for i in plan["items"]), str(plan["items"])[:160])
+    else:
+        check("every row gets expires_at = created_at + ttl",
+              all(i["expires_at"] == i["created_at"] + plan["policy"]["ttl_seconds"]
+                  for i in plan["items"]), str(plan["items"])[:200])
+        check("due flag matches the sign of expires_in",
+              all(bool(i["due"]) == (i["expires_in"] <= 0) for i in plan["items"]),
+              str(plan["items"])[:200])
+    check("retention sorts the nearest deadline first",
+          [i["expires_in"] for i in plan["items"]] == sorted(
+              [i["expires_in"] for i in plan["items"]],
+              key=lambda v: (v is None, v if v is not None else 0)))
+
+    # An aged row is the only way to cover "already past the deadline" on a fresh
+    # database, so pin the TTL to a minute and plant one.
+    store = sandbox.manager.store
+    keep_ttl = config.SNAPSHOT_TTL
+    config.SNAPSHOT_TTL = 60
+    try:
+        store.add_snapshot({
+            "id": "snap-aged-0001", "sandbox_id": "ghost-sandbox", "label": "aged",
+            "created_at": int(time.time()) - 3600, "size_bytes": 1234,
+            "path": "/tmp/sandbox-aged-missing.tar", "remote": None, "sha256": None,
+        })
+        aged = api.get("/api/maintenance/snapshots", headers=AUTH).json()
+    finally:
+        config.SNAPSHOT_TTL = keep_ttl
+        store.drop_snapshot("snap-aged-0001")
+    row = next((i for i in aged["items"] if i["id"] == "snap-aged-0001"), None)
+    check("an expired snapshot is listed as due", row is not None and row["due"] is True, str(row))
+    check("an expired snapshot reports a negative countdown", row is not None and row["expires_in"] < 0, str(row))
+    check("due rows are counted and sized", aged["due_count"] >= 1 and aged["due_bytes"] >= 1234, str(aged)[:160])
+    check("the aged row sorts to the top", aged["items"][0]["id"] == "snap-aged-0001", str(aged["items"][:2]))
+    check("a snapshot whose local file is gone is flagged", row is not None and row["local_present"] is False, str(row))
+    check("a deleted sandbox leaves the snapshot name empty", row is not None and row["sandbox_name"] is None, str(row))
+    info_eps = api.get("/api/info", headers=AUTH).json().get("endpoints", {})
+    check("the endpoint advertises itself",
+          any("/api/maintenance/snapshots" in str(k) for k in info_eps), str(list(info_eps))[:160])
     check("maintenance reports the history cadence",
           api.get("/api/maintenance", headers=AUTH).json()["metric_history"]["enabled"] is True)
     maint_hist = api.get("/api/maintenance", headers=AUTH).json()["metric_history"]

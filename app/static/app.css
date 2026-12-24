@@ -465,6 +465,8 @@
   .ftable td.ftable-empty { padding: 18px 12px; color: var(--muted); font-size: 12.5px; text-align: center; }
   .ftable td.ftable-empty.err { color: #f87171; }
   html[data-theme="light"] .ftable td.ftable-empty.err { color: #b42318; }
+  .ftable td.due { color: #f87171; font-weight: 600; }
+  html[data-theme="light"] .ftable td.due { color: #b42318; }
   .danger-text { color: #f87171; }
   html[data-theme="light"] .danger-text { color: #b42318; }
 
@@ -475,7 +477,9 @@
     .filebar select { order: 4; }
     .filebar #btnMkdir { order: 5; }
     .ftable-wrap { max-height: 230px; }
-    .ftable td.fwhen, .ftable thead th.fwhen { display: none; }
+    /* keep the expiry column: it is the whole reason the table exists */
+    .ftable td.fwhen:not(.fexp), .ftable thead th.fwhen:not(.fexp) { display: none; }
+    .ftable td.fexp, .ftable thead th.fexp { width: 76px; font-size: 11px; padding-left: 4px; }
     .ftable td.fact button.f-ren { display: none; }  /* rename stays desktop-only */
   }
 

@@ -144,7 +144,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.7.1",
+    version="1.7.2",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -504,6 +504,7 @@ _ENDPOINT_HINTS = {
     "POST /api/maintenance/prune": "dangling images + stale runtime tags (dry_run supported)",
     "POST /api/maintenance/reconcile": "diff database vs docker engine (?repair=true fixes)",
     "GET /api/maintenance/drift": "last drift reading (counts; ?fresh=true measures now)",
+    "GET /api/maintenance/snapshots": "snapshot retention plan: ttl, per-row expiry, what is already due",
     "POST /api/maintenance/backup": "VACUUM INTO a sqlite copy, old ones rotated",
     "GET /api/maintenance/backups": "list the sqlite copies and full bundles",
     "GET /api/maintenance/backups/{name}": "download an archive (X-SHA256 header)",
@@ -569,7 +570,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.7.1",
+        "version": "1.7.2",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1304,6 +1305,12 @@ def maintenance_report() -> dict:
             "grant_scope": config.OIDC_GRANT_SCOPE,
         },
     }
+
+
+@app.get("/api/maintenance/snapshots", dependencies=[Depends(require_read)])
+def maintenance_snapshots() -> dict:
+    """Retention plan, not a timeline: every snapshot with a hard expiry date."""
+    return manager.snapshot_retention()
 
 
 @app.post("/api/maintenance/backup", dependencies=[Depends(require_admin)])

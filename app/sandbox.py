@@ -1972,6 +1972,70 @@ class SandboxManager:
             for row in self.store.snapshots(sid)
         ]
 
+    def snapshot_retention(self) -> dict:
+        """What the TTL sweep *would* do, without touching anything.
+
+        `_prune_snapshots` deletes `created_at < now - SNAPSHOT_TTL` rows, so the
+        console can answer "which of my snapshots disappears when" from this one
+        call. `expires_in` is signed: negative means the row is already past its
+        deadline and the next sweep takes it.
+        """
+        now = int(time.time())
+        ttl = int(config.SNAPSHOT_TTL)
+        keep_forever = ttl <= 0
+        names: dict[str, Optional[str]] = {}
+        items: list[dict] = []
+        due = 0
+        due_bytes = 0
+        total = 0
+        for row in self.store.snapshots():
+            sid = row["sandbox_id"]
+            if sid not in names:
+                record = self.store.get(sid)
+                names[sid] = record["name"] if record else None
+            created = int(row["created_at"] or 0)
+            size = int(row["size_bytes"] or 0)
+            expires_at = None if keep_forever else created + ttl
+            expires_in = None if expires_at is None else expires_at - now
+            is_due = expires_in is not None and expires_in <= 0
+            total += size
+            if is_due:
+                due += 1
+                due_bytes += size
+            path = row.get("path") or ""
+            items.append({
+                "id": row["id"],
+                "sandbox_id": sid,
+                "sandbox_name": names[sid],
+                "label": row.get("label"),
+                "size_bytes": size,
+                "created_at": created,
+                "expires_at": expires_at,
+                "expires_in": expires_in,
+                "due": is_due,
+                # A remote-only snapshot still restores from S3; a missing local
+                # file with no remote is the one case that is actually lost.
+                "local_present": bool(path) and os.path.exists(path),
+                "remote": row.get("remote") or None,
+                "signed": bool(row.get("sha256")),
+            })
+        items.sort(key=lambda i: (i["expires_in"] is None, i["expires_in"] if i["expires_in"] is not None else 0))
+        return {
+            "policy": {
+                "ttl_seconds": ttl,
+                "ttl_days": round(ttl / 86400, 2) if ttl else None,
+                "keep_forever": keep_forever,
+                "sweep_seconds": int(config.GC_INTERVAL),
+                "snapshot_on_delete": bool(config.SNAPSHOT_ON_DELETE),
+                "max_bytes": int(config.SNAPSHOT_MAX_BYTES),
+            },
+            "count": len(items),
+            "total_bytes": total,
+            "due_count": due,
+            "due_bytes": due_bytes,
+            "items": items,
+        }
+
     def snapshot_restore(self, sid: str, snap_id: str) -> dict:
         record = self._must_get(sid)
         snap = self.store.get_snapshot(snap_id)
