@@ -44,7 +44,7 @@ curl -s http://127.0.0.1:55221/api/info -H "X-API-Key: $KEY" | head -c 200
 | P1-4 控制台文件浏览器 | 现有的只有「读一个文件 / 上传一个文件」 | 排障时不用记路径；能看目录树、点开小文件 | M | 中：目录列举已有 `list_dir`，主要是前端与分页；注意大目录 | **已完成（1.7.1）**：面包屑 + 过滤 + 客户端排序 + 行内下载/改名/删除 + 键盘导航；一次 `list=true` 只读一个目录，大目录不做虚拟滚动（上限 `FILTER` 内联即可） |
 | P1-5 快照保留策略可视化 | 现有策略是配置项，看不到「什么时候会删我哪一份」 | 避免「以为还在，其实被轮转了」 | S | 低 | **已完成（1.7.2）**：`GET /api/maintenance/snapshots` + 维护弹窗表格（到期倒计时、已到期标红、只清到期、本地文件丢失/仅远端标注）；**1.7.4 补 `POST /api/maintenance/snapshots/repair`**（把「仅远端」的行拉回本地并校验摘要，不重启容器、不改库）；**1.7.5 补 `POST /api/maintenance/snapshots/digest`**（给 1.7.0 之前没有 sha256 的老快照补算摘要，只读归档、绝不覆盖已有摘要） |
 | P1-7 删除沙箱一次成功 | `DELETE` 曾经在容器已删、卷被 409 拒时抛 500，记录活过自己的容器 | 不再有「改库才能清掉的僵尸行」；重试 `DELETE` 永远有效；残留卷走 `drift` 与 `sandbox_leftovers` 告警 | S | 低：只改失败分支，成功路径与响应码不变 | **已完成（1.8.8）**：`_teardown` 保证不抛并返回 leftover 名单，`delete` / `_reconcile` 共用；`tests/test_teardown.py` 29 checks 进 CI（同一套用例在 1.8.7 上红 10 条） |
-| P1-6 CLI 补 `share` / `snapshot` 子命令 | `sandboxctl.py` 目前只覆盖 create/list/exec/files/label | 脚本化更完整，不依赖控制台 | S | 低 | **已完成（1.7.3）**：`snapshot list/create/restore/rm` + `prune`（`share` 见 1.7.0） |
+| P1-6 CLI 补 `share` / `snapshot` 子命令 | `sandboxctl.py` 目前只覆盖 create/list/exec/files/label | 脚本化更完整，不依赖控制台 | S | 低 | **已完成（1.7.3 / 1.9.9）**：`snapshot list/create/restore/rm` + `prune` 在 1.7.3 补齐；`share` 当时只写了服务端接口，命令 1.9.9 才补上（mint / `--list` / `--revoke` / `--revoke-all`），`tests/test_cli.py` 53 → 74 条 |
 
 P1-1 的落地说明（1.6.8）：`GET /api/usage` 一次 `GROUP BY key_id` 出总量、一次 `GROUP BY 天` 出曲线，
 控制台在审计弹窗里加了「按 key 汇总」页签（快捷键 `y`），柱状图是纯 `div` 堆叠，没有引任何图表库。
