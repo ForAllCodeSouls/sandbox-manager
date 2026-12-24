@@ -3306,7 +3306,28 @@
           toast("已复制请求号 " + (row.req || row.id), "ok");
         };
         tr.appendChild(when);
-        tr.appendChild(el("td", "name", row.actor || "—"));
+        // 1.9.42: "who called this" is the question an audit trail is read to
+        // answer, and the answer was dead text -- to see just that key's calls you
+        // retyped a label that was already on screen. Click it to narrow, click
+        // again to let go.
+        const who = el("td", "name");
+        if (row.actor) {
+          const by = el("button", "tiny link audit-actor", row.actor);
+          const on = auditView.actor === row.actor;
+          by.title = on ? "取消只看「" + row.actor + "」" : "只看「" + row.actor + "」的调用";
+          by.setAttribute("aria-pressed", on ? "true" : "false");
+          by.onclick = () => {
+            const next = auditView.actor === row.actor ? "" : row.actor;
+            $("auditActor").value = next;
+            readAuditFilters();
+            toast(next ? "只看「" + next + "」的调用" : "已取消按操作人筛选", next ? "ok" : "warn");
+            loadAudit();
+          };
+          who.appendChild(by);
+        } else {
+          who.textContent = "—";
+        }
+        tr.appendChild(who);
         tr.appendChild(el("td", "", (row.method || "").toUpperCase()));
         const path = el("td", "path-cell");
         // One child for the cell: on a phone the td is a two-column grid (label +

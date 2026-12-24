@@ -733,6 +733,18 @@
   }
   /* A deleted-box label is "deadbeef（已删）" -- 15ch cut the only part that
      mattered. It is a fixed-length string, so it needs no clamp. */
+  /* 1.9.42: every row has an actor, so this link must not shout -- it borrows
+     the cell's own colour and only picks up the accent on hover, or when it is
+     the filter currently in force. Prefix matters: button.tiny.link is (0,2,1). */
+  button.tiny.link.audit-actor {
+    color: var(--text); font-size: 13px; text-decoration: none;
+    border-bottom: 1px dashed var(--line-strong); line-height: 1.25;
+  }
+  button.tiny.link.audit-actor:hover { color: var(--cyan); border-bottom-color: currentColor; }
+  button.tiny.link.audit-actor[aria-pressed="true"] {
+    color: var(--cyan); border-bottom-style: solid; border-bottom-color: currentColor;
+  }
+
   /* 1.9.41: the sandbox a path points at, named in front of the path. Inline
      flow, not flex: on a phone the td is a grid and the path must be free to
      wrap under the link. */
