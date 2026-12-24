@@ -1045,13 +1045,17 @@ def main() -> None:
               for k in api.get("/api/info", headers=AUTH).json()["endpoints"]))
 
     # 1.8.0: the console can now ask dockerd directly, without the docker SDK.
-    # This box has no daemon, so the answer must be a readable "unreachable",
-    # never a 500 and never a hung request.
+    # Whether a daemon answers here depends on the box (CI runners do have one),
+    # so both verdicts are acceptable — what must never happen is a 500 or a hang.
     sock = api.get("/api/maintenance/docker", headers=AUTH)
     check("the socket probe answers", sock.status_code == 200, sock.text[:200])
     check("the probe names its transport", sock.json().get("client") == "api", sock.text[:200])
-    check("a missing daemon is reported, not raised",
-          sock.json().get("ok") is False and bool(sock.json().get("reason")), sock.text[:240])
+    verdict = sock.json()
+    check("the probe is ok or says why not",
+          verdict.get("ok") is True or (verdict.get("ok") is False and bool(verdict.get("reason"))),
+          sock.text[:240])
+    check("a reachable engine reports its version",
+          verdict.get("ok") is not True or bool(verdict.get("version")), sock.text[:240])
     check("the probe needs a key", api.get("/api/maintenance/docker").status_code == 401)
     check("the probe advertises itself",
           any("maintenance/docker" in str(k)
