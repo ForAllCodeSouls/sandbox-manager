@@ -1,5 +1,9 @@
 """The console must not ship a half-wired feature.
 
+1.9.1 extended the same feature with a palette entry (`按建议重建`), so the
+fill path moved into `applyRecommendation()` that both doors call — two copies
+would drift, and the palette one would skip the `/profile` read.
+
 1.9.0 added the "资源建议" sheet: a static `#ovProfile` in index.html, a
 `openProfile()`/`ensureOption()`/`fmtWindow()` trio in app.js, a `建议` button on
 every card, `.prof-grid` styling in app.css, and a version bump. In practice the
@@ -61,7 +65,8 @@ check("every dismiss target uses the shared data-close convention",
       body.count("data-close") >= 2 and 'id="btnProfBuild" data-close' not in body)
 
 # --- app.js actually fills it ---------------------------------------------
-for name in ("openProfile", "ensureOption", "fmtWindow", "renderProfile"):
+for name in ("openProfile", "ensureOption", "fmtWindow", "renderProfile",
+             "fetchProfile", "applyRecommendation", "rebuildFromProfile"):
     check(f"app.js defines {name}()", re.search(rf"function {name}\(", JS) is not None)
 
 check("openProfile() asks the per-sandbox profile endpoint",
@@ -69,6 +74,10 @@ check("openProfile() asks the per-sandbox profile endpoint",
 check("the fetch failure path toasts instead of throwing into a blank sheet",
       "读取建议失败" in JS)
 check("the build button is wired on click", '$("btnProfBuild").onclick' in JS)
+check("the sheet and the palette share one fill function",
+      JS.count('ensureOption($("fMem")') == 1 and "applyRecommendation(" in JS)
+check("applyRecommendation fills, and closes the sheet instead of a bare submit",
+      'close("ovProfile")' in JS.split("function applyRecommendation(", 1)[1].split("\n  }", 1)[0])
 
 # Prefill, not submit: pressing the sheet's button must never create a sandbox
 # behind the user's back, so createSandbox() may not be called from that handler.
@@ -76,10 +85,16 @@ handler = JS.split('$("btnProfBuild").onclick = () => {', 1)
 check("there is a build-button handler to inspect", len(handler) == 2)
 tail = handler[1].split("\n  };", 1)[0] if len(handler) == 2 else ""
 check("the handler does not call createSandbox() itself", "createSandbox(" not in tail)
-check("it closes the sheet and opens the create form instead",
-      'close("ovProfile")' in tail and 'open("ovNew")' in tail)
+# 1.9.1 moved the filling into applyRecommendation(); the handler is now one call.
+fill = JS.split("function applyRecommendation(", 1)
+check("there is a shared fill function to inspect", len(fill) == 2)
+fill_body = fill[1].split("\n  }", 1)[0] if len(fill) == 2 else ""
+check("the fill function closes the sheet and opens the create form instead",
+      'close("ovProfile")' in fill_body and 'open("ovNew")' in fill_body)
 check("it fills name/ttl/mem/cpus fields",
-      all(f'$("{f}")' in tail for f in ("fName", "fTtl", "fMem", "fCpus")))
+      all(f'$("{f}")' in fill_body for f in ("fName", "fTtl", "fMem", "fCpus")))
+check("the build button handler itself only delegates",
+      "applyRecommendation(" in tail and "ensureOption(" not in tail)
 
 # Suggested values often are not in the fixed <select> lists (768m, 1800s), so
 # they must be appended before being selected — otherwise select.value = "768m"
@@ -96,6 +111,21 @@ actions = card_actions[1].split("const snap", 1)[0] if len(card_actions) == 2 el
 check("a 建议 button sits in the card actions", '"建议"' in actions)
 check("it calls openProfile(item), not a bare open()", "openProfile(item)" in actions)
 
+# Palette door: it must go through /profile too, not invent numbers at render time.
+check("the palette lists a rebuild-from-measurement command",
+      '"按建议重建 · " + item.name' in JS)
+check("that command is hidden in share mode",
+      re.search(r'if \(!SHARE_MODE\) \{\s*cmds\.push\(\{\s*label: "按建议重建', JS) is not None)
+# The function name alone proves nothing (its own definition contains it) — read
+# the palette entry itself and require the call inside it.
+pal_entry = JS.split('label: "按建议重建 · " + item.name', 1)
+check("there is a palette entry block to inspect", len(pal_entry) == 2)
+pal_body = pal_entry[1].split("});", 1)[0] if len(pal_entry) == 2 else ""
+check("the palette entry runs rebuildFromProfile(item)", "rebuildFromProfile(item)" in pal_body)
+check("the palette entry carries no create call of its own", "createSandbox(" not in pal_body)
+check("rebuildFromProfile reads the endpoint before filling",
+      "await fetchProfile(item)" in JS.split("async function rebuildFromProfile(", 1)[1].split("\n  }", 1)[0])
+
 # --- styling --------------------------------------------------------------
 check("app.css styles the grid", ".prof-grid {" in CSS and ".prof-grid .k {" in CSS)
 check("the highlighted recommended row has its own hook", ".prof-grid .v.strong" in CSS)
@@ -106,11 +136,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
       and ".prof-grid { grid-template-columns: 1fr;" in CSS)
 
 # --- version anchors ------------------------------------------------------
-check("main.py reports 1.9.0", 'version="1.9.0"' in MAIN and '"version": "1.9.0"' in MAIN)
-check("no 1.8.9 string is left in main.py", "1.8.9" not in MAIN)
-check("index.html pins ?v=194 on both assets",
-      "app.css?v=194" in HTML and "app.js?v=194" in HTML)
-check("no ?v=193 is left behind", "?v=193" not in HTML)
+check("main.py reports 1.9.1", 'version="1.9.1"' in MAIN and '"version": "1.9.1"' in MAIN)
+check("no older version string is left in main.py",
+      "1.9.0" not in MAIN and "1.8.9" not in MAIN)
+check("index.html pins ?v=195 on both assets",
+      "app.css?v=195" in HTML and "app.js?v=195" in HTML)
+check("no older ?v= is left behind", "?v=194" not in HTML and "?v=193" not in HTML)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
