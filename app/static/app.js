@@ -3292,6 +3292,48 @@
     auditView.offset = 0;
   }
 
+  // 1.9.48: an empty panel is a dead end when the reason is a filter the user
+  // cannot see. Clicking a chip at 10:00 and coming back at 11:00 leaves
+  // "状态 404" in force with no rows and no way out but guessing which of five
+  // controls to touch. So: say which conditions are on, in their own words, and
+  // offer one button that turns all of them off.
+  function auditInForce() {
+    const names = [];
+    if (auditView.mode !== "usage") {
+      if (auditView.actor) names.push("操作人 " + auditView.actor);
+      if (auditView.req) names.push("请求号 " + auditView.req);
+      if (auditView.status) names.push("状态 " + auditView.status);
+      if (auditView.method) names.push("方法 " + auditView.method);
+    }
+    if (auditView.since) {
+      const opt = $("auditWindow").selectedOptions[0];
+      names.push(opt ? opt.textContent.trim() : "限定时间范围");
+    }
+    return names;
+  }
+
+  function clearAuditFilters() {
+    $("auditActor").value = "";
+    $("auditReq").value = "";
+    pinAuditCode("");
+    $("auditStatus").value = "";
+    $("auditWindow").value = "";
+    // method has no box of its own -- it is set by clicking the verb in a row,
+    // and the reload puts every chip back to aria-pressed="false".
+    auditView.method = "";
+    reloadAuditView();
+    toast("筛选已清空", "ok");
+  }
+
+  function auditEmptyBox(names) {
+    const box = emptyBox("没有符合这些条件的调用记录。",
+                         "当前在看：" + names.join(" · "));
+    const clear = el("button", "tiny", "清空筛选并重读");
+    clear.onclick = clearAuditFilters;
+    box.appendChild(clear);
+    return box;
+  }
+
   function auditTone(code) {
     if (code >= 500) return "failed";
     if (code >= 400) return "queued";
@@ -3329,8 +3371,10 @@
       const rows = res.items || [];
       const total = typeof res.total === "number" ? res.total : auditView.offset + rows.length;
       const failed = rows.filter((r) => r.status >= 400).length;
-      $("auditSub").textContent = "这一页 " + rows.length + " 条" +
-        (failed ? " · " + failed + " 条失败" : "");
+      // 1.9.48: "这一页 0 条" reads like a paging bug. When nothing matched at all,
+      // say that; the empty card below explains why.
+      $("auditSub").textContent = !rows.length && !total ? "没有记录"
+        : "这一页 " + rows.length + " 条" + (failed ? " · " + failed + " 条失败" : "");
       if (!rows.length && total > 0 && auditView.offset > 0) {
         // The trail is capped by retention: a panel left open on page 5 can lose
         // the rows under it. Land on the last page that still has something
@@ -3340,7 +3384,10 @@
       }
       table.innerHTML = "";
       if (!rows.length) {
-        table.replaceChildren(emptyBox("这个条件下没有调用记录。", "放宽时间范围或去掉筛选项试试"));
+        const on = auditInForce();
+        table.replaceChildren(on.length
+          ? auditEmptyBox(on)
+          : emptyBox("这个条件下没有调用记录。", "放宽时间范围或去掉筛选项试试"));
         return;
       }
       const head = el("tr", "jobs-head");
@@ -3678,7 +3725,12 @@
       drawUsageBars(res.days || []);
       table.innerHTML = "";
       if (!rows.length) {
-        table.replaceChildren(emptyBox("这个窗口里没有调用。", "换个时间窗口，或先用 API key 调一次接口"));
+        // Same dead end as the rows pane, with a single cause: a window that ends
+        // before this box was ever called.
+        const on = auditInForce();
+        table.replaceChildren(on.length
+          ? auditEmptyBox(on)
+          : emptyBox("这个窗口里没有调用。", "换个时间窗口，或先用 API key 调一次接口"));
         return;
       }
       const head = el("tr", "jobs-head");
