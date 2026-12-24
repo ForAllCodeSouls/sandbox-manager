@@ -307,6 +307,41 @@
   .dlg-text { margin: 0 0 4px; line-height: 1.65; white-space: pre-line; }
   .modal-foot { padding: 14px 18px; border-top: 1px solid var(--line); display: flex; gap: 10px; justify-content: flex-end; align-items: center; }
 
+/* sizing hint modal (1.9.0): label/value pairs, no chart, no extra request.
+   Two columns stay on a 390px phone (labels are short; stacking them only made
+   the sheet taller). Only a genuinely tiny screen falls back to one column. */
+.prof-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+  align-items: baseline;
+}
+.prof-grid .k { color: var(--muted); font-size: 12px; }
+.prof-grid .v { font-family: var(--mono); font-size: 13px; color: var(--text); }
+.prof-grid .v.strong { color: var(--cyan); font-weight: 600; }
+.prof-note {
+  margin: 14px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.prof-notes {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--dim);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+@media (max-width: 440px) {
+  .prof-grid { gap: 7px 10px; }
+  .prof-grid .k { font-size: 11.5px; }
+  .prof-grid .v { font-size: 12.5px; }
+}
+@media (max-width: 340px) {
+  .prof-grid { grid-template-columns: 1fr; gap: 2px 0; }
+  .prof-grid .k { margin-top: 8px; }
+}
+
   /* ---------------------------------------------------------------- forms */
   .field { margin-bottom: 15px; }
   .field label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; letter-spacing: .02em; }
