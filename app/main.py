@@ -156,7 +156,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.3",
+    version="1.9.5",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -585,7 +585,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.3",
+        "version": "1.9.5",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -903,17 +903,25 @@ def sandbox_profile(sid: str) -> dict:
     again today, what should I ask for". A cold manager (or a sandbox that was
     never polled) answers with the configured defaults and says so.
     """
-    record = manager._must_get(sid)
+    # `get()` (not `_must_get`): the same record read also inspects the container,
+    # and this sheet is where "should I rebuild it" is decided — a sandbox whose
+    # inner sshd died still says `running`, so `health` is the missing half of the
+    # answer. One inspect, on a click, never on a poll.
+    info = manager.get(sid)
     entry = profile.peaks(sid)
     suggestion = profile.recommend(
         entry,
-        default_cpus=float(record["cpus"]),
-        default_memory=str(record["memory"]),
+        default_cpus=float(info.cpus),
+        default_memory=str(info.memory),
         default_ttl=int(config.DEFAULT_TTL),
     )
     return {
         "sandbox": sid,
-        "name": record.get("name"),
+        "name": info.name,
+        "status": info.status,
+        "health": info.health,
+        "ttl_remaining": info.ttl_remaining,
+        "permanent": info.permanent,
         **suggestion,
     }
 

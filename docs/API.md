@@ -95,6 +95,7 @@ curl -s -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes/$SID/profile |
 - **TTL**：观测窗口 × 1.5，按 15 分钟取整、夹在 `[900, SANDBOX_MAX_TTL]`；窗口不足 5 分钟就退回默认 TTL 并在 `notes` 里说明。
 - **置信度**：`high` = ≥20 个样本且窗口 ≥10 分钟；`medium` = ≥8 个样本；不足 3 个样本直接 `source: "default"`。
 - **`min_samples`**（1.9.2 起）：按实测给数所需的样本门槛（当前 3，常量在 `app/profile.py`）。控制台用它算「还差几次采样」，所以这个数改了以后网页会自动跟上，不会永远说「再采 1 次」。
+- **`status` / `health` / `ttl_remaining` / `permanent`**（1.9.5 起）：这台沙箱**现在**的状态。`health` 是镜像 HEALTHCHECK 的结论（`healthy` / `unhealthy` / `starting` / `unknown`，没跑起来时为 `null`）——`status` 只说容器在跑，说不了里面的 sshd 还答不答应。取这几个字段要一次 `inspect`，所以只在这个「要不要重建」的接口上做，不进任何轮询。
 - **控制台怎么比**（1.9.3 起）：弹窗把建议和**当前沙箱**对齐成三行差值——CPU 和内存比的是创建时的配额，存活比的是 `ttl_remaining`（记录里只有「还剩多久」，没有原始 TTL；`permanent` 的沙箱不显示这一行）。任一字段缺失或不可解析时该行直接不出现，`fmtDelta` 不会把 NaN 说成「持平」。
 - **CLI 怎么看**：`sandboxctl.py profile <id>` 会先读 `GET /api/sandboxes/{id}` 拿当前配额，再读 `/profile`，然后打印 `now` / `suggested` / `delta` 三行（`delta` 形如 `cpu +2  memory -256MiB  ttl 0`，永久沙箱是 `ttl n/a`）；`--json` 只输出 `/profile` 的原始 JSON，不多打一行人读的字。
 - **`source`**：`measured` 表示按实测给；`default` 表示没有足够样本（沙箱刚建、或从没被采样过），此时

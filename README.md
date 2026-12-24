@@ -553,6 +553,7 @@ curl -s -X POST $API/api/sandboxes \
 | — | — | **1.9.2**：建议弹窗多三行**差值**（CPU / 内存 / 存活：省 X / 多 X / 持平，省的是绿、多的是琥珀色，从不标红——多出来是「要不要查一下」而不是错误），以及样本不够时直说「还差 N 次采样（现在 1/3）」；`min_samples` 由接口给出，前端不写死门槛 |
 | — | — | **1.9.3**：`sandboxctl.py profile` 也给出「现在 vs 建议」的差值行（`now` / `suggested` / `delta`，CPU、内存、剩余存活各一格），`--json` 仍是纯 JSON 供脚本吃；控制台「存活」那一行原先读的是接口里根本不存在的 `item.ttl`——NaN 让差值判定误判成「持平」，现在改读 `ttl_remaining`（永久沙箱直接不显示这行），`fmtDelta` 也拒绝非有限值，不再把「没数据」说成「持平」 |
 | — | — | **1.9.4**（只动测试与 CI，运行时代码与版本号不变）：新增 `tests/test_console_contract.py`——真建一台沙箱、读 `/api/sandboxes` 的真实 payload，把 `app.js` 里每个 `item.<field>` 逐一对一遍，接进 `test` job。1.9.3 之前的控制台测试只断言源码字符串，所以「读一个接口从不发的字段」能一路全绿 |
+| — | — | **1.9.5**：建议弹窗多一行「现在状态」——`status: running` 不代表里面还活着（运行镜像的 HEALTHCHECK 探的是容器内 sshd），所以 `/profile` 现在带回 `status` / `health` / `ttl_remaining` / `permanent`（一次 inspect，只在点击时发生，不进轮询）；健康检查失败显示琥珀色「重建更划算」，没配健康检查就说「这个镜像没有健康检查」，停机则「已停止」；`sandboxctl profile` 的 `now` 行同步成 `running / healthy`；契约测试从 `item.<field>` 扩到 `renderProfile` 里的 `data.<field>`，两个 payload 一起对 |
 | — | — | **1.9.1**：命令面板多一条「按建议重建 · <名字>」（`Ctrl/⌘+K` → 输入「建议」），跳过弹窗直接按实测数字把新建框填好；两条路径共用 `applyRecommendation()`，只填表不提交 |
 | — | — | **1.9.0**：控制台每张卡片多一个「建议」——把实测峰值和「重建该开多少」摊开（核数 / 内存 / TTL / 置信度），下面一个「按这个建一个」把数字填进新建框，不会动正在跑的那一台；只多发一个 `GET .../profile`，关掉弹窗就不再请求 |
 | — | — | **1.8.9**：`GET /api/sandboxes/{id}/profile` 给出实测峰值与建议配额（`sandboxctl.py profile <id>` 直接看） |
