@@ -107,7 +107,7 @@ jobs:
       - name: Notify (audit rotation reopens, alert throttle stays bounded)
         run: python3 tests/test_notify.py
 
-      - name: Anchor (the audit head survives a chain rebuild)
+      - name: Anchor (the audit head survives a chain rebuild, and the console shows it)
         run: python3 tests/test_audit_anchor.py
 
       - name: Forget (per-sandbox tables are reclaimed on delete)

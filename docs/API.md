@@ -451,6 +451,7 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 | GET | `/api/maintenance/drift` | read | 上次巡检的读数；`?fresh=true` 立刻扫一遍 |
 | GET | `/api/audit` | admin | 最近调用（actor / 路径 / 状态 / 耗时 / request id）；`?limit=` `?actor=` `?req=<request_id>` `?since=&until=`（unix 秒）`?status=404` 或 `?status=4xx` 过滤 |
 | GET | `/api/audit/verify` | admin | 重算审计哈希链，再和本机锚点对一次；`?limit=N` 只校验最近 N 行，返回 `ok` / `checked` / `legacy` / `legacy_hash_rows` / `window` / `head` / `broken_id`，外加 `anchor`：`{state: match\|mismatch\|behind\|trimmed\|missing\|disabled, id, ts, path, newest?, error?}`。`mismatch` = 表里的头被重算过、`behind` = 数据库比锚点旧（恢复过旧备份） |
+| GET | `/api/audit/anchor` | admin | **只读锚点，不重算链**（一次小文件读 + 两次索引查询）：`{enabled, path, interval, errors, present, ts, id, hash, state, newest?}`；`state` 与上面 `anchor` 的六种取值同一套。控制台审计面板一打开就拉这个 |
 | GET | `/api/audit/export` | admin | 导出 `csv` 或 `json`，支持 `since` / `until` / `actor` / `req` / `status` |
 | GET | `/api/usage` | admin | 按 key 汇总：调用数、失败数（`status>=400`）、平均/最慢耗时、最近一次时间，外加按天的调用曲线；`?since=&until=`（unix 秒，可只给一头）；`since > until` 是 400 |
 | GET | `/api/logs` | read | manager 自身日志（抓 traceback 用） |
@@ -463,6 +464,7 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 curl -s $API/api/audit/verify -H "Authorization: Bearer $KEY" | jq .
 curl -s "$API/api/audit/verify?limit=200" -H "Authorization: Bearer $KEY" | jq .
 curl -s $API/api/audit/verify -H "Authorization: Bearer $KEY" | jq .anchor
+curl -s $API/api/audit/anchor -H "Authorization: Bearer $KEY" | jq '{state, id, age: (now - .ts)}'
 curl -sJO $API/api/maintenance/backups/sandbox-20261203T053340Z.db -H "Authorization: Bearer $KEY"
 curl -s "$API/api/usage?since=$(( $(date +%s) - 86400 ))" -H "Authorization: Bearer $KEY" | jq '.items[] | {label, calls, errors, avg_ms}'
 ```

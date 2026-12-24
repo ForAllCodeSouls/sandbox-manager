@@ -2817,6 +2817,81 @@
       verdict.style.color = "var(--red)";
       verdict.textContent = "校验失败：" + err.message;
     }
+    loadAuditAnchor();
+  }
+
+  // 1.9.14: the anchor is the one piece of evidence a full chain rebuild cannot
+  // forge, and until now it only existed in `sandboxctl audit` and the docs. One
+  // line under the verdict says what head was written down, how long ago, and —
+  // when it disagrees with the table — what that most likely means. It comes from
+  // /api/audit/anchor (one file read), never from a chain walk: opening this
+  // panel on a 20k-row trail must not cost a full recompute.
+  const ANCHOR_STATES = {
+    match: ["var(--green)", "锚点一致"],
+    mismatch: ["var(--red)", "锚点不一致"],
+    behind: ["var(--amber)", "锚点比库新"],
+    trimmed: ["var(--dim)", "锚点已归档"],
+    missing: ["var(--amber)", "锚点缺失"],
+    disabled: ["var(--dim)", "锚点关闭"],
+  };
+
+  const ANCHOR_NOTES = {
+    mismatch: "锚点里的哈希在库里对不上——链很可能被整条重写过，字段级小改不会有这个效果",
+    behind: "库比锚点旧——像恢复了旧备份，或锚点来自另一台机器",
+    trimmed: "这一行已被保留策略删掉，长跑机器上是正常态",
+    missing: "锚点文件不见了或被写坏，只剩哈希链这一层证据",
+    disabled: "SANDBOX_AUDIT_ANCHOR=off，能改库的人可以把整条链重算而不被发现",
+  };
+
+  function agoLabel(seconds) {
+    if (seconds < 60) return Math.max(1, seconds) + " 秒前";
+    if (seconds < 3600) return Math.floor(seconds / 60) + " 分钟前";
+    if (seconds < 86400) return (seconds / 3600).toFixed(1) + " 小时前";
+    return Math.floor(seconds / 86400) + " 天前";
+  }
+
+  function renderAuditAnchor(info) {
+    const line = $("auditAnchorLine");
+    if (!line) return;
+    const state = info.state || (info.enabled ? "match" : "disabled");
+    const tone = ANCHOR_STATES[state] || ["var(--dim)", "锚点 " + state];
+    line.hidden = false;
+    line.textContent = "";
+    line.style.color = "var(--dim)";
+    const dot = el("span", "", "●");
+    dot.style.color = tone[0];
+    dot.style.marginRight = "6px";
+    line.appendChild(dot);
+    const head = el("b", "", tone[1]);
+    head.style.color = tone[0];
+    head.style.fontWeight = "500";
+    line.appendChild(head);
+    let tail = "";
+    if (info.id) {
+      tail += " · #" + info.id;
+      if (info.ts) tail += " · " + agoLabel(Math.max(0, Math.floor(Date.now() / 1000) - info.ts));
+    }
+    const note = ANCHOR_NOTES[state];
+    if (note) tail += "——" + note;
+    if (info.errors) tail += "（写盘失败 " + info.errors + " 次）";
+    line.appendChild(document.createTextNode(tail));
+    if (info.path) {
+      line.title = info.path + (info.interval ? "（每 " + info.interval + " 秒写一次）" : "");
+    }
+  }
+
+  async function loadAuditAnchor() {
+    const line = $("auditAnchorLine");
+    if (!line) return;
+    try {
+      renderAuditAnchor(await api("/api/audit/anchor"));
+    } catch (err) {
+      // A read-only key sees the trail but not the anchor. Saying so is honest;
+      // a green line we did not verify would not be.
+      line.hidden = false;
+      line.textContent = "锚点：需要管理员权限（" + err.message + "）";
+      line.style.color = "var(--dim)";
+    }
   }
 
   async function exportAuditCsv() {
@@ -2948,6 +3023,8 @@
   function openAudit() {
     open("ovAudit");
     $("auditVerdict").textContent = "";
+    $("auditAnchorLine").hidden = true;
+    loadAuditAnchor();
     setAuditMode(auditView.mode);
   }
 

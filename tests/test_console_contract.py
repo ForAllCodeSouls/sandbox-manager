@@ -105,6 +105,20 @@ def main() -> None:
     check("contract: app.js renders that health instead of assuming running means fine",
           'row("现在状态"' in body and "data.health" in body)
 
+    # 1.9.14: the cheap anchor endpoint the audit panel reads on open. The
+    # console renders `state`, `id` and `path`; a rename server-side would blank
+    # all three without any error, so the keys are asserted here.
+    anchor = api.get("/api/audit/anchor", headers=AUTH)
+    check("contract: the anchor endpoint answers 200", anchor.status_code == 200, anchor.text[:200])
+    anchor_body = anchor.json()
+    check("contract: it carries a state the console knows how to label",
+          anchor_body.get("state") in {"match", "mismatch", "behind", "trimmed",
+                                       "missing", "disabled"}, str(anchor_body)[:200])
+    check("contract: it carries the fields app.js renders",
+          {"state", "enabled", "present"} <= set(anchor_body), str(sorted(anchor_body)))
+    check("contract: the console reads the anchor from the cheap endpoint",
+          'api("/api/audit/anchor")' in JS)
+
     # Allow-list hygiene: an entry for a field the record *does* carry, or for a
     # field nobody reads any more, is dead weight that hides future drift.
     for field, reason in NOT_IN_RECORD.items():

@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.13",
+    version="1.9.14",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -470,6 +470,7 @@ _ENDPOINT_HINTS = {
     "POST /api/sandboxes/{id}/files/mkdir": "create a directory {path}",
     "POST /api/sandboxes/{id}/files/rename": "rename or move {path} to {to}",
     "GET /api/audit/verify": "recompute the audit hash chain and check the anchor",
+    "GET /api/audit/anchor": "the durable audit head and whether it still holds (no chain walk)",
     "GET /api/usage": "calls, errors and latency per key (?since=&until=)",
     "POST /api/sandboxes": "create a throw-away sandbox (returns ssh private key once)",
     "GET /api/templates": "image presets available to create",
@@ -586,7 +587,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.13",
+        "version": "1.9.14",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -626,6 +627,18 @@ def api_audit_verify(limit: Optional[int] = Query(default=None, ge=1, le=200000)
     one thing a full chain rebuild cannot fake.
     """
     return manager.store.audit_verify(limit=limit)
+
+
+@app.get("/api/audit/anchor", dependencies=[Depends(require_admin)])
+def api_audit_anchor() -> dict:
+    """Where the audit head was last written down, and whether that promise holds.
+
+    Cheap on purpose: the console asks this when the audit panel opens and after
+    every manual verify, so it reads one small file and compares it with two
+    indexed rows. `GET /api/audit/verify` stays the expensive one — it walks
+    every retained row of the chain.
+    """
+    return manager.store.audit_anchor_state()
 
 
 @app.get("/api/audit", dependencies=[Depends(require_admin)])

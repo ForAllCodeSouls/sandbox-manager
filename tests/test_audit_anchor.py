@@ -238,6 +238,42 @@ def test_unreadable_anchor() -> None:
     store._conn.close()
 
 
+def test_state_for_console() -> None:
+    """1.9.14: `audit_anchor_state()` is what the console reads.
+
+    The audit panel opens often, a 20k-row chain walk does not. So the endpoint
+    behind the panel reads the file and compares two indexed rows — and it still
+    has to reach the same conclusion as the expensive verify.
+    """
+    store, _anchor = _fresh("console")
+    _write(store, 3)
+    state = store.audit_anchor_state()
+    check("the console state carries the file fields and the verdict",
+          {"enabled", "path", "interval", "errors", "present", "state", "id", "hash"} <= set(state),
+          str(sorted(state)))
+    check("... and it agrees with the verify payload",
+          state["state"] == store.audit_verify()["anchor"]["state"] == "match", state["state"])
+
+    # Rewriting the newest hash is the case the chain cannot see (the rebuild
+    # recomputes everything) and the anchor must: that is the whole point.
+    with store._lock:
+        newest = store._conn.execute("SELECT MAX(id) AS m FROM audit").fetchone()["m"]
+        store._conn.execute("UPDATE audit SET hash = ? WHERE id = ?", ("0" * 64, newest))
+        store._conn.commit()
+    state = store.audit_anchor_state()
+    check("a rewritten head reads as mismatch without a chain walk",
+          state["state"] == "mismatch", str(state.get("state")))
+    check("... and the verify payload agrees",
+          store.audit_verify()["anchor"]["state"] == "mismatch", "verify disagreed")
+    store._conn.close()
+
+    off, _ = _fresh("consoleoff", anchor="off")
+    _write(off, 2)
+    check("a disabled anchor still answers, with state=disabled",
+          off.audit_anchor_state()["state"] == "disabled", str(off.audit_anchor_state()))
+    off._conn.close()
+
+
 def main() -> None:
     config.AUDIT_LIMIT = 20000
     test_anchor_written()
@@ -248,6 +284,7 @@ def main() -> None:
     test_trimmed_and_behind()
     test_restart_and_broken_disk()
     test_unreadable_anchor()
+    test_state_for_console()
     print(f"\n{len(PASSED)} checks passed")
 
 
