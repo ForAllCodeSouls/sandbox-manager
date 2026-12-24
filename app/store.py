@@ -967,6 +967,23 @@ class Store:
             verdict["state"] = "mismatch"
         return verdict
 
+    def audit_anchor_state(self) -> dict:
+        """The anchor file plus the cheap verdict, for the console.
+
+        One small file read and two indexed lookups: opening the audit panel must
+        not walk every retained row (that is `_audit_verify_chain()`, reachable
+        only through the explicit verify). Keys are the file's own (`enabled`,
+        `path`, `interval`, `errors`, `present`, `ts`, `id`, `hash`) plus `state`
+        and, when the anchored row is gone, `newest`.
+        """
+        out = self.audit_anchor()
+        verdict = self._anchor_verdict()
+        for key, value in verdict.items():
+            if key != "state":
+                out.setdefault(key, value)
+        out["state"] = verdict.get("state", "disabled")
+        return out
+
     def audit_verify(self, limit: Optional[int] = None) -> dict:
         """Recompute the chain, then check the newest link against the anchor."""
         result = self._audit_verify_chain(limit)
