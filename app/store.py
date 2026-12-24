@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -1098,6 +1099,22 @@ class Store:
             query += " AND method = ?"
             args.append(str(method).strip().upper())
         return query, args
+
+    def sandbox_names(self) -> dict:
+        """Every box the database still knows, keyed by a dash-insensitive id.
+
+        Only asked once per audit page (see `_label_audit_sandboxes`), and the
+        table is small -- a quota-bounded list of live boxes -- so reading all of
+        it is cheaper than teaching SQL to normalise uuids. Keys drop dashes and
+        case so `2f4e5e0f-8b21-...` and `2f4e5e0f8b21...` land on one entry,
+        exactly like `sidKey()` does in the console.
+        """
+        with self._lock:
+            rows = list(self._conn.execute("SELECT id, name FROM sandboxes"))
+        out = {}
+        for sid, name in rows:
+            out[re.sub(r"[^0-9a-zA-Z]", "", str(sid)).lower()] = {"id": sid, "name": name}
+        return out
 
     def audit_tail(self, limit: int = 200, actor: Optional[str] = None,
                    req: Optional[str] = None, since: Optional[int] = None,
