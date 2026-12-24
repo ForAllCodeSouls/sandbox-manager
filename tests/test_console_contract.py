@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Contract test: every `item.<field>` the console reads must exist in the API.
+
+    python3 tests/test_console_contract.py
+
+This exists because of a field that *didn't*: 1.9.2's "存活" delta row read
+`item.ttl`, `GET /api/sandboxes` only ever sends `ttl_remaining`, `Number(undefined)`
+became NaN, and the row cheerfully reported "持平" forever. The offline harness
+never caught it because the mock invented a `ttl` key. A screenshot cannot prove
+a field exists; this test reads the real payload from the real endpoint.
+
+It runs against the in-process app with the fake engine, so no docker needed —
+but creating a sandbox does need symlink privilege, which a plain Windows user
+does not have. There it skips with an explicit message instead of failing; CI is
+Linux, so the gate is real where it matters.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("SANDBOX_SNAPSHOT_DIR", tempfile.mkdtemp(prefix="sandbox-contract-"))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from tests.harness import AUTH, PASSED, build_engine, check  # noqa: E402
+from app.main import app  # noqa: E402
+
+JS = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+
+# Fields the console reads that the sandbox record legitimately does not carry.
+# Each one needs a reason, because this list is exactly where the next `item.ttl`
+# would hide. It is empty today on purpose: the first draft held `note` "because
+# it is only merged in client-side" — the payload does carry `note`, so the
+# allow-list was itself the bug, and the hygiene check below caught it.
+NOT_IN_RECORD: dict[str, str] = {}
+
+
+def main() -> None:
+    build_engine()
+    api = TestClient(app)
+
+    try:
+        made = api.post("/api/sandboxes", headers=AUTH,
+                        json={"name": "contract", "ttl_seconds": 900})
+    except OSError as exc:  # [WinError 1314] on Windows without symlink privilege
+        print(f"skipped: cannot build a sandbox here ({exc})")
+        return
+    check("contract: a sandbox can be created", made.status_code == 201, made.text[:300])
+
+    listed = api.get("/api/sandboxes", headers=AUTH)
+    check("contract: list answers 200", listed.status_code == 200, listed.text[:300])
+    body = listed.json()
+    items = body if isinstance(body, list) else (body.get("items") or [])
+    check("contract: the list has the new sandbox", len(items) == 1, str(body)[:300])
+    record = items[0]
+    keys = set(record.keys())
+
+    used = sorted(set(re.findall(r"\bitem\.([A-Za-z_][A-Za-z0-9_]*)", JS)))
+    check("contract: the console reads some fields", len(used) >= 8, str(used))
+
+    missing = [f for f in used if f not in keys and f not in NOT_IN_RECORD]
+    check("contract: every item.<field> in app.js exists in the payload", not missing,
+          "missing from /api/sandboxes: " + ", ".join(missing)
+          + f" | payload keys: {sorted(keys)}")
+
+    # The opposite direction is not an error — the console is allowed to ignore
+    # fields — but it is worth printing so the next reader knows what is unused.
+    unused = sorted(keys - set(used) - {"id"})
+    print(f"  note: payload fields the console never reads: {unused or 'none'}")
+
+    # Pin the specific pair that caused 1.9.2's silent "持平": the record carries
+    # time left, never a TTL, and app.js must be reading the former.
+    check("contract: the record carries ttl_remaining (time left)", "ttl_remaining" in keys,
+          str(sorted(keys)))
+    check("contract: the record does not pretend to carry ttl", "ttl" not in keys,
+          str(sorted(keys)))
+    check("contract: app.js compares against ttl_remaining, not ttl",
+          "item.ttl_remaining" in JS and "Number(item.ttl)" not in JS)
+
+    # Allow-list hygiene: an entry for a field the record *does* carry, or for a
+    # field nobody reads any more, is dead weight that hides future drift.
+    for field, reason in NOT_IN_RECORD.items():
+        check(f"contract: allow-list entry `{field}` is still needed",
+              field in used and field not in keys, f"{field} reason={reason}")
+
+    print(f"\n{len(PASSED)} checks passed")
+
+
+if __name__ == "__main__":
+    main()

@@ -94,6 +94,16 @@ jobs:
       - name: Console wiring (static sheet, prefill, version anchors)
         run: python3 tests/test_console_profile.py
 
+      # 1.9.3: the console read `item.ttl`, `/api/sandboxes` only ever sends
+      # `ttl_remaining`, and the delta row said 持平 forever. The step above did
+      # not catch it because it asserts on strings inside app.js — a source
+      # assertion cannot know which fields the API actually returns. This one
+      # reads the real payload and cross-checks every `item.<field>` first.
+      - name: Console/API field contract (payload, not source strings)
+        env:
+          SANDBOX_API_KEY: test-key
+        run: python3 tests/test_console_contract.py
+
       # Not a gate, a receipt: the numbers printed here go into docs/FOOTPRINT.md.
       - name: Footprint (wheels, import time, startup RSS)
         env:
