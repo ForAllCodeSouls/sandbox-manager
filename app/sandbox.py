@@ -329,9 +329,16 @@ class SandboxManager:
             self.client.ping()
         except ENGINE_ERRORS as exc:
             raise SandboxError(f"docker unreachable: {scrub(exc)}", 500) from exc
-        self._reconcile()
-        self._sweep_orphan_containers()
-        self._sweep_orphan_volumes()
+        # 1.9.25: this is the first and often the only full look at the host, so
+        # its result becomes the first drift summary. It used to be thrown away,
+        # and for up to DRIFT_CHECK seconds after every restart the console
+        # claimed "还没扫过" -- denying a check that had just finished.
+        names = {r["id"]: r["name"] for r in self.store.list()}
+        skips: list[str] = []
+        dropped = self._reconcile(skips)
+        gone_containers = self._sweep_orphan_containers(skips=skips)
+        gone_volumes = self._sweep_orphan_volumes(skips=skips)
+        self._seed_drift(dropped, names, gone_containers, gone_volumes, skips)
         # The key registry lives in the same sqlite file; wire it up before any
         # request can arrive.
         auth.bind_store(self.store)
@@ -342,6 +349,49 @@ class SandboxManager:
             log.warning("sandbox image not cached yet: %s", exc)
         else:
             self._apply_egress_guard(config.SHARED_NETWORK)
+
+    def _seed_drift(
+        self,
+        dropped: list[str],
+        names: dict[str, str],
+        gone_containers: list[str],
+        gone_volumes: list[str],
+        skips: list[str],
+    ) -> None:
+        """Record what startup just cleaned, in the shape the GC loop writes.
+
+        Same keys as `drift()`'s summary (the console and `/metrics` read both),
+        plus `origin: "startup"` so the line can say where the reading is from
+        instead of pretending a periodic scan ran. `drifted`/`repaired` are both
+        true when anything was found: startup never leaves a known mess behind on
+        purpose -- except the passes it had to skip, which `repair_incomplete`
+        and `repair_detail.skipped` carry.
+        """
+        drifted = bool(dropped or gone_containers or gone_volumes or skips)
+        self._last_drift = {
+            "checked_at": time.time(),
+            "sandboxes": len(self.store.list()),
+            "missing": len(dropped),
+            "orphan_containers": len(gone_containers),
+            "orphan_volumes": len(gone_volumes),
+            "missing_ids": dropped[:10],
+            # The rows are gone by now, so startup photographs their names before
+            # reconciling; without that the console could only say "1 条", which
+            # is exactly the sentence 1.9.22 was written to avoid.
+            "missing_names": [names.get(i, i) for i in dropped[:10]],
+            "orphan_container_names": sorted(gone_containers)[:10],
+            "orphan_volume_names": sorted(gone_volumes)[:10],
+            "drifted": drifted,
+            "repaired": drifted,
+            "repair_detail": {
+                "rows": dropped,
+                "containers": gone_containers,
+                "volumes": gone_volumes,
+                "skipped": skips,
+            } if drifted else None,
+            "repair_incomplete": bool(skips),
+            "origin": "startup",
+        }
 
     def _reconcile(self, skips: Optional[list[str]] = None) -> list[str]:
         """Drop records whose container no longer exists, clean their volumes.
@@ -554,6 +604,9 @@ class SandboxManager:
             # 1.9.24: a repair that skipped work must not read as done in the
             # summary the console renders minutes later.
             "repair_incomplete": report.get("repair_incomplete", False),
+            # 1.9.25: startup seeds this summary too; the console says which one
+            # it is looking at instead of guessing.
+            "origin": "gc",
         }
         return report
 

@@ -899,15 +899,22 @@
     // clean fix, which reads like the fix failed. Automatic repair is
     // unattended, so this line is the only place an operator learns it happened
     // -- and what it deleted (1.9.23) -- or that it could not finish (1.9.24).
+    // 1.9.25: startup runs the same three passes once, then seeds this summary.
+    // Saying "刚修复" about a cleanup that happened at boot reads like a repair
+    // the operator just triggered, so name the origin instead.
+    const boot = s.origin === "startup";
     if (s.repaired) {
       const went = repairSentence(s.repair_detail);
       if (s.repair_incomplete) {
-        return "修了一半：" + (went ? "已删 " + went + "，" : "") +
+        return (boot ? "启动时清了半截：" : "修了一半：") + (went ? went + "，" : "") +
           "卡在 " + skippedSentence(s.repair_detail) + " · 下一轮自动扫描会再试";
       }
-      return (went ? "刚修复：" + went : "已修复") + " · 看护 " + s.sandboxes + " 个沙箱";
+      if (!went) return (boot ? "启动时查过：一致" : "已修复") + " · 看护 " + s.sandboxes + " 个沙箱";
+      return (boot ? "启动时清掉了：" : "刚修复：") + went + " · 看护 " + s.sandboxes + " 个沙箱";
     }
-    if (!s.drifted) return "一致 · 看护 " + s.sandboxes + " 个沙箱";
+    if (!s.drifted) {
+      return (boot ? "启动时查过：一致" : "一致") + " · 看护 " + s.sandboxes + " 个沙箱";
+    }
     // The GC summary stores counts (`missing: 1`), older builds stored arrays.
     // Reading `.length` off a number is undefined, so the line used to degrade
     // into a bare "漂移：" — accept both shapes, and name up to three victims
@@ -978,7 +985,7 @@
       if (stuck) {
         const went = repairSentence(report.repair_detail);
         return {
-          text: "没修全：" + bits.join("；") + "。" + (went ? "已删 " + went + "。" : "") +
+          text: "没修全：" + bits.join("；") + "。" + (went ? went + "。" : "") +
             "卡在：" + stuck + "。下一轮自动扫描会再试",
           tone: "warn",
         };
