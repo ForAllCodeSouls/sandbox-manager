@@ -1,5 +1,5 @@
-httpx>=0.28  # only needed for fastapi.testclient in tests/
-pyyaml>=6     # tests/ parse docker-compose.yml and the rendered compose
-ruff>=0.8
-pip-audit>=2.7
-pyright>=1.1  # informational type check in CI
+httpx>=0.29.0  # only needed for fastapi.testclient in tests/
+pyyaml>=6.0.5     # tests/ parse docker-compose.yml and the rendered compose
+ruff>=0.17.8
+pip-audit>=2.10.1
+pyright>=1.1.414  # informational type check in CI
