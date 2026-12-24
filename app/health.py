@@ -41,10 +41,23 @@ def note(sid: str, status: Optional[str], health: Optional[str]) -> None:
         _CACHE[sid] = {"health": health, "status": status, "checked_at": time.time()}
 
 
-def lookup(sid: str) -> Optional[str]:
-    """The remembered verdict, or None when nothing has looked yet."""
+def lookup(sid: str, status: Optional[str] = None) -> Optional[str]:
+    """The remembered verdict, or None when it does not describe the sandbox now.
+
+    A verdict is only ever about a **running** container, and only about the run
+    it was measured in: freeze a box that failed its healthcheck and the cached
+    `unhealthy` would otherwise keep putting a chip on a card that is plainly
+    `paused`. So: the entry must have been taken while running, and — when the
+    caller passes the current status — that status must be `running` too.
+    """
     entry = _CACHE.get(sid)
-    return None if entry is None else entry["health"]
+    if entry is None:
+        return None
+    if entry["status"] != "running":
+        return None
+    if status is not None and status != "running":
+        return None
+    return entry["health"]
 
 
 def entry(sid: str) -> Optional[dict[str, Any]]:

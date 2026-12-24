@@ -117,6 +117,8 @@ curl -s -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes/$SID/profile |
 - `GET /api/sandboxes/{id}` 本来就要 inspect，顺手把结论写回缓存，所以刚看过的沙箱不会立刻变回陈旧值；
 - `null` = 还没人看过；`unknown` = 镜像没配健康检查；`starting` = HEALTHCHECK 还没出第一次结果。
   控制台只对 `unhealthy` 出 chip，其余一律不出声。
+- 结论**只描述运行中的容器**：冻结 / 暂停 / 停机的沙箱一律回 `null`（缓存里的旧结论不丢，但不会冒充
+  现在的状态），冻结的沙箱也不进巡检队列。
 
 ```bash
 curl -s -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes \

@@ -192,7 +192,7 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.6", 'version="1.9.6"' in MAIN and '"version": "1.9.6"' in MAIN)
+check("main.py reports 1.9.7", 'version="1.9.7"' in MAIN and '"version": "1.9.7"' in MAIN)
 check("no older version string is left in main.py",
       all(v not in MAIN for v in ("1.9.4", "1.9.3", "1.9.2", "1.9.1", "1.8.9")))
 check("index.html pins ?v=199 on both assets",
