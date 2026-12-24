@@ -104,6 +104,106 @@ def demux(raw: bytes) -> str:
     return out.decode("utf-8", "replace")
 
 
+class HijackedSocket:
+    """The byte stream docker hands over after a `101 UPGRADED`.
+
+    Two deliberate choices:
+
+    * the underlying socket lives in `_raw`, **not** `_sock`. Callers (the
+      browser terminal) unwrap `_sock` when the SDK gives them a
+      `socket.SocketIO`; keeping that name free means they keep using this
+      object and therefore keep getting the replay buffer below.
+    * `recv()` replays whatever `read_upgrade()` already pulled off the socket
+      before returning to the daemon. dockerd sometimes writes the first bytes
+      of terminal output in the same packet as the 101 headers.
+
+    `getattr(sock, "_sock", sock)` therefore yields this object, and its
+    `recv/sendall/settimeout/close` are the four calls the terminal makes.
+    """
+
+    def __init__(self, raw: socket.socket, pending: bytes = b"", path: str = "") -> None:
+        self._raw = raw
+        self._pending = pending
+        self.path = path
+        self.timeout: Optional[float] = None
+
+    def recv(self, size: int = 4096) -> bytes:
+        if self._pending:
+            chunk, self._pending = self._pending[:size], self._pending[size:]
+            return chunk
+        return self._raw.recv(size)
+
+    def sendall(self, data: bytes) -> None:
+        self._raw.sendall(data)
+
+    def settimeout(self, value: Optional[float]) -> None:
+        self.timeout = value
+        self._raw.settimeout(value)
+
+    def fileno(self) -> int:
+        return self._raw.fileno()
+
+    def close(self) -> None:
+        try:
+            self._raw.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self._raw.close()
+        except OSError:
+            pass
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<HijackedSocket {self.path} pending={len(self._pending)}>"
+
+
+_MAX_UPGRADE_HEADER = 64 * 1024
+
+
+def _read_upgrade(raw: socket.socket, path: str) -> tuple[bytes, bytes]:
+    """Read the response head of an upgrade request; return `(status_line, leftover)`.
+
+    Written by hand rather than through `http.client` on purpose: http.client
+    owns the socket it just upgraded and gives no supported way to take it back,
+    which is exactly what a terminal needs.
+    """
+    buffer = b""
+    while b"\r\n\r\n" not in buffer:
+        chunk = raw.recv(4096)
+        if not chunk:
+            raise DockerAPIError(f"engine closed the connection during upgrade: {path}", 502)
+        buffer += chunk
+        if len(buffer) > _MAX_UPGRADE_HEADER:
+            raise DockerAPIError(f"upgrade response head too large: {path}", 502)
+    head, _, leftover = buffer.partition(b"\r\n\r\n")
+    lines = head.split(b"\r\n")
+    status = lines[0].decode("latin-1")
+    parts = status.split(" ", 2)
+    try:
+        code = int(parts[1])
+    except (IndexError, ValueError):
+        raise DockerAPIError(f"unparsable upgrade reply {status!r}", 502) from None
+    if code != 101:
+        # dockerd answers a refused start with a normal JSON error body; read the
+        # rest of it so the message is the engine's, not a truncated fragment.
+        length = 0
+        for line in lines[1:]:
+            name, _, value = line.partition(b":")
+            if name.strip().lower() == b"content-length":
+                try:
+                    length = int(value.strip())
+                except ValueError:
+                    length = 0
+        body = bytearray(leftover)
+        while len(body) < length:
+            chunk = raw.recv(min(4096, length - len(body)))
+            if not chunk:
+                break
+            body += chunk
+        raise DockerAPIError(_error_text(bytes(body)) or f"upgrade refused ({code})", code)
+    return status.encode("latin-1"), leftover
+
+
 class DockerAPI:
     """A thin, typed slice of the docker engine HTTP API."""
 
@@ -367,13 +467,17 @@ class DockerAPI:
         return self._json("GET", f"/networks/{urllib.parse.quote(name)}") or {}
 
     # --- exec --------------------------------------------------------------
-    def exec_create(self, container: str, cmd: list[str], stdout: bool = True,
-                    stderr: bool = True, tty: bool = False, user: Optional[str] = None,
-                    workdir: Optional[str] = None,
+    def exec_create(self, container: str, cmd: list[str], stdin: bool = False,
+                    stdout: bool = True, stderr: bool = True, tty: bool = False,
+                    user: Optional[str] = None, workdir: Optional[str] = None,
                     environment: Optional[dict[str, str]] = None) -> dict:
         body: dict[str, Any] = {
             "AttachStdout": stdout, "AttachStderr": stderr, "Tty": tty, "Cmd": cmd,
         }
+        if stdin:
+            # The browser terminal types into the shell, so stdin must be
+            # attached — docker rejects writes to an exec created without it.
+            body["AttachStdin"] = True
         if user:
             body["User"] = user
         if workdir:
@@ -423,17 +527,50 @@ class DockerAPI:
     def exec_inspect(self, exec_id: str) -> dict:
         return self._json("GET", f"/exec/{urllib.parse.quote(exec_id)}/json") or {}
 
+    def exec_resize(self, exec_id: str, height: int, width: int) -> bool:
+        """Tell the tty how big the browser window is (`SIGWINCH` in the shell)."""
+        query = urllib.parse.urlencode({"h": int(height), "w": int(width)})
+        return self._simple("POST", f"/exec/{urllib.parse.quote(exec_id)}/resize?" + query)
+
+    def exec_attach(self, exec_id: str, tty: bool = True) -> HijackedSocket:
+        """Start the exec with an `Upgrade: tcp` and take the socket over.
+
+        This is what `docker exec -it` does; the response is `101 UPGRADED` and
+        from that byte onwards the connection is a plain duplex pipe carrying
+        terminal bytes, not HTTP.
+        """
+        body = json.dumps({"Detach": False, "Tty": bool(tty)}).encode()
+        raw = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        raw.settimeout(self.timeout)
+        try:
+            raw.connect(self.socket_path)
+        except OSError:
+            raw.close()
+            raise
+        path = f"/exec/{urllib.parse.quote(exec_id)}/start"
+        head = (
+            f"POST {path} HTTP/1.1\r\n"
+            "Host: docker\r\n"
+            "Connection: Upgrade\r\n"
+            "Upgrade: tcp\r\n"
+            "Content-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n\r\n"
+        ).encode()
+        try:
+            raw.sendall(head + body)
+            _, leftover = _read_upgrade(raw, path)
+        except Exception:
+            raw.close()
+            raise
+        # The terminal wants a 1s read timeout so it can poll `finished`.
+        raw.settimeout(1.0)
+        return HijackedSocket(raw, leftover, path)
+
     def exec_start(self, exec_id: str, stream: bool = True, demux: bool = True,
                    socket: bool = False, tty: bool = False):
-        """SDK-shaped `exec_start`.
-
-        `socket=True` (the terminal's hijacked tty session) is not migrated:
-        http.client cannot hand back a raw upgrade socket, so the interactive
-        terminal stays on the SDK until stage 3 replaces it wholesale.
-        """
+        """SDK-shaped `exec_start`; `socket=True` returns the hijacked tty."""
         if socket:
-            raise DockerAPIError("exec_start(socket=True) is not migrated to the api "
-                                 "client yet (terminal keeps using the SDK)", 501)
+            return self.exec_attach(exec_id, tty=tty)
         if stream:
             if demux:
                 return _primed(self.exec_stream(exec_id))

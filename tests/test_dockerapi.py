@@ -214,11 +214,46 @@ class Handler(BaseHTTPRequestHandler):
                                "digest": "sha256:regis7ry"},
                 "Platforms": [{"architecture": "amd64", "os": "linux"}]})
         if len(parts) == 3 and parts[0] == "exec":
+            if parts[2] == "start" and (self.headers.get("Upgrade") or "").lower() == "tcp":
+                _ = self._read_body()
+                Handler.seen.append(("HIJACK", self.path))
+                if parts[1] == "execfail":
+                    body = b'{"message":"exec already running"}'
+                    self.send_response(500)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return None
+                # A real upgrade: 101, then the connection is a duplex byte pipe.
+                # "ready\n" rides in the same packet as the head on purpose — it
+                # is what the client's replay buffer has to hand back first.
+                self.wfile.write(
+                    b"HTTP/1.1 101 UPGRADED\r\n"
+                    b"Content-Type: application/vnd.docker.raw-stream\r\n"
+                    b"Connection: Upgrade\r\n"
+                    b"Upgrade: tcp\r\n\r\n"
+                    b"ready\n")
+                self.close_connection = True
+                try:
+                    while True:
+                        line = self.rfile.readline()
+                        if not line:
+                            break
+                        self.wfile.write(b"echo:" + line)
+                except OSError:
+                    pass
+                return None
             if parts[2] == "start":
+                # Not an upgrade: the same exec started as a plain stream.
                 _ = self._read_body()
                 if parts[1] == "execfail":
                     return self._reply(500, {"message": "exec already running"})
                 return self._reply(200, FRAMED_EXEC, "application/vnd.docker.raw-stream")
+            if parts[2] == "resize":
+                Handler.seen.append(("RESIZE", self.path))
+                _ = self._read_body()
+                return self._reply(204, b"", "text/plain")
             if parts[2] == "json":
                 return self._reply(200, {"ID": parts[1], "Running": False, "ExitCode": 7})
         return self._reply(404, {"message": f"no route for {path}"})
@@ -391,9 +426,6 @@ def main() -> int:
         check("facade: exec_run refuses the kwargs it cannot honour",
               isinstance(exc, dockerapi.DockerAPIError) and exc.status_code == 501
               and "stdin" in str(exc), repr(exc))
-        exc = _boom(lambda: api.exec_start("exec0a1b", socket=True))
-        check("exec_start(socket=True) says so instead of half-working",
-              isinstance(exc, dockerapi.DockerAPIError) and exc.status_code == 501, repr(exc))
         check("a failed exec start is an engine error, not a hang",
               _status(lambda: api.exec_start("execfail")) == 500)
 
@@ -559,6 +591,43 @@ def main() -> int:
         check("logs: the default tail means all, the way docker-py does it",
               "tail=all" in [s for k, s in Handler.seen if "/logs" in s][-1],
               [s for k, s in Handler.seen if "/logs" in s][-1])
+
+        # --- stage 2 finale: the interactive terminal's hijacked tty --------
+        tty_exec = api.exec_create("c0ffee", ["bash", "-l"], stdin=True, tty=True,
+                                   user="sandbox", workdir="/workspace",
+                                   environment={"TERM": "xterm-256color"})
+        body = json.loads([s for k, s in Handler.seen if k == "EXEC-CREATE"][-1])
+        check("tty: exec_create attaches stdin when the terminal needs to type",
+              body["AttachStdin"] is True and body["Tty"] is True, body)
+        check("tty: exec_create keeps the tty id the SDK returns",
+              tty_exec == {"Id": "exec0a1b"}, tty_exec)
+
+        tty = api.exec_start(tty_exec["Id"], socket=True, tty=True)
+        check("tty: exec_start(socket=True) hijacks instead of raising 501",
+              isinstance(tty, dockerapi.HijackedSocket), type(tty))
+        check("tty: the request really asked for an upgrade",
+              any(k == "HIJACK" for k, _ in Handler.seen))
+        first = tty.recv(64)
+        check("tty: bytes that arrived with the 101 are replayed first",
+              first == b"ready\n", first)
+        tty.sendall(b"ping\n")
+        echoed = tty.recv(64)
+        check("tty: the socket is a live duplex pipe after the upgrade",
+              echoed == b"echo:ping\n", echoed)
+        tty.close()
+        check("tty: closing twice is not an error",
+              _boom(lambda: tty.close()) is None)
+
+        check("tty: exec_resize posts h/w so the shell gets SIGWINCH",
+              api.exec_resize(tty_exec["Id"], height=30, width=100) is True
+              and "h=30" in [s for k, s in Handler.seen if k == "RESIZE"][-1]
+              and "w=100" in [s for k, s in Handler.seen if k == "RESIZE"][-1],
+              [s for k, s in Handler.seen if k == "RESIZE"])
+
+        exc = _boom(lambda: api.exec_start("execfail", socket=True, tty=True))
+        check("tty: a refused upgrade surfaces the engine's own message",
+              isinstance(exc, dockerapi.DockerAPIError) and "exec already running" in str(exc),
+              repr(exc))
 
         volume = client.volumes.create(name="sbx-home", labels={"app.sandbox.managed": "true"})
         check("volumes: create returns the named volume", volume.name == "sbx-home", volume.name)
