@@ -270,6 +270,15 @@ curl -s -X POST "$API/api/maintenance/reconcile?repair=true" -H "Authorization: 
 
 所以要判断「现在到底干净了没有」，看 `repair_incomplete`；想知道「刚才删了什么」，看 `repair_detail`。
 
+还有一类不是「没删干净」而是「没看清」：`unread`（1.9.28 起）是 docker 答不出来的记录条数。这些记录保留不删，
+但 `drifted` 会因它变真，控制台那行会写「N 条记录没查成（docker 报错），按现状算」。连续几轮都非 0，说明是 daemon
+本身不稳，而不是宿主脏——先去查 docker，再谈修复。
+
+```bash
+curl -s "$API/api/maintenance/drift?fresh=true" -H "Authorization: Bearer $KEY" \
+  | jq '{unread, drifted, missing: (.missing | length)}'
+```
+
 ### 7.1b 「到底能不能连上 dockerd？」（1.8.0 起）
 
 `/api/sandboxes` 全空、维护页一片 `—` 的时候，先分清是「没沙箱」还是「连不上引擎」：

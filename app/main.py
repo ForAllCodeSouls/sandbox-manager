@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.27",
+    version="1.9.28",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -491,6 +491,13 @@ def prometheus(request: Request) -> Response:
         age = drift_age(drift)
         if age is not None:
             extra["sandbox_manager_drift_age_seconds"] = age
+        # 1.9.28: rows the daemon refused to describe. Kept out of the alerting
+        # "is it clean" answer on purpose -- a scanner that cannot see one row
+        # has not proven the host clean, and a counter that is absent when there
+        # is no reading beats a zero nobody can interpret.
+        unread = drift.get("unread")
+        if isinstance(unread, int):
+            extra["sandbox_manager_drift_unread"] = unread
     body = metrics.render(extra)
     return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
 
@@ -620,7 +627,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.27",
+        "version": "1.9.28",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,

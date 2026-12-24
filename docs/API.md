@@ -637,6 +637,7 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 
 - 没有摘要、或摘要里没有 `checked_at`（旧版 manager）→ `null`，`/metrics` 也**不输出**这条指标。0 会被误读成「刚扫过」，所以不写 0。
 - `checked_at` 超前于本机时间（时钟回拨/NTP 校正）→ 取下界 `0`，不出现负数。
+- `unread`（1.9.28 起）：这一趟里 docker 答不出来的记录条数。它们**保留不删**，也不进 `missing`；`drifted` 会因它变真，`/metrics` 出 `sandbox_manager_drift_unread`，控制台据此把「一致」改成「N 条记录没查成（docker 报错），按现状算」并染琥珀。旧版 manager 没有这个字段，读的时候按 0 处理。
 - `check_seconds` 是**当前巡检间隔**；`SANDBOX_DRIFT_CHECK=0`（关掉自动巡检）时是 `null` 而不是 `0`——`0` 会让界面算出「每 0 分钟自动扫一次」，也会让陈旧判定退化成 5 分钟尺子去骂一份没人刷新的读数（1.9.27）。`age_seconds` 在关闭时照常给，因为「最后一次是谁手动扫的、多久之前」仍然有意义。
 - 控制台把超过 `2 × check_seconds`（且至少 120 秒）的读数当「陈旧」，改写措辞并染成琥珀色；这只改界面措辞，不改 API 数值。注意摘要里的 `drifted` 是**修复前**那一趟的结论，所以渲染顺序必须是先 `repaired` 再 `drifted`：先判 `drifted` 会让一次成功的修复之后仍显示「漂移：…」。
 
