@@ -278,6 +278,10 @@ class SandboxManager:
         self._egress_ready = False
         self._update_task: Optional[asyncio.Task] = None
         self._terminals: dict[str, int] = {}
+        # sid -> wall-clock deadline until which the idle sweep must keep its
+        # hands off. A deadline (not a counter) so a call that dies without
+        # unwinding frees the sandbox by itself instead of pinning it forever.
+        self._busy_until: dict[str, float] = {}
         self._term_lock = threading.Lock()
         self._prune_lock = threading.Lock()
         # One pull per tag per window: twenty concurrent creates must not turn
@@ -581,6 +585,35 @@ class SandboxManager:
         with self._term_lock:
             return self._terminals.get(sid, 0) > 0
 
+    def _busy_mark(self, sid: str, seconds: float) -> None:
+        """Keep the idle sweep away while a long call works on this sandbox.
+
+        `exec_command` only writes `last_activity` *before* the command starts,
+        and a snapshot copy only writes it never; both can run longer than
+        IDLE_SECONDS. Without this the sweep stops the container in the middle
+        of a 40-minute build and the exec comes back 137.
+        """
+        until = time.time() + max(1.0, float(seconds))
+        with self._term_lock:
+            if until > self._busy_until.get(sid, 0.0):
+                self._busy_until[sid] = until
+
+    def _busy_release(self, sid: str) -> None:
+        with self._term_lock:
+            self._busy_until.pop(sid, None)
+
+    def _is_busy(self, sid: str, now: Optional[float] = None) -> bool:
+        with self._term_lock:
+            until = self._busy_until.get(sid, 0.0)
+            if not until:
+                return False
+            if until <= (time.time() if now is None else float(now)):
+                # The call never released (thread killed mid-stream, process
+                # restarted): the deadline is spent, drop the row.
+                self._busy_until.pop(sid, None)
+                return False
+            return True
+
     def ensure_running(self, record: dict):
         """Start a sandbox that was stopped for idleness and give its TTL back.
 
@@ -637,6 +670,8 @@ class SandboxManager:
         for record in self.store.list():
             sid = record["id"]
             if record.get("idle_stopped_at") or self._has_terminal(sid):
+                continue
+            if self._is_busy(sid, now):
                 continue
             if record.get("ssh_port") and self._has_ssh_session(record):
                 continue
@@ -1078,6 +1113,9 @@ class SandboxManager:
         self._note_activity(sid)
         base = self._resolve(workdir) if workdir else self._cwd_for(sid)
         timeout = max(1, min(int(timeout), config.EXEC_MAX_TIMEOUT))
+        # `timeout` is enforced inside the container with the `timeout` binary
+        # plus 5s of kill grace; the sweep window adds a little slack on top.
+        self._busy_mark(sid, timeout + 15)
 
         # Keep a per-sandbox working directory: every command runs in a fresh
         # shell, so without this `cd /` would be forgotten immediately.
@@ -1162,6 +1200,8 @@ class SandboxManager:
 
         duration_ms = int((time.time() - started) * 1000)
         timed_out = exit_code in (124, 137)
+        # The command is over: let the sweep see the sandbox as idle again.
+        self._busy_release(sid)
 
         text = out_buf.decode("utf-8", "replace")
         cwd = base
@@ -1658,6 +1698,16 @@ class SandboxManager:
             cwd.pop(sid, None)
         profile.forget(sid)
         health.forget(sid)
+        # A half-built manager (tests, older pickle) may not carry the busy
+        # table at all; same defensive read as `_snap_locks` below.
+        busy = getattr(self, "_busy_until", None)
+        if busy is not None:
+            guard = getattr(self, "_term_lock", None)
+            if guard is None:
+                busy.pop(sid, None)
+            else:
+                with guard:
+                    busy.pop(sid, None)
         locks = getattr(self, "_snap_locks", None)
         if locks:
             locks.pop(sid, None)
@@ -2068,11 +2118,15 @@ class SandboxManager:
         record = self._must_get(sid)
         self._container(record)  # fail early when the container is gone
         lock = self._snapshot_slot(sid)
+        # A multi-GB volume copy can outlive IDLE_SECONDS; the deadline is only
+        # a safety net for a crash, the finally below is the real release.
+        self._busy_mark(sid, 3600)
         try:
             row = snapshots.create(self.client, record, label, self_id=self._self_id())
         except snapshots.SnapshotError as exc:
             raise SandboxError(str(exc), exc.status_code) from exc
         finally:
+            self._busy_release(sid)
             lock.release()
         self.store.add_snapshot(row)
         return row
@@ -2284,11 +2338,13 @@ class SandboxManager:
         if snap["sandbox_id"] != sid:
             raise SandboxError("snapshot belongs to a different sandbox", 400)
         lock = self._snapshot_slot(sid)
+        self._busy_mark(sid, 3600)
         try:
             snapshots.restore(self.client, record, snap, self_id=self._self_id())
         except snapshots.SnapshotError as exc:
             raise SandboxError(str(exc), exc.status_code) from exc
         finally:
+            self._busy_release(sid)
             lock.release()
         return {"restored": snap_id, "sandbox": sid}
 

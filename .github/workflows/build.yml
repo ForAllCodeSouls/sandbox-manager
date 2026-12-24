@@ -116,6 +116,9 @@ jobs:
       - name: Proxy budget (the throttle table is capped)
         run: python3 tests/test_proxy_budget.py
 
+      - name: idle-busy
+        run: python3 tests/test_idle_busy.py
+
       - name: Console wiring (static sheet, prefill, version anchors)
         run: python3 tests/test_console_profile.py
 
