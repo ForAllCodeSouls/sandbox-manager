@@ -100,6 +100,13 @@ jobs:
           SANDBOX_API_KEY: test-key
         run: python3 tests/test_health.py
 
+      # 1.9.10: rotation renamed the file and kept writing through the handle it
+      # already had, so `audit.jsonl` disappeared, rotation never ran again, and
+      # `.1` grew past the cap. Both that and the unbounded alert throttle table
+      # are only visible from inside this module — no API call shows them.
+      - name: Notify (audit rotation reopens, alert throttle stays bounded)
+        run: python3 tests/test_notify.py
+
       - name: Console wiring (static sheet, prefill, version anchors)
         run: python3 tests/test_console_profile.py
 
