@@ -225,6 +225,7 @@ ruff check app tests && python3 -m py_compile app/*.py && node --check app/stati
 | D-05 | 中 | 已修（1.8.6） | `filters` 查询参数语义差：docker 要 `{"key": ["value"]}`，我们原样 `json.dumps`，`{"dangling": true}` 与 `{"label": "a=b"}` 都会被 daemon 拒 |
 | D-06 | 中 | 已修（1.8.6） | `log_config` 只认小写 `type/config` 键，docker-py 的 `LogConfig` 是大写 `Type/Config` → 容器的 `max-size`/`max-file` 其实一直没生效（1.8.3 引入，SDK 档掩盖） |
 | D-07 | 低 | 接受 | pyright 剩 15 个类型告警（`oidc` 的 `float()` 入参、`notify` 的句柄可空、`PtySession.on_close` 赋值），都不是运行期缺陷，pyright 不在 CI 门禁里；1.8.5 基线是 18 errors + 6 warnings，现在是 15 + 1 |
+| D-08 | 中 | 已修（1.8.6.1） | `requirements-s3.lock` 是连同 `requirements.txt` 一起编译的，所以主 lock 删掉 `docker` 之后它**仍然装** `docker==7.2.0` + `requests` + `charset-normalizer`；镜像只小了 5 KB，功能没坏，收益几乎全丢。重新编译 S3 lock（690 → 500 行，版本无漂移），并加 `tests/test_no_sdk.py`：任一 lock 出现这三个包就红 |
 
 **它们为什么能活八版**：`tests/fake_docker.py` 是照 SDK 的形状写的（`list()` 返回对象、`prune` 存在、
 `connect` 存在），e2e 注入的是它，所以 e2e 一直在验证「SDK 语义」而不是「我们的客户端」。这不是 fake 写错了，
@@ -236,5 +237,11 @@ ruff check app tests && python3 -m py_compile app/*.py && node --check app/stati
 `networks.get(...).connect(id)`、以及 `exec_start(stream=True, demux=True)`（exec 路径用的正是这一组参数）。
 现在契约 125 条，任何一条再被「简化」成返回裸 dict 都会红。
 
-**复核方法**：`grep -rn "import docker" app tests scripts` 必须为空；`./.venv-nodeck/bin/python tests/test_dockerapi.py`
+**复核方法**：`grep -rn "import docker" app tests scripts` 必须为空；`grep -n '^docker==' requirements*.lock`
+必须没有任何命中（D-08 就是这条漏了：主 lock 干净、S3 lock 脏）；`./.venv-nodeck/bin/python tests/test_dockerapi.py`
 （一个没装 docker 的 venv）必须全绿；再对照 `/api/info` 的 `docker_client` 与 `version` 确认线上跑的是 1.8.6。
+
+**D-08 的另一半教训**：这一整节的五个洞，e2e 一个都抓不到，但它们全是「运行期语义」问题，所以补契约用例能解；
+S3 lock 的问题是**打包**问题，只有量镜像层大小才发现。两类问题的验证手段不同：
+跑测试只能证明「代码对」，要证明「镜像对」必须去看 manifest 的层字节。
+`tests/test_no_sdk.py` 把「看 lock」这一步自动化了，「看镜像」这一步只能人工，写在 `docs/FOOTPRINT.md` 的读法里。

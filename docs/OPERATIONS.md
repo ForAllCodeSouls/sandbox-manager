@@ -242,6 +242,20 @@ curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok,
   用例在 `tests/test_dockerapi.py`；
 - `docker_client` 回显值与预期不符 → 说明 `.env` 还是老配置，无害，但别拿它当版本依据。
 
+**「镜像里到底还有没有 SDK」只有一种可靠的查法**（1.8.6.1 踩过）：
+
+```bash
+docker compose exec manager python -c "import docker.errors"   # 必须报 ModuleNotFoundError
+```
+
+不要只读 `requirements.txt`：镜像在 `MANAGER_WITH_S3=1`（默认）时还会装 `requirements-s3.lock`，
+那份 lock 是连同 `requirements.txt` 一起编译的，曾经因此在主 lock 删掉 `docker` 之后又把 SDK 装了回来
+（镜像只小了 5 KB）。要确认两部 lock 都干净：
+
+```bash
+grep -n '^docker==\|^requests==' requirements.lock requirements-s3.lock    # 必须无输出
+```
+
 1.8.2 起 `api` 档已经覆盖**命令执行与文件读写**：`exec_create` / `exec_start`（含 `demux` 帧解复用）/
 `exec_inspect` 与 `put_archive` / `get_archive` 都由 `app/dockerapi.py` 直接说 docker 协议，归档是流式读写的，
 不会把整包 tar 读进内存。
