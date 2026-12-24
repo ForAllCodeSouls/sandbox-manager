@@ -192,12 +192,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.40", 'version="1.9.40"' in MAIN and '"version": "1.9.40"' in MAIN)
+check("main.py reports 1.9.41", 'version="1.9.41"' in MAIN and '"version": "1.9.41"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.40"}, str(sorted(_versions)))
-check("index.html pins ?v=221 on both assets",
-      "app.css?v=221" in HTML and "app.js?v=221" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.41"}, str(sorted(_versions)))
+check("index.html pins ?v=222 on both assets",
+      "app.css?v=222" in HTML and "app.js?v=222" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
@@ -449,6 +449,17 @@ check("a job whose sandbox was deleted says so instead of linking nowhere",
 check("the name is a caption, not a sixth column",
       ".jobs-box {" in CSS and "text-overflow: ellipsis" in CSS.split(".jobs-box {")[1].split("}")[0]
       and "max-width: none" in CSS)
+# 1.9.41: half of an audit trail reads "/api/sandboxes/<id>/files" -- a path that
+# names a sandbox by a uuid nobody recognises. The row now carries a door, but
+# only while that sandbox still exists.
+check("an audit row whose path names a live sandbox can be walked into",
+      "function sandboxFromPath(path)" in JS
+      and "line.appendChild(jump)" in JS)
+check("...by the same id-matching the job rows use", "sidKey(s.id) === sid" in JS)
+check("a path that names nothing gets no door",
+      re.search(r"function sandboxFromPath[\s\S]{0,320}return null;", JS) is not None)
+check("the door and the path share one child, so the phone grid keeps its label",
+      'el("div", "audit-path")' in JS and ".audit-path { display: block;" in CSS)
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)
 

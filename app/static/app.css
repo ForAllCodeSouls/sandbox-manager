@@ -733,6 +733,12 @@
   }
   /* A deleted-box label is "deadbeef（已删）" -- 15ch cut the only part that
      mattered. It is a fixed-length string, so it needs no clamp. */
+  /* 1.9.41: the sandbox a path points at, named in front of the path. Inline
+     flow, not flex: on a phone the td is a grid and the path must be free to
+     wrap under the link. */
+  .audit-path { display: block; min-width: 0; }
+  .audit-box { margin-right: 6px; }
+
   button.tiny.link.jobs-box.gone {
     color: var(--dim); text-decoration: none; cursor: help; max-width: none;
   }
