@@ -408,7 +408,7 @@ curl -s -X POST $API/api/sandboxes \
 | 顶栏 | 监控 | 每 2 秒刷一次宿主机和每个沙箱的 CPU / 内存 |
 | 顶栏 | 任务 | 后台任务队列：谁在排队、谁在跑、跑了多久；排队的可以撤回 |
 | 顶栏 | 密钥 | 签发 / 吊销子 key，可选 `read` / `write` / `admin` |
-| 顶栏 | 维护 | 磁盘水位、清理悬空镜像与过期快照、**快照保留计划**（每份的到期时间、已到期标红、只清到期）、当前渲染出的 compose |
+| 顶栏 | 维护 | 磁盘水位、清理悬空镜像与过期快照、**快照保留计划**（每份的到期时间、已到期标红、只清到期、本地文件丢失时「拉回丢失副本」）、当前渲染出的 compose |
 | 顶栏 | 更新 | 比对远端镜像 digest，有新版本才允许拉取并重启自身 |
 | 顶栏 | 日志 | manager 自己的日志（排障用） |
 | 顶栏 | 审计 | 每一次调用：actor / 路径 / 状态 / 耗时 / 请求号，可按状态和时间窗筛，可校验哈希链、导出 CSV |
@@ -959,12 +959,16 @@ python3 scripts/sandboxctl.py snapshot list --sandbox demo   # 按沙箱 id 或�
 python3 scripts/sandboxctl.py snapshot create <id> --label before-upgrade --wait
 python3 scripts/sandboxctl.py snapshot restore <id> <snap_id>
 python3 scripts/sandboxctl.py snapshot rm <snap_id> --yes
+python3 scripts/sandboxctl.py snapshot repair                 # 本地归档丢了但有远端的，拉回来
+python3 scripts/sandboxctl.py snapshot repair --dry-run       # 只报数，不下载
 python3 scripts/sandboxctl.py prune --snapshots --dry-run
 ```
 
 `snapshot list` 读的是保留计划（`GET /api/maintenance/snapshots`），所以表里的 `DUE` 和「到期」列就是**下一次清扫真会删**的那份，不是另算的一套；`marks` 列还会标 `unsigned`（没有 sha256）、`remote-only`（本地没了但对象存储有）、`LOST`（两边都没有）。
 
 `snapshot create --wait` 用 `?async=true` 提交后台任务再轮询，打大卷时不会把连接吊死；`snapshot rm` 在非交互（管道/定时任务）里必须显式 `--yes`，否则直接以退出码 2 拒绝；`prune` 需要 admin key，`--dry-run` 只报数字不删东西。
+
+`snapshot repair` 是「仅远端」「文件已丢失」那两行的对症动作：把本地缺失的归档从对象存储拉回来并校验 sha256，**不重启容器、不碰数据库**（行里本来就有 path/sha256/remote，缺的只是文件），所以可重复执行。无法挽回的行（没有远端副本、或拉回来校验不过）会原样列出原因并以**退出码 3** 结束——和「连不上管理端」的 1 区分开，定时任务可以据此决定要不要报警。
 
 `list` 的最后一列就是「标记」：标签写成 `k=v`，后面跟备注。`label` 会先把现有标签读回来再合并——`--set env=debug` 不会把 `owner` 抹掉，要删就用 `--unset env`。
 

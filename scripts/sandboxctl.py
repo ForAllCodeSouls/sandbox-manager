@@ -17,6 +17,7 @@ Usage:
     python3 scripts/sandboxctl.py snapshot create <id> --label before-upgrade --wait
     python3 scripts/sandboxctl.py snapshot restore <id> <snap_id>
     python3 scripts/sandboxctl.py snapshot rm <snap_id> --yes
+    python3 scripts/sandboxctl.py snapshot repair [--id <snap_id>] [--dry-run]
     python3 scripts/sandboxctl.py prune --snapshots --dry-run
 """
 
@@ -382,6 +383,36 @@ def cmd_snapshot_rm(args) -> None:
     print(f"deleted {args.snap}")
 
 
+def cmd_snapshot_repair(args) -> None:
+    """Pull missing local archives back from S3 — no restore, no container."""
+    query = {}
+    if args.dry_run:
+        query["dry_run"] = "true"
+    if args.id:
+        query["id"] = args.id
+    path = "/api/maintenance/snapshots/repair"
+    if query:
+        path += "?" + urllib.parse.urlencode(query)
+    result = _request("POST", path) or {}
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+    verb = "would pull" if args.dry_run else "pulled"
+    print(f"checked {result.get('checked', 0)} snapshot(s): {result.get('healthy', 0)} healthy, "
+          f"{result.get('would_pull', 0) if args.dry_run else result.get('repaired_count', 0)} {verb}")
+    if result.get("bytes_recovered"):
+        print(f"recovered  : {_fmt_bytes(result['bytes_recovered'])}")
+    for row in result.get("repaired") or []:
+        print(f"  + {row['id']}  {_fmt_bytes(row['bytes'])}"
+              f"{'' if row.get('verified') else '  (no digest on record)'}")
+    for row in result.get("unrecoverable") or []:
+        print(f"  ! {row['id']}  {row['reason']}")
+    # Exit code 3 is "did the work, but some rows cannot be saved" — distinct from
+    # a transport/HTTP failure (1) so a cron job can page on the difference.
+    if result.get("unrecoverable_count"):
+        sys.exit(3)
+
+
 def cmd_prune(args) -> None:
     images = not args.no_images
     if not images and not args.snapshots:
@@ -502,6 +533,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("snap")
     p.add_argument("--yes", action="store_true", help="skip the prompt (required when piped)")
     p.set_defaults(func=cmd_snapshot_rm)
+
+    p = snap_sub.add_parser("repair", help="pull missing local archives back from S3 (admin key)")
+    p.add_argument("--id", default=None, metavar="SNAP", help="only this snapshot")
+    p.add_argument("--dry-run", action="store_true", help="report what would be pulled")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_snapshot_repair)
 
     p = sub.add_parser("prune", help="dangling images and expired snapshots (admin key)")
     p.add_argument("--no-images", action="store_true", help="do not touch images")

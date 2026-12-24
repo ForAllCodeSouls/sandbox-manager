@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -168,7 +169,32 @@ def main() -> None:
     code, out, err, _ = run(["prune", "--no-images", "--snapshots"], api)
     check("cli: prune prints a human summary", code == 0 and "pruned:" in out, out + err)
 
-    # 8. usage errors are still caught by argparse ---------------------------
+    # 8. repair: the audit that must not lie ---------------------------------
+    code, out, err, calls = run(["snapshot", "repair", "--dry-run"], api)
+    check("cli: repair --dry-run adds the query flag", calls[-1][1].endswith("?dry_run=true"), str(calls[-1]))
+    check("cli: repair --dry-run says 'would pull'", code == 0 and "would pull" in out, out + err)
+
+    code, out, err, calls = run(["snapshot", "repair", "--id", first], api)
+    check("cli: repair --id filters on the server", calls[-1][1].endswith("?id=" + first), str(calls[-1]))
+    check("cli: a healthy row needs no work", code == 0 and "healthy" in out, out + err)
+
+    from app import sandbox as sandbox_mod
+
+    store = sandbox_mod.manager.store
+    store.add_snapshot({
+        "id": "snap-cli-lost", "sandbox_id": alpha["id"], "label": "lost",
+        "created_at": int(time.time()), "size_bytes": 9,
+        "path": "/tmp/definitely-not-here.tar", "remote": None, "sha256": None,
+    })
+    try:
+        code, out, err, _ = run(["snapshot", "repair", "--id", "snap-cli-lost"], api)
+        check("cli: an unsaveable row is reported, not glossed over",
+              "snap-cli-lost" in out and "no remote" in out, out + err)
+        check("cli: and it exits 3 so cron can tell it apart from an outage", code == 3, str(code))
+    finally:
+        store.drop_snapshot("snap-cli-lost")
+
+    # 9. usage errors are still caught by argparse ---------------------------
     code, out, err, _ = run(["snapshot"], api)
     check("cli: `snapshot` alone exits non-zero", code != 0, out + err)
 

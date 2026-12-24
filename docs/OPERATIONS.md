@@ -268,12 +268,14 @@ curl -s -X DELETE "$API/api/sandboxes/$SID/share" -H "Authorization: Bearer $KEY
 
 注意：库里只有哈希，所以**撤销之后无法再展示这条链接**——不需要它，也别想 `jq` 出来。要重新给同一个人，就 `POST .../share?...&label=for-alice` 发一条新的。
 
-### 7.1c 快照「没了」，但我没删（1.7.2 起）
+### 7.1c 快照「没了」，但我没删（1.7.2 起；1.7.4 起可拉回）
 
 不求人也行，命令行一条：
 
 ```bash
-python3 scripts/sandboxctl.py snapshot list --due
+python3 scripts/sandboxctl.py snapshot list --due      # 哪些要被删
+python3 scripts/sandboxctl.py snapshot repair --dry-run # 哪些本地文件丢了但能救
+python3 scripts/sandboxctl.py snapshot repair           # 真去拉
 ```
 
 快照不是永久物，`SANDBOX_SNAPSHOT_TTL`（默认 30 天）到期后由 GC 线程删掉，
@@ -288,6 +290,23 @@ curl -s "$API/api/maintenance/snapshots" -H "Authorization: Bearer $KEY" \
 - `local_present: false` 且 `remote: null` 的那一行才是真的没了；有 `remote` 的还能从 S3 回滚。
 - 控制台「维护」弹窗同一份数据，表格里到期时间是红色就是明天就没有了。急着腾空间就点「只清到期快照」，
   不用等 GC 周期。
+
+**本地文件丢了但有远端（1.7.4 起）**：表格里标「（仅远端）」的行，以前只有「把它 restore 一次」这一个
+土办法——那会把线上工作区一起回滚，代价远大于「补个文件」。现在有对症的动作：
+
+```bash
+# 只报数不下载
+curl -s -X POST "$API/api/maintenance/snapshots/repair?dry_run=true" -H "Authorization: Bearer $KEY" \
+  | jq '{checked, would_pull, unrecoverable}'
+
+# 真去拉（可加 &id=<snap_id> 只处理一份），拉回来会比对库里的 sha256
+curl -s -X POST "$API/api/maintenance/snapshots/repair" -H "Authorization: Bearer $KEY" \
+  | jq '{repaired_count, bytes_recovered, unrecoverable}'
+```
+
+它**不重启容器、不改数据库**（行里本来就有 `path`/`sha256`/`remote`，缺的只是文件），所以可以重复执行：
+健康行一律跳过，第二次调用是空转。校验不过的副本会被立刻删掉并以 `unrecoverable` 返回原因——一份验不了的
+tar 比没有更危险。控制台「维护 → 快照保留」里的「拉回丢失副本」按钮是同一个调用（没有丢文件时是灰的）。
 
 想彻底避免这件事：要留证的快照先在 `PATCH /api/sandboxes/{id}` 备注里写清楚，或者把
 `SANDBOX_SNAPSHOT_TTL` 调大；`SANDBOX_SNAPSHOT_ON_DELETE=true` 只是「删沙箱时自动打一份」，

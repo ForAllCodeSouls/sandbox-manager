@@ -41,7 +41,7 @@ curl -s http://127.0.0.1:55221/api/info -H "X-API-Key: $KEY" | head -c 200
 | P1-2 分享链接单独撤销 | 一张 `shares` 表，一行一条链接，`revoked_at` 做撤销 | 泄漏时只废那一条，不用等 TTL，也不打断别人的链接 | S–M | 低：多一次查询；要处理「旧 token 无 jti」的兼容 | **已完成（1.7.0）**：`POST /share` 改为追加、`GET /shares`、`DELETE /shares/{id}`、`DELETE /share` 全撤；旧链接按 `legacy` 兼容 |
 | P1-3 漂移告警落到具体沙箱 | 告警里带 `missing_ids` / `missing_names` / 无主容器名 / 无主卷名（各最多 5 条），摘要也存 10 条样本 | 半夜收到告警能直接知道是谁没了，不用再开控制台点一次自检 | S | 低 | **已完成（1.7.0）**：告警按「这一批受害者」去重，新受害者立刻再发一条 |
 | P1-4 控制台文件浏览器 | 现有的只有「读一个文件 / 上传一个文件」 | 排障时不用记路径；能看目录树、点开小文件 | M | 中：目录列举已有 `list_dir`，主要是前端与分页；注意大目录 | **已完成（1.7.1）**：面包屑 + 过滤 + 客户端排序 + 行内下载/改名/删除 + 键盘导航；一次 `list=true` 只读一个目录，大目录不做虚拟滚动（上限 `FILTER` 内联即可） |
-| P1-5 快照保留策略可视化 | 现有策略是配置项，看不到「什么时候会删我哪一份」 | 避免「以为还在，其实被轮转了」 | S | 低 | **已完成（1.7.2）**：`GET /api/maintenance/snapshots` + 维护弹窗表格（到期倒计时、已到期标红、只清到期、本地文件丢失/仅远端标注） |
+| P1-5 快照保留策略可视化 | 现有策略是配置项，看不到「什么时候会删我哪一份」 | 避免「以为还在，其实被轮转了」 | S | 低 | **已完成（1.7.2）**：`GET /api/maintenance/snapshots` + 维护弹窗表格（到期倒计时、已到期标红、只清到期、本地文件丢失/仅远端标注）；**1.7.4 补 `POST /api/maintenance/snapshots/repair`**（把「仅远端」的行拉回本地并校验摘要，不重启容器、不改库） |
 | P1-6 CLI 补 `share` / `snapshot` 子命令 | `sandboxctl.py` 目前只覆盖 create/list/exec/files/label | 脚本化更完整，不依赖控制台 | S | 低 | **已完成（1.7.3）**：`snapshot list/create/restore/rm` + `prune`（`share` 见 1.7.0） |
 
 P1-1 的落地说明（1.6.8）：`GET /api/usage` 一次 `GROUP BY key_id` 出总量、一次 `GROUP BY 天` 出曲线，
