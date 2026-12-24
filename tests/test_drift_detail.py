@@ -18,6 +18,11 @@ This file builds one of each kind of mess and checks the report names them:
 The second half checks the quiet case: nothing drifted, so no repair detail is
 invented, and a standalone sweep still returns the names it removed.
 
+Then the case that used to lie (1.9.24): docker answers the read pass and dies
+before the sweeps. Every sweep catches the error and returns an empty list, so
+the report said `repaired: true` with nothing under it -- identical to "host was
+clean". The repair now reports the work it skipped, and stops claiming success.
+
 Needs the fake engine's symlinks (Linux, or Windows with Developer Mode).
 """
 
@@ -130,6 +135,63 @@ def main() -> None:
           MANAGER._sweep_orphan_containers() == ["sweep-box"])
     check("...and a second sweep finds nothing", MANAGER._sweep_orphan_containers() == [])
     check("a reconcile with nothing to drop returns nothing", MANAGER._reconcile() == [])
+
+    # ------------------------------------------- the repair that could not look
+    # A sweep that never ran is not a sweep that found nothing. Make the listing
+    # work for the read pass and fail for the sweep, which is what a daemon going
+    # away mid-repair looks like from here.
+    engine.containers.create(
+        image=config.IMAGE, name="half-box", detach=True,
+        labels={LABEL: "true", sandbox.SANDBOX_LABEL: "still-nobody"},
+    )
+    real_list = engine.containers.list
+    calls = {"n": 0}
+
+    def flaky_list(**kwargs):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise sandbox.ENGINE_ERRORS[0]("daemon not responding")
+        return real_list(**kwargs)
+
+    engine.containers.list = flaky_list
+    half = MANAGER.drift(repair=True)
+    detail = half.get("repair_detail") or {}
+    check("a repair whose sweep failed still reports what it did",
+          half["repaired"] is True and detail.get("rows") == [], str(detail))
+    check("...and names the pass it had to skip",
+          any("容器列表读不到" in s for s in detail.get("skipped") or []), str(detail.get("skipped")))
+    check("...so it does not claim to be complete", half.get("repair_incomplete") is True, str(half)[:200])
+    check("...the summary keeps that too, for the console",
+          (MANAGER.last_drift() or {}).get("repair_incomplete") is True)
+    check("...and the container it could not see is still on the host",
+          engine.containers.get("half-box").status in ("created", "running"))
+
+    engine.containers.list = real_list
+    retried = MANAGER.drift(repair=True)
+    retried_detail = retried.get("repair_detail") or {}
+    check("the next repair picks up the work that was skipped",
+          retried_detail.get("containers") == ["half-box"], str(retried_detail))
+    check("...and reports no skips this time",
+          retried.get("repair_incomplete") is False and
+          retried_detail.get("skipped") == [], str(retried_detail))
+    check("...leaving the host clean", MANAGER.drift()["drifted"] is False)
+
+    # A direct caller gets the same diagnosis without going through drift().
+    engine.volumes.create(name="blind-vol", labels={
+        LABEL: "true", sandbox.SANDBOX_LABEL: "still-nobody"})
+    real_volumes = engine.volumes.list
+    engine.volumes.list = lambda **_: (_ for _ in ()).throw(
+        sandbox.ENGINE_ERRORS[0]("daemon not responding"))
+    skips: list[str] = []
+    check("a sweep that cannot list returns nothing",
+          MANAGER._sweep_orphan_volumes(skips=skips) == [])
+    check("...but says why", len(skips) == 1 and "卷列表读不到" in skips[0], str(skips))
+    engine.volumes.list = real_volumes
+    check("...and leaves the volume for the next pass",
+          MANAGER._sweep_orphan_volumes() == ["blind-vol"])
+    quiet_skips: list[str] = []
+    check("a sweep with nothing to do reports no skips",
+          MANAGER._sweep_orphan_volumes(skips=quiet_skips) == [] and quiet_skips == [])
 
     print(f"\n{len(__import__('tests.harness', fromlist=['PASSED']).PASSED)} checks passed")
 

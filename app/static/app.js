@@ -894,13 +894,20 @@
     if (!block) return "—";
     const s = block.summary;
     if (!s) return "还没扫过（每 " + Math.round((block.check_seconds || 0) / 60) + " 分钟自动扫一次）";
-    if (!s.drifted) {
-      // Automatic repair runs unattended, so this line is the only place an
-      // operator ever learns it happened -- and what it deleted (1.9.23).
-      const went = s.repaired ? repairSentence(s.repair_detail) : "";
-      if (went) return "刚修复：" + went + " · 看护 " + s.sandboxes + " 个沙箱";
-      return s.repaired ? "已修复 · 看护 " + s.sandboxes + " 个沙箱" : "一致 · 看护 " + s.sandboxes + " 个沙箱";
+    // Repair first, drift second: the summary stores `drifted` from *before* the
+    // repair ran, so checking drift first printed "漂移：…" one line after a
+    // clean fix, which reads like the fix failed. Automatic repair is
+    // unattended, so this line is the only place an operator learns it happened
+    // -- and what it deleted (1.9.23) -- or that it could not finish (1.9.24).
+    if (s.repaired) {
+      const went = repairSentence(s.repair_detail);
+      if (s.repair_incomplete) {
+        return "修了一半：" + (went ? "已删 " + went + "，" : "") +
+          "卡在 " + skippedSentence(s.repair_detail) + " · 下一轮自动扫描会再试";
+      }
+      return (went ? "刚修复：" + went : "已修复") + " · 看护 " + s.sandboxes + " 个沙箱";
     }
+    if (!s.drifted) return "一致 · 看护 " + s.sandboxes + " 个沙箱";
     // The GC summary stores counts (`missing: 1`), older builds stored arrays.
     // Reading `.length` off a number is undefined, so the line used to degrade
     // into a bare "漂移：" — accept both shapes, and name up to three victims
@@ -940,6 +947,16 @@
     return parts.join("、");
   }
 
+  // 1.9.24: `repaired` means the pass ran, not that it succeeded. Docker can
+  // die between the read pass and the sweeps, and the sweeps then skip their
+  // whole job -- an empty removed-list that looks identical to "nothing to do".
+  // The server sends those skips in `repair_detail.skipped`; say them out loud.
+  function skippedSentence(detail) {
+    const items = (detail && detail.skipped) || [];
+    if (!items.length) return "";
+    return items.slice(0, 3).join("；") + (items.length > 3 ? " 等 " + items.length + " 处" : "");
+  }
+
   function driftVerdict(report) {
     if (!report.drifted) {
       if (!report.repaired) {
@@ -956,10 +973,19 @@
     report.missing.forEach((m) => bits.push(m.name + " → " + m.id + " 的容器不存在"));
     report.orphan_containers.forEach((n) => bits.push("无主容器 " + n));
     report.orphan_volumes.forEach((n) => bits.push("无主卷 " + n));
-    return {
-      text: (report.repaired ? "已修复：" : "发现漂移（还没动）：") + bits.join("；"),
-      tone: report.repaired ? "ok" : "warn",
-    };
+    if (report.repaired) {
+      const stuck = skippedSentence(report.repair_detail);
+      if (stuck) {
+        const went = repairSentence(report.repair_detail);
+        return {
+          text: "没修全：" + bits.join("；") + "。" + (went ? "已删 " + went + "。" : "") +
+            "卡在：" + stuck + "。下一轮自动扫描会再试",
+          tone: "warn",
+        };
+      }
+      return { text: "已修复：" + bits.join("；"), tone: "ok" };
+    }
+    return { text: "发现漂移（还没动）：" + bits.join("；"), tone: "warn" };
   }
 
   let driftLast = null;

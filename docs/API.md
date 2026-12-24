@@ -539,7 +539,9 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 | `orphan_volumes` | 同上，卷的版本。**里面可能还有用户数据** |
 | `drifted` | 上面三类任意一个非空 |
 | `repaired` | 这次调用是否真的做了删除 |
-| `repair_detail` | 1.9.22 起：只有真修了才出现，`{"rows": [...], "containers": [...], "volumes": [...]}`，逐个列出**这一轮真正删掉的** id / 容器名 / 卷名 |
+| `repair_detail` | 1.9.22 起：只有真修了才出现，`{"rows": [...], "containers": [...], "volumes": [...], "skipped": [...]}`，逐个列出**这一轮真正删掉的** id / 容器名 / 卷名 |
+| `repair_detail.skipped` | 1.9.24 起：这一轮**没能做的活**的句子列表（dockerd 没响应读不到容器/卷列表、某条记录查不成、某个东西删不掉）。空表 = 三遍都跑完了 |
+| `repair_incomplete` | 1.9.24 起：`repaired` 只说「跑过」，这个才说「跑完了」。`true` 时说明还有活没干，下一轮巡检会再试 |
 
 `?repair=true` 会依次跑「删缺容器的行 + 删无主容器 + 删无主卷」，然后重新扫一遍返回结果。
 1.9.22 起这三步共用**同一份**「谁还活着」的快照（行 ∪ 正在创建），并且各自把删掉的东西回上来：
@@ -562,6 +564,27 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 ```
 
 `repaired` 仍是布尔（脚本按它判断），`repair_detail` 是给人看的那一半：03:00 想知道「刚才到底删了什么」，看这里，不用翻日志。
+
+1.9.24：`repaired: true` 只表示**修复这轮跑过**，不表示宿主干净了。dockerd 在读完快照之后掉线时，
+两个清扫各自 `return removed`（空表），`_reconcile` 里查不成的记录也原地保留 —— 三处都是「没做」，
+但报告看起来和「做完且没东西删」完全一样。现在没做成的活都进 `skipped`，并带上 `repair_incomplete`：
+
+```json
+{
+  "drifted": true,
+  "repaired": true,
+  "repair_incomplete": true,
+  "repair_detail": {
+    "rows": [],
+    "containers": [],
+    "volumes": [],
+    "skipped": ["容器列表读不到（docker 没响应），这轮没删无主容器"]
+  }
+}
+```
+
+判定口径：`repaired && !repair_incomplete` 才是「修完了」；`repair_incomplete` 为真时别报成功，
+周期巡检下一轮会重试同一批活（无主容器/卷还在原地，不会丢）。
 没漂移时 `?repair=true` 什么都不做，`repair_detail` 不会凭空出现。修复是**破坏性**的：删掉的卷回不来，所以默认关掉，只能手动点。
 
 自动巡检由 `SANDBOX_DRIFT_CHECK`（秒，默认 300，0 关闭）驱动，挂在 GC 循环里；需要自动修就开 `SANDBOX_DRIFT_AUTOREPAIR=true`。`/metrics` 里读的是**上次巡检的结果**（`sandbox_manager_drift_missing` / `_orphan_containers` / `_orphan_volumes`），不会在 scrape 时去扫全宿主。
@@ -587,6 +610,7 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 ```
 
 1.9.23 起摘要还带 `"repaired": true|false` 和 `"repair_detail": {...}|null`（结构同上，只有真修过才有内容），所以控制台主表那行在自动修复之后能直接说「刚修复：删掉 1 个无主卷（sbx-aaaa1111-vol）」，不必再发一次 `?fresh=true`。
+1.9.24 起摘要再带 `"repair_incomplete": true|false`。注意摘要里的 `drifted` 是**修复前**那一趟的结论，所以渲染顺序必须是先 `repaired` 再 `drifted`：先判 `drifted` 会让一次成功的修复之后仍显示「漂移：…」。
 
 前五个字段是**总数**，`_ids` / `_names` 是**最多 10 条的样本**，只为了让控制台那一行说出「哪台不见了」。要完整明细（含 `container_id`、`expires_at`）就用上面这份 `?fresh=true` 的实时报告。控制台的三按钮面板读实时报告，主界面的「漂移」行读摘要。
 

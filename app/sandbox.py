@@ -343,13 +343,19 @@ class SandboxManager:
         else:
             self._apply_egress_guard(config.SHARED_NETWORK)
 
-    def _reconcile(self) -> list[str]:
+    def _reconcile(self, skips: Optional[list[str]] = None) -> list[str]:
         """Drop records whose container no longer exists, clean their volumes.
 
         Returns the ids it dropped: a repair that cannot say *what* it removed
         is a repair nobody can audit afterwards.
+
+        1.9.24: it also reports what it *could not* look at. A record is kept
+        when docker errors on it, which is right, but a silent keep is
+        indistinguishable from "healthy" in the report -- and during an
+        unattended repair that is exactly the assumption an operator will make.
         """
         dropped: list[str] = []
+        unread = 0
         for record in self.store.list():
             try:
                 self.client.containers.get(record["container_id"])
@@ -365,13 +371,26 @@ class SandboxManager:
                     )
             except ENGINE_ERRORS:
                 log.exception("reconcile: docker error for %s", record["id"])
+                unread += 1
+        if unread and skips is not None:
+            skips.append(
+                f"{unread} 条记录的容器状态没查成（docker 报错），原地保留"
+            )
         return dropped
 
-    def _sweep_orphan_containers(self, live_ids: Optional[set[str]] = None) -> list[str]:
+    def _sweep_orphan_containers(
+        self,
+        live_ids: Optional[set[str]] = None,
+        skips: Optional[list[str]] = None,
+    ) -> list[str]:
         """Containers created by us but with no DB row (crash between create and insert).
 
         "No row" is not the same as "garbage": a create that is still running has
         a container with no row for a second or two (see `_creating`).
+
+        1.9.24: a listing failure used to `return removed` -- an empty list that
+        reads exactly like "nothing to clean". It is not: it means this pass did
+        not run. `skips` is where that distinction is recorded (see `drift`).
         """
         live_ids = self._live_ids() if live_ids is None else live_ids
         removed: list[str] = []
@@ -381,6 +400,8 @@ class SandboxManager:
             )
         except ENGINE_ERRORS:
             log.exception("cannot list containers")
+            if skips is not None:
+                skips.append("容器列表读不到（docker 没响应），这轮没删无主容器")
             return removed
         for container in containers:
             owner = (container.labels or {}).get(SANDBOX_LABEL)
@@ -391,15 +412,28 @@ class SandboxManager:
                     removed.append(container.name)
                 except ENGINE_ERRORS:
                     log.warning("could not remove orphan container %s", container.name)
+                    if skips is not None:
+                        skips.append(f"无主容器 {container.name} 删不掉（docker 报错）")
         return removed
 
-    def _sweep_orphan_volumes(self, live_ids: Optional[set[str]] = None) -> list[str]:
+    def _sweep_orphan_volumes(
+        self,
+        live_ids: Optional[set[str]] = None,
+        skips: Optional[list[str]] = None,
+    ) -> list[str]:
+        """Remove labelled volumes nothing claims. See `_sweep_orphan_containers`.
+
+        Volumes are the expensive half -- a skipped volume pass silently keeps
+        gigabytes around while the report says the host is clean.
+        """
         live_ids = self._live_ids() if live_ids is None else live_ids
         removed: list[str] = []
         try:
             volumes = self.client.volumes.list(filters={"label": f"{MANAGED_LABEL}=true"})
         except ENGINE_ERRORS:
             log.exception("cannot list volumes")
+            if skips is not None:
+                skips.append("卷列表读不到（docker 没响应），这轮没删无主卷")
             return removed
         for volume in volumes:
             owner = (volume.attrs.get("Labels") or {}).get(SANDBOX_LABEL)
@@ -410,6 +444,8 @@ class SandboxManager:
                     removed.append(volume.name)
                 except ENGINE_ERRORS:
                     log.warning("could not remove orphan volume %s", volume.name)
+                    if skips is not None:
+                        skips.append(f"无主卷 {volume.name} 删不掉（docker 报错）")
         return removed
 
     # ---------------------------------------------------------------- drift
@@ -470,9 +506,10 @@ class SandboxManager:
             # (a create finishing mid-repair would make the sweeps look at a set
             # the reconcile pass no longer matches).
             live_ids = self._live_ids()
-            dropped = self._reconcile()
-            gone_containers = self._sweep_orphan_containers(live_ids)
-            gone_volumes = self._sweep_orphan_volumes(live_ids)
+            skips: list[str] = []
+            dropped = self._reconcile(skips)
+            gone_containers = self._sweep_orphan_containers(live_ids, skips)
+            gone_volumes = self._sweep_orphan_volumes(live_ids, skips)
             report["repaired"] = True
             # `repaired` stays a bool (scripts test it); the detail says what was
             # actually removed, which is what a human asks next.
@@ -480,12 +517,20 @@ class SandboxManager:
                 "rows": dropped,
                 "containers": gone_containers,
                 "volumes": gone_volumes,
+                "skipped": skips,
             }
+            # 1.9.24: `repaired` means "the repair pass ran", not "the host is
+            # clean". When docker died halfway the pass still ran and still
+            # deleted nothing -- so carry that separately instead of letting a
+            # caller read `repaired: true` as success.
+            report["repair_incomplete"] = bool(skips)
             log.warning(
-                "drift repaired: %d rows dropped (%s), %d orphan containers, %d orphan volumes",
+                "drift repaired: %d rows dropped (%s), %d orphan containers, %d orphan volumes, %d skipped",
                 len(dropped), ", ".join(dropped) or "-",
-                len(gone_containers), len(gone_volumes),
+                len(gone_containers), len(gone_volumes), len(skips),
             )
+            if skips:
+                log.warning("drift repair skipped work: %s", "; ".join(skips))
         # Counts are what /metrics and the console badges read; the samples are
         # what a human needs at 03:00 ("which one is gone?"). Ten is enough to
         # recognise the pattern and small enough to keep the summary SQLite-free
@@ -506,6 +551,9 @@ class SandboxManager:
             # next person to look has no idea a volume went with it.
             "repaired": report["repaired"],
             "repair_detail": report.get("repair_detail"),
+            # 1.9.24: a repair that skipped work must not read as done in the
+            # summary the console renders minutes later.
+            "repair_incomplete": report.get("repair_incomplete", False),
         }
         return report
 
