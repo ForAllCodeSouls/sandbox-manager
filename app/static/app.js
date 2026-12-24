@@ -3219,7 +3219,8 @@
   // compares always cover the same span.
   // 1.9.35: `limit` is the page size now and `offset` walks older rows. Neither
   // is part of the export: see auditFilterQuery().
-  const auditView = { actor: "", status: "", req: "", since: null, limit: 100, offset: 0, mode: "rows" };
+  const auditView = { actor: "", status: "", req: "", method: "", since: null, limit: 100,
+                      offset: 0, mode: "rows" };
 
   // Only the narrowing conditions. /api/audit/export takes the same filters but
   // not the page, and it used to be handed the whole auditQuery(): "导出 CSV"
@@ -3230,6 +3231,7 @@
     if (auditView.actor) parts.push("actor=" + encodeURIComponent(auditView.actor));
     if (auditView.req) parts.push("req=" + encodeURIComponent(auditView.req));
     if (auditView.status) parts.push("status=" + encodeURIComponent(auditView.status));
+    if (auditView.method) parts.push("method=" + encodeURIComponent(auditView.method));
     if (auditView.since) parts.push("since=" + auditView.since);
     return parts.join("&");
   }
@@ -3328,7 +3330,24 @@
           who.textContent = "—";
         }
         tr.appendChild(who);
-        tr.appendChild(el("td", "", (row.method || "").toUpperCase()));
+        // 1.9.43: same door as the actor, on the other column worth narrowing by.
+        const how = el("td", "");
+        if (row.method) {
+          const verb = row.method.toUpperCase();
+          const pick = el("button", "tiny link audit-method", verb);
+          const on = auditView.method === verb;
+          pick.title = on ? "取消只看 " + verb : "只看 " + verb;
+          pick.setAttribute("aria-pressed", on ? "true" : "false");
+          pick.onclick = () => {
+            auditView.method = auditView.method === verb ? "" : verb;
+            auditView.offset = 0;
+            toast(auditView.method ? "只看 " + verb : "已取消按方法筛选",
+                  auditView.method ? "ok" : "warn");
+            loadAudit();
+          };
+          how.appendChild(pick);
+        }
+        tr.appendChild(how);
         const path = el("td", "path-cell");
         // One child for the cell: on a phone the td is a two-column grid (label +
         // value), and two loose children would push the path into the label column.

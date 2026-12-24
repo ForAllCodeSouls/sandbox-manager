@@ -736,14 +736,20 @@
   /* 1.9.42: every row has an actor, so this link must not shout -- it borrows
      the cell's own colour and only picks up the accent on hover, or when it is
      the filter currently in force. Prefix matters: button.tiny.link is (0,2,1). */
-  button.tiny.link.audit-actor {
+  button.tiny.link.audit-actor,
+  button.tiny.link.audit-method {
     color: var(--text); font-size: 13px; text-decoration: none;
     border-bottom: 1px dashed var(--line-strong); line-height: 1.25;
   }
-  button.tiny.link.audit-actor:hover { color: var(--cyan); border-bottom-color: currentColor; }
-  button.tiny.link.audit-actor[aria-pressed="true"] {
+  button.tiny.link.audit-actor:hover,
+  button.tiny.link.audit-method:hover { color: var(--cyan); border-bottom-color: currentColor; }
+  button.tiny.link.audit-actor[aria-pressed="true"],
+  button.tiny.link.audit-method[aria-pressed="true"] {
     color: var(--cyan); border-bottom-style: solid; border-bottom-color: currentColor;
   }
+  /* The verb is a four-letter word in a six-cell row: keep it from widening the
+     column when it goes bold-ish on hover. */
+  .audit-method { font-family: var(--mono); font-size: 12px; }
 
   /* 1.9.41: the sandbox a path points at, named in front of the path. Inline
      flow, not flex: on a phone the td is a grid and the path must be free to
