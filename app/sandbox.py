@@ -560,6 +560,12 @@ class SandboxManager:
         which is destructive (it deletes volumes), so it is never implicit.
         """
         live = {r["id"]: r for r in self.store.list()}
+        # 1.9.29: "claimed" is rows *plus* creates still in flight. The read pass
+        # used to compare against rows alone, so a normal `create` -- container and
+        # volumes tagged, row not written yet -- was reported as one orphan
+        # container and two orphan volumes, complete with a drift webhook. The
+        # sweeps were taught this in 1.9.21; the eyeballs were not.
+        claimed = self._live_ids()
         missing: list[dict] = []
         orphans: list[str] = []
         orphan_volumes: list[str] = []
@@ -589,11 +595,11 @@ class SandboxManager:
                 all=True, filters={"label": f"{MANAGED_LABEL}=true"}
             ):
                 owner = (container.labels or {}).get(SANDBOX_LABEL)
-                if owner and owner not in live:
+                if owner and owner not in claimed:
                     orphans.append(container.name)
             for volume in self.client.volumes.list(filters={"label": f"{MANAGED_LABEL}=true"}):
                 owner = (volume.attrs.get("Labels") or {}).get(SANDBOX_LABEL)
-                if owner and owner not in live:
+                if owner and owner not in claimed:
                     orphan_volumes.append(volume.name)
         except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot inspect the docker engine: {scrub(exc)}", 500) from exc
