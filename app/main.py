@@ -52,6 +52,7 @@ from starlette.background import BackgroundTask
 from . import (
     auth,
     config,
+    health,
     history,
     jobs,
     logbuf,
@@ -156,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.5",
+    version="1.9.6",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -585,7 +586,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.5",
+        "version": "1.9.6",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -825,6 +826,13 @@ def list_sandboxes(
             i for i in items
             if needle in i.name.lower() or needle in (i.note or "").lower()
         ]
+    # Attach the remembered HEALTHCHECK verdict (app/health.py). The list is
+    # polled every 15s, so it must not inspect anything: this is a dict lookup
+    # against what the patrol already paid for. None means "nobody has looked
+    # yet", which the console renders as nothing at all.
+    for info in items:
+        if info.health is None:
+            info.health = health.lookup(info.id)
     payload = [_rehost(info, request).model_dump() for info in items]
     # The console polls this every 15s and seldom sees a change. A content hash
     # answers "nothing new" with 304 and an empty body, which matters most on the
@@ -855,7 +863,11 @@ def create_sandbox(
     "/api/sandboxes/{sid}", response_model=SandboxInfo, dependencies=[Depends(require_read)]
 )
 def get_sandbox(sid: str, request: Request) -> SandboxInfo:
-    return _rehost(manager.get(sid), request)
+    info = manager.get(sid)
+    # The inspect just happened, so the list's cached verdict is now stale by
+    # definition; hand it the fresh one instead of waiting up to a minute.
+    health.note(info.id, info.status, info.health)
+    return _rehost(info, request)
 
 
 @app.patch(
@@ -873,6 +885,7 @@ def patch_sandbox(sid: str, req: SandboxPatch, request: Request) -> SandboxInfo:
 @app.delete("/api/sandboxes/{sid}", status_code=204, dependencies=[Depends(require_admin)])
 def delete_sandbox(sid: str) -> Response:
     manager.delete(sid)
+    health.forget(sid)  # a re-created id must not inherit the old verdict
     metrics.inc("sandbox_manager_sandboxes_deleted_total")
     return Response(status_code=204)
 

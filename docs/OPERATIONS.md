@@ -169,6 +169,7 @@ curl -s "http://IP:55221/api/sandboxes/$NEW/files?path=marker.txt" -H "Authoriza
 | 备份 | `BACKUP_KEEP` / `BACKUP_MAX_BYTES` | 7 份 / 10 GiB，按库大小调整 |
 | 录制 | `RECORD_TTL` / `RECORD_KEEP` | 7 天 / 200 个 |
 | 指标历史 | `SANDBOX_HISTORY_INTERVAL` / `POINTS` | 只在内存里，720 × 20 秒 ≈ 4 小时，几十 KB；嫌吵设 0 |
+| 健康巡检 | `SANDBOX_HEALTH_INTERVAL` | 每 60 秒只 inspect 一台（最久没查的），结论存内存、上限 512 条；0 = 关巡检，卡片不再有健康 chip |
 
 磁盘告警时优先 `POST /api/maintenance/prune {"images":true,"snapshots":true,"dry_run":true}` 看能回收多少，再决定真删。
 

@@ -303,6 +303,16 @@
     title.onclick = () => renameSandbox(item);
     head.appendChild(title);
     head.appendChild(el("span", "status " + statusClass(item.status), item.status));
+    // `status: running` cannot say whether the thing inside still answers; the
+    // backend patrol (app/health.py) remembers that verdict and the list carries
+    // it for free. Only `unhealthy` earns a chip: `starting`/`unknown` are normal
+    // states, and a chip that is always there is a chip nobody reads.
+    if (item.health === "unhealthy") {
+      const sick = el("span", "chip bad", "健康检查失败");
+      sick.title = "容器在跑，但里面的服务没响应（HEALTHCHECK 连续失败）。建议按「建议」里的配额重建一台。";
+      sick.onclick = () => openProfile(item);
+      head.appendChild(sick);
+    }
     card.appendChild(head);
     card.appendChild(el("div", "sid", "id " + item.id));
 

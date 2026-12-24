@@ -169,6 +169,16 @@ check("the not-measured note reads the threshold from the server",
       "data.min_samples" in JS and "还差 " in JS)
 check("the sample threshold is never hard-coded in the console", "min_samples = 3" not in JS)
 
+# 1.9.6: the same verdict, one level up — on the card, so nobody has to open a
+# sandbox to find out it is sick. Only `unhealthy` earns a chip; a chip that is
+# always present is a chip nobody reads.
+check("a card only chips the one verdict that means 'go look'",
+      'item.health === "unhealthy"' in JS and "健康检查失败" in JS)
+check("the chip links to the sheet that explains what to do",
+      "sick.onclick = () => openProfile(item)" in JS)
+check("the unhealthy chip is amber, like every other look-at-this",
+      ".chip.bad {" in CSS and "var(--amber)" in CSS)
+
 check("app.css styles the grid", ".prof-grid {" in CSS and ".prof-grid .k {" in CSS)
 check("delta colours exist and are not red", ".prof-grid .v.good" in CSS
       and ".prof-grid .v.warn" in CSS and ".prof-grid .v.danger" not in CSS)
@@ -182,11 +192,11 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.5", 'version="1.9.5"' in MAIN and '"version": "1.9.5"' in MAIN)
+check("main.py reports 1.9.6", 'version="1.9.6"' in MAIN and '"version": "1.9.6"' in MAIN)
 check("no older version string is left in main.py",
       all(v not in MAIN for v in ("1.9.4", "1.9.3", "1.9.2", "1.9.1", "1.8.9")))
-check("index.html pins ?v=198 on both assets",
-      "app.css?v=198" in HTML and "app.js?v=198" in HTML)
+check("index.html pins ?v=199 on both assets",
+      "app.css?v=199" in HTML and "app.js?v=199" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=197", "?v=196", "?v=195")))
 

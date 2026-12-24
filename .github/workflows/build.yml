@@ -91,6 +91,15 @@ jobs:
       - name: Sizing hint (peaks, bounds, pure recommendations)
         run: python3 tests/test_profile.py
 
+      # 1.9.6: the list must stay inspect-free (it is polled every 15s), so the
+      # health verdict on a card can only come from the background patrol. This
+      # pins the patrol's cost — one inspect per call, stalest first — and that
+      # GET /api/sandboxes attaches the verdict without paying for it.
+      - name: Health patrol (one inspect per interval, list stays free)
+        env:
+          SANDBOX_API_KEY: test-key
+        run: python3 tests/test_health.py
+
       - name: Console wiring (static sheet, prefill, version anchors)
         run: python3 tests/test_console_profile.py
 
