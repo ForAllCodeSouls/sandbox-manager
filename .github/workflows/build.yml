@@ -138,6 +138,12 @@ jobs:
       - name: one stubborn container does not blind the drift check
         run: python3 tests/test_drift_partial.py
 
+      # 1.9.29: a create in flight has tagged containers and volumes but no row
+      # yet. The repair sweeps knew that since 1.9.21; the read pass called it
+      # drift and fired the webhook.
+      - name: a create in flight is not drift
+        run: python3 tests/test_drift_creating.py
+
       - name: gc respects busy
         run: python3 tests/test_gc_busy.py
 
