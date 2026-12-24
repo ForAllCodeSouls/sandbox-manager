@@ -12,6 +12,12 @@ Usage:
     python3 scripts/sandboxctl.py get  <id> main.py ./out.py
     python3 scripts/sandboxctl.py ssh  <id>
     python3 scripts/sandboxctl.py rm   <id>
+
+    python3 scripts/sandboxctl.py snapshot list [--sandbox <id>] [--due]
+    python3 scripts/sandboxctl.py snapshot create <id> --label before-upgrade --wait
+    python3 scripts/sandboxctl.py snapshot restore <id> <snap_id>
+    python3 scripts/sandboxctl.py snapshot rm <snap_id> --yes
+    python3 scripts/sandboxctl.py prune --snapshots --dry-run
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ import json
 import os
 import stat
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -237,6 +244,168 @@ def cmd_ssh_key(args) -> None:
     print(f"new key written to {key_path}")
 
 
+def _fmt_bytes(n: float) -> str:
+    value = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"
+
+
+def _fmt_ts(ts) -> str:
+    if not ts:
+        return "-"
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(int(ts)))
+
+
+def _human_left(seconds) -> str:
+    """Signed countdown: a negative value is already past its deadline."""
+    if seconds is None:
+        return "kept forever"
+    if seconds <= 0:
+        return "due now"
+    if seconds < 3600:
+        return f"in {int(seconds // 60) or 1} min"
+    if seconds < 86400:
+        return f"in {int(seconds // 3600)} h"
+    return f"in {int(seconds // 86400)} d"
+
+
+def _confirm(question: str) -> bool:
+    """Ask only when a human is there; scripts must pass --yes explicitly."""
+    if not sys.stdin.isatty():
+        print(f"{question} [refusing: not a tty, pass --yes]", file=sys.stderr)
+        return False
+    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+
+
+def _await_job(job_id: str, timeout: float) -> dict:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = _request("GET", f"/api/jobs/{job_id}") or {}
+        state = job.get("state")
+        if state == "done":
+            return job
+        if state in ("failed", "cancelled"):
+            print(f"job {job_id} {state}: {job.get('error') or 'no detail'}", file=sys.stderr)
+            sys.exit(1)
+        time.sleep(0.5)
+    print(f"job {job_id} still running after {int(timeout)}s; check `sandboxctl.py job`", file=sys.stderr)
+    sys.exit(2)
+
+
+def cmd_snapshot_list(args) -> None:
+    """One table over every stored snapshot, with the TTL verdict per row.
+
+    Reads the retention plan rather than the per-sandbox list, because the plan
+    already carries `expires_in`/`due` — the same rule the GC sweep applies, so
+    "due now" here means "the next sweep takes it".
+    """
+    plan = _request("GET", "/api/maintenance/snapshots") or {}
+    items = list(plan.get("items") or [])
+    if args.sandbox:
+        items = [
+            i for i in items
+            if args.sandbox in (i.get("sandbox_id"), i.get("sandbox_name"))
+        ]
+    if args.due:
+        items = [i for i in items if i.get("due")]
+    if args.json:
+        print(json.dumps({"policy": plan.get("policy"), "count": len(items), "items": items},
+                         indent=2, ensure_ascii=False))
+        return
+    policy = plan.get("policy") or {}
+    if policy.get("keep_forever"):
+        head = "retention: kept forever (SANDBOX_SNAPSHOT_TTL=0)"
+    else:
+        head = (
+            f"retention: {policy.get('ttl_days')} d · sweep every "
+            f"{policy.get('sweep_seconds')}s · {plan.get('due_count', 0)} due"
+        )
+    print(head)
+    if not items:
+        print("no snapshots" if not args.due else "nothing is due; the next sweep is a no-op")
+        return
+    print(f"{'id':18} {'sandbox':16} {'size':>9} {'created':16} {'expires':>12}  marks")
+    for item in items:
+        marks = []
+        if item.get("due"):
+            marks.append("DUE")
+        if not item.get("signed"):
+            marks.append("unsigned")
+        if not item.get("local_present"):
+            marks.append("remote-only" if item.get("remote") else "LOST")
+        print(
+            f"{item['id']:18} {(item.get('sandbox_name') or (item.get('sandbox_id') or '')[:8]):16} "
+            f"{_fmt_bytes(item.get('size_bytes')):>9} {_fmt_ts(item.get('created_at')):16} "
+            f"{_human_left(item.get('expires_in')):>12}  {', '.join(marks)}"
+        )
+    shown = sum(int(i.get("size_bytes") or 0) for i in items)
+    print(f"{len(items)} snapshot(s) · {_fmt_bytes(shown)} · "
+          f"{sum(1 for i in items if i.get('due'))} due")
+
+
+def cmd_snapshot_create(args) -> None:
+    body = {"label": args.label}
+    path = f"/api/sandboxes/{args.sid}/snapshots"
+    if args.wait:
+        queued = _request("POST", path + "?async=true", body=body) or {}
+        job_id = queued.get("job_id")
+        print(f"queued {job_id}; tarring the volumes…", file=sys.stderr)
+        row = _await_job(job_id, args.timeout).get("result") or {}
+    else:
+        row = _request("POST", path, body=body) or {}
+    if args.json:
+        print(json.dumps(row, indent=2, ensure_ascii=False))
+        return
+    print(f"snapshot   : {row.get('id')}")
+    print(f"sandbox    : {row.get('sandbox_id')}")
+    print(f"label      : {row.get('label') or '-'}")
+    print(f"size       : {_fmt_bytes(row.get('size_bytes'))}")
+    print(f"created    : {_fmt_ts(row.get('created_at'))}")
+    if row.get("sha256"):
+        print(f"sha256     : {row['sha256']}")
+
+
+def cmd_snapshot_restore(args) -> None:
+    row = _request("POST", f"/api/sandboxes/{args.sid}/restore",
+                   body={"snapshot_id": args.snap}) or {}
+    print(f"restored {row.get('restored')} into {row.get('sandbox')}; the container was restarted")
+
+
+def cmd_snapshot_rm(args) -> None:
+    if not args.yes and not _confirm(f"delete snapshot {args.snap}?"):
+        print("aborted", file=sys.stderr)
+        sys.exit(2)
+    _request("DELETE", f"/api/snapshots/{args.snap}")
+    print(f"deleted {args.snap}")
+
+
+def cmd_prune(args) -> None:
+    images = not args.no_images
+    if not images and not args.snapshots:
+        print("nothing selected: pass --snapshots and/or drop --no-images", file=sys.stderr)
+        sys.exit(2)
+    result = _request(
+        "POST",
+        "/api/maintenance/prune",
+        body={"images": images, "snapshots": args.snapshots, "dry_run": args.dry_run},
+    ) or {}
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+    prefix = "would prune" if args.dry_run else "pruned"
+    print(
+        f"{prefix}: {result.get('images_deleted', 0)} image layer(s), "
+        f"{_fmt_bytes(result.get('space_reclaimed_bytes') or 0)} reclaimed"
+    )
+    for tag in result.get("stale_image_tags") or []:
+        print(f"  stale tag: {tag}")
+    for note in result.get("snapshots_removed") or []:
+        print(f"  {note}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sandboxctl", description="client for sandbox-manager")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -304,6 +473,42 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("ssh-key", help="rotate ssh key for a sandbox")
     p.add_argument("sid")
     p.set_defaults(func=cmd_ssh_key)
+
+    snap = sub.add_parser("snapshot", help="list / create / restore / delete snapshots")
+    snap_sub = snap.add_subparsers(dest="action", required=True)
+
+    p = snap_sub.add_parser("list", help="every snapshot, with its TTL verdict")
+    p.add_argument("--sandbox", default=None, metavar="ID|NAME",
+                   help="only this sandbox (id or name)")
+    p.add_argument("--due", action="store_true", help="only rows the next sweep will delete")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_snapshot_list)
+
+    p = snap_sub.add_parser("create", help="tar both volumes now")
+    p.add_argument("sid")
+    p.add_argument("--label", default=None)
+    p.add_argument("--wait", action="store_true",
+                   help="queue it as a job and block until the tar is done")
+    p.add_argument("--timeout", type=float, default=900.0, metavar="SECONDS")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_snapshot_create)
+
+    p = snap_sub.add_parser("restore", help="roll a sandbox back to a snapshot")
+    p.add_argument("sid")
+    p.add_argument("snap")
+    p.set_defaults(func=cmd_snapshot_restore)
+
+    p = snap_sub.add_parser("rm", help="delete one snapshot (admin key)")
+    p.add_argument("snap")
+    p.add_argument("--yes", action="store_true", help="skip the prompt (required when piped)")
+    p.set_defaults(func=cmd_snapshot_rm)
+
+    p = sub.add_parser("prune", help="dangling images and expired snapshots (admin key)")
+    p.add_argument("--no-images", action="store_true", help="do not touch images")
+    p.add_argument("--snapshots", action="store_true", help="also drop expired snapshots now")
+    p.add_argument("--dry-run", action="store_true", help="report only, delete nothing")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_prune)
 
     return parser
 

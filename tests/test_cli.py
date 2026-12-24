@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Contract test for `scripts/sandboxctl.py`.
+
+    python3 tests/test_cli.py
+
+The CLI is the one surface with no JSON schema behind it, so the risky part is
+not "does urllib work" — it is what the script *builds* (paths, query strings,
+bodies) and what it *prints*. So this test keeps the real argparse wiring and
+the real formatting, and swaps only the transport: every call goes through an
+in-process TestClient carrying the same bearer token.
+
+Each check asserts on the observable output a human or a shell pipeline sees,
+which is what would actually break the day someone renames a field.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+# The manager defaults to /data/snapshots, which is a mounted volume in the
+# container and unwritable here; keep the archives inside the test tmpdir.
+os.environ.setdefault("SANDBOX_SNAPSHOT_DIR", tempfile.mkdtemp(prefix="sandbox-cli-snap-"))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from tests.harness import AUTH, PASSED, build_engine, check  # noqa: E402
+from app.main import app  # noqa: E402
+
+
+def _load_cli():
+    spec = importlib.util.spec_from_file_location("sandboxctl", ROOT / "scripts" / "sandboxctl.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+CLI = _load_cli()
+
+
+def run(argv: list[str], api: TestClient):
+    """Run one CLI invocation, returning (exit code, stdout, stderr, calls)."""
+    calls: list[tuple[str, str, object]] = []
+
+    def fake_request(method, path, body=None, raw=None, headers=None):
+        kwargs = {"headers": dict(AUTH)}
+        if body is not None:
+            kwargs["json"] = body
+        if raw is not None:
+            kwargs["content"] = raw
+        response = api.request(method, path, **kwargs)
+        calls.append((method, path, body))
+        if response.status_code >= 400:
+            print(f"HTTP {response.status_code}: {response.text}", file=sys.stderr)
+            raise SystemExit(1)
+        if not response.content:
+            return None
+        try:
+            return response.json()
+        except ValueError:
+            return response.content
+
+    original = CLI._request
+    CLI._request = fake_request
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                args = CLI.build_parser().parse_args(argv)
+                args.func(args)
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else 1
+    finally:
+        CLI._request = original
+    return code, out.getvalue(), err.getvalue(), calls
+
+
+def main() -> None:
+    build_engine()
+    api = TestClient(app)
+
+    # 1. empty state ----------------------------------------------------------
+    code, out, err, calls = run(["snapshot", "list"], api)
+    check("cli: empty list calls the retention plan", calls == [("GET", "/api/maintenance/snapshots", None)], str(calls))
+    check("cli: empty list is honest", code == 0 and "no snapshots" in out, out)
+    check("cli: header states the retention policy", "retention:" in out and "sweep every" in out, out)
+
+    code, out, err, _ = run(["snapshot", "list", "--due"], api)
+    check("cli: --due on an empty store says so", code == 0 and "nothing is due" in out, out)
+
+    # 2. two sandboxes, one snapshot each ------------------------------------
+    made = []
+    for name in ("cli-alpha", "cli-beta"):
+        row = api.post("/api/sandboxes", headers=AUTH, json={"name": name, "ttl_seconds": 900})
+        check(f"cli: sandbox {name} exists", row.status_code == 201, row.text[:200])
+        made.append(row.json())
+    alpha, beta = made
+
+    code, out, err, calls = run(["snapshot", "create", alpha["id"], "--label", "before-upgrade"], api)
+    check("cli: create posts only a label", calls[-1][2] == {"label": "before-upgrade"}, str(calls[-1]))
+    check("cli: create prints the new id", code == 0 and "snapshot   : " in out and "sha256" in out, out)
+    first = [line for line in out.splitlines() if line.startswith("snapshot")][0].split(":", 1)[1].strip()
+
+    code, out, err, _ = run(["snapshot", "create", beta["id"], "--json"], api)
+    check("cli: create --json is machine readable",
+          code == 0 and json.loads(out)["sandbox_id"] == beta["id"], out[:200])
+    second = json.loads(out)["id"]
+
+    # 3. listing --------------------------------------------------------------
+    code, out, err, _ = run(["snapshot", "list"], api)
+    check("cli: list shows both rows", code == 0 and first in out and second in out, out)
+    check("cli: list has a footer with a count", "2 snapshot(s)" in out, out)
+    check("cli: a fresh snapshot is not due", "0 due" in out, out)
+
+    code, out, err, _ = run(["snapshot", "list", "--sandbox", beta["name"]], api)
+    check("cli: --sandbox filters by name", code == 0 and "1 snapshot(s)" in out and first not in out, out)
+    code, out, err, _ = run(["snapshot", "list", "--sandbox", alpha["id"]], api)
+    check("cli: --sandbox filters by id too", code == 0 and "1 snapshot(s)" in out, out)
+
+    code, out, err, _ = run(["snapshot", "list", "--json"], api)
+    payload = json.loads(out)
+    check("cli: --json keeps the policy block", "ttl_days" in payload["policy"], out[:200])
+    check("cli: --json rows carry expires_in", "expires_in" in payload["items"][0], out[:300])
+
+    # 4. async create (the --wait path) --------------------------------------
+    code, out, err, calls = run(["snapshot", "create", alpha["id"], "--wait", "--timeout", "60"], api)
+    check("cli: --wait asks for an async job", any("?async=true" in c[1] for c in calls), str(calls))
+    check("cli: --wait reports the finished snapshot", code == 0 and "snapshot   : " in out, out + err)
+    third = [line for line in out.splitlines() if line.startswith("snapshot")][0].split(":", 1)[1].strip()
+
+    # 5. restore --------------------------------------------------------------
+    code, out, err, calls = run(["snapshot", "restore", alpha["id"], first], api)
+    check("cli: restore posts the snapshot id", calls[-1][2] == {"snapshot_id": first}, str(calls[-1]))
+    check("cli: restore confirms", code == 0 and first in out and alpha["id"] in out, out)
+
+    # 6. delete: the guard is the point --------------------------------------
+    code, out, err, calls = run(["snapshot", "rm", third], api)
+    check("cli: rm without --yes refuses, and sends nothing",
+          code == 2 and "refusing" in err and calls == [], out + err)
+    code, out, err, calls = run(["snapshot", "rm", third, "--yes"], api)
+    check("cli: rm --yes issues one DELETE",
+          code == 0 and calls == [("DELETE", f"/api/snapshots/{third}", None)], str(calls))
+    check("cli: rm reports the id", "deleted " + third in out, out)
+
+    code, out, err, _ = run(["snapshot", "list", "--sandbox", alpha["id"]], api)
+    check("cli: the deleted row is gone", "1 snapshot(s)" in out, out)
+
+    # 7. prune ---------------------------------------------------------------
+    code, out, err, _ = run(["prune", "--no-images"], api)
+    check("cli: prune with nothing selected is a usage error", code == 2 and "nothing selected" in err, out + err)
+
+    code, out, err, calls = run(["prune", "--snapshots", "--dry-run", "--json"], api)
+    result = json.loads(out)
+    check("cli: prune --dry-run asks the server to dry run", calls[-1][2]["dry_run"] is True, str(calls[-1]))
+    check("cli: prune --dry-run deletes nothing", code == 0 and result["dry_run"] is True, out[:200])
+
+    code, out, err, _ = run(["prune", "--no-images", "--snapshots"], api)
+    check("cli: prune prints a human summary", code == 0 and "pruned:" in out, out + err)
+
+    # 8. usage errors are still caught by argparse ---------------------------
+    code, out, err, _ = run(["snapshot"], api)
+    check("cli: `snapshot` alone exits non-zero", code != 0, out + err)
+
+    print(f"\n{len(PASSED)} checks passed")
+
+
+if __name__ == "__main__":
+    main()

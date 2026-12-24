@@ -270,6 +270,12 @@ curl -s -X DELETE "$API/api/sandboxes/$SID/share" -H "Authorization: Bearer $KEY
 
 ### 7.1c 快照「没了」，但我没删（1.7.2 起）
 
+不求人也行，命令行一条：
+
+```bash
+python3 scripts/sandboxctl.py snapshot list --due
+```
+
 快照不是永久物，`SANDBOX_SNAPSHOT_TTL`（默认 30 天）到期后由 GC 线程删掉，
 `SANDBOX_SNAPSHOT_TTL=0` 才是永久。别猜——直接问系统的保留计划：
 
