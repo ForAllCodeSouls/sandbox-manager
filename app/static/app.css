@@ -110,14 +110,25 @@
   /* ---------------------------------------------------------------- top bar */
   .topbar {
     position: sticky; top: 0; z-index: 60;
-    display: flex; align-items: center; gap: 14px;
+    /* 1.9.38: the row only wrapped below 720, so between ~721 and ~1000 the last
+       buttons (新建沙箱 included) sat past the right edge of a tablet. */
+    display: flex; flex-wrap: wrap; row-gap: 10px; align-items: center; gap: 14px;
     padding: 16px 0 14px;
     margin-bottom: 18px;
     backdrop-filter: blur(18px);
     background: var(--topbar-bg);
     border-bottom: 1px solid var(--line);
   }
-  .brand { display: flex; align-items: center; gap: 12px; margin-right: auto; min-width: 0; }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  /* The buttons wrap as one group, so a narrow header gets a toolbar row
+     instead of a lone primary button under the title. */
+  .tb-actions {
+    display: flex; flex-wrap: wrap; align-items: center;
+    /* 10px, not 14: at 14 the row was 27px too wide for a 1440 window and the whole
+       group fell to a second line under the title. */
+    gap: 10px;
+    margin-left: auto; min-width: 0;
+  }
   .logo {
     width: 38px; height: 38px; flex: none;
     display: grid; place-items: center;
@@ -183,7 +194,10 @@
   .stat .v span { font-size: 13px; color: var(--muted); font-weight: 400; margin-left: 6px; }
 
   /* ---------------------------------------------------------------- grid */
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; }
+  /* 1.9.38: `minmax(330px, 1fr)` cannot shrink below 330, so at 320 the page
+     was 350 wide and every card hung 30px off the right edge. `min(330px, 100%)`
+     lets the floor give way on a narrow screen and changes nothing above 330. */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr)); gap: 16px; }
 
   .card {
     border: 1px solid var(--line); border-radius: var(--radius);
@@ -760,6 +774,35 @@
     #auditTable td.path-cell .clip { white-space: normal; overflow-wrap: anywhere; }
   }
 
+  /* 1.9.38: API keys is the last table without a stack, so at 320 its 吊销 button
+     sat outside the dialog. Same treatment as jobs and audit: label + value. */
+  @media (max-width: 640px) {
+    #keyTable, #keyTable tr { display: block; }
+    #keyTable tr { padding: 10px 2px; border-bottom: 1px solid var(--line); }
+    #keyTable td {
+      display: grid; grid-template-columns: 4.2em minmax(0, 1fr);
+      gap: 8px; padding: 2px 0; border: 0;
+      align-items: baseline; justify-items: start;
+      text-align: left; white-space: normal;
+    }
+    #keyTable td::before { content: attr(data-label); color: var(--muted); }
+    /* Reading links inside a paragraph are 18px tall -- fine with a mouse, a
+       thumb-miss on a phone. */
+    button.tiny.link { min-height: 28px; padding: 4px 2px; }
+  }
+  /* A long h2 next to a one-line sub could only share the row by breaking the
+     title mid-word ("API Key 管 / 理"). Let the sub drop instead. */
+  @media (max-width: 420px) {
+    /* title + × stay on the first row, the one-line sub drops beneath them */
+    .modal-head {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center; row-gap: 2px;
+    }
+    .modal-head h2 { white-space: nowrap; }
+    .modal-head .sub { grid-column: 1 / -1; }
+    .modal-head .close { grid-row: 1; grid-column: 2; }
+  }
+
   /* ------------------------------------------------------------- list pagers */
   /* 1.9.35: one pager under every long list. It wraps on a phone instead of
      overflowing, and the size select is the only control that changes what the
@@ -863,11 +906,18 @@
   }
 
   @media (max-width: 720px) {
-    .hero { grid-template-columns: 1fr; }
+    /* 1.9.38: three stacked stat cards burned ~370px before the first sandbox.
+       They fit on one row at 10px/19px type, which puts the cards ~300px sooner
+       on a phone and keeps every number on screen at 320. */
+    .hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 2px 0 14px; }
+    .hero .stat { padding: 10px; }
+    .hero .stat .k { font-size: 10.5px; letter-spacing: .04em; }
+    /* "1h 15m" wrapped to two lines at 320; scale with the viewport instead */
+    .hero .stat .v { font-size: clamp(15px, 5.4vw, 19px); white-space: nowrap; }
+    .hero .stat .v span { font-size: 11px; margin-left: 3px; }
     .trend { grid-template-columns: 1fr; }
     .row { grid-template-columns: 1fr; }
     .brand small { display: none; }
-    .topbar { flex-wrap: wrap; }
     button { padding: 8px 12px; }
     /* A wide table cannot reflow into one column without becoming unreadable,
        so the table scrolls sideways and the modal never does. */

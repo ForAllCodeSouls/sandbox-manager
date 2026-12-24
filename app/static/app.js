@@ -1774,6 +1774,8 @@
   };
 
   /* ------------------------------------------------------------ keys */
+  const KEY_LABELS = ["名称", "前缀", "权限", "最近使用"];
+
   async function loadKeys() {
     const table = $("keyTable");
     beginLoad(table, "正在读 API key");
@@ -1785,7 +1787,10 @@
         tr.appendChild(el("td", "name", row.label + (row.bootstrap ? " ★" : "")));
         tr.appendChild(el("td", "", row.prefix));
         tr.appendChild(el("td", "", row.scope));
-        tr.appendChild(el("td", "num", row.last_used_at ? new Date(row.last_used_at * 1000).toLocaleString() : "—"));
+        // 1.9.38: this was the last cell still calling `toLocaleString()` -- it
+        // printed "12/25/2026, 4:50:40 AM" in a console where every other time
+        // cell had already moved to `whenText()` in 1.9.36.
+        tr.appendChild(whenCellTag(el("td", "num"), row.last_used_at));
         const ops = el("td", "num");
         if (!row.bootstrap) {
           const del = el("button", "tiny danger", "吊销");
@@ -1797,6 +1802,9 @@
           ops.appendChild(del);
         }
         tr.appendChild(ops);
+        KEY_LABELS.forEach((label, i) => {
+          if (tr.children[i] && label) tr.children[i].dataset.label = label;
+        });
         table.appendChild(tr);
       });
     } catch (err) {
