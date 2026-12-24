@@ -610,7 +610,14 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 ```
 
 1.9.23 起摘要还带 `"repaired": true|false` 和 `"repair_detail": {...}|null`（结构同上，只有真修过才有内容），所以控制台主表那行在自动修复之后能直接说「刚修复：删掉 1 个无主卷（sbx-aaaa1111-vol）」，不必再发一次 `?fresh=true`。
-1.9.24 起摘要再带 `"repair_incomplete": true|false`。注意摘要里的 `drifted` 是**修复前**那一趟的结论，所以渲染顺序必须是先 `repaired` 再 `drifted`：先判 `drifted` 会让一次成功的修复之后仍显示「漂移：…」。
+1.9.24 起摘要再带 `"repair_incomplete": true|false`。1.9.25 起摘要还带 `"origin"`：
+
+| `origin` | 这份摘要谁写的 |
+|---|---|
+| `"startup"` | 进程启动时那趟 reconcile + 两次清扫。启动总会修，所以 `drifted`/`repaired` 同为真；`missing_names` 是 reconcile 之前拍的照（记录删了才没有名字） |
+| `"gc"` | 周期巡检（`SANDBOX_DRIFT_CHECK`）或手动点按钮写的最新一份 |
+
+启动那份摘要是**首份**摘要：重启后维护面板立刻有内容，不用等一个巡检周期。想强制重测仍旧用 `GET /api/maintenance/drift?fresh=true`。注意摘要里的 `drifted` 是**修复前**那一趟的结论，所以渲染顺序必须是先 `repaired` 再 `drifted`：先判 `drifted` 会让一次成功的修复之后仍显示「漂移：…」。
 
 前五个字段是**总数**，`_ids` / `_names` 是**最多 10 条的样本**，只为了让控制台那一行说出「哪台不见了」。要完整明细（含 `container_id`、`expires_at`）就用上面这份 `?fresh=true` 的实时报告。控制台的三按钮面板读实时报告，主界面的「漂移」行读摘要。
 

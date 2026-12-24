@@ -193,6 +193,55 @@ def main() -> None:
     check("a sweep with nothing to do reports no skips",
           MANAGER._sweep_orphan_volumes(skips=quiet_skips) == [] and quiet_skips == [])
 
+    # ---------------------------------------------- startup is a scan too (1.9.25)
+    # The first full look at the host happens in startup(), and its result used
+    # to be dropped: the console showed "还没扫过" for up to a whole check period
+    # after every restart, denying a check that had already finished.
+    boot_victim = api.post("/api/sandboxes", headers=AUTH,
+                           json={"name": "boot-victim", "ttl_seconds": 3600}).json()
+    engine.containers.get(boot_victim["container_id"]).remove(force=True)
+    MANAGER.startup()
+    seed = MANAGER.last_drift() or {}
+    check("startup seeds the summary instead of leaving it blank",
+          seed.get("origin") == "startup", str(seed)[:200])
+    check("...and says what it dropped at boot",
+          (seed.get("repair_detail") or {}).get("rows") == [boot_victim["id"]],
+          str(seed.get("repair_detail")))
+    check("...with the name, not just the count",
+          seed.get("missing_names") == [boot_victim["name"]], str(seed.get("missing_names")))
+    check("...counting it as drift it already handled",
+          seed.get("drifted") is True and seed.get("repaired") is True)
+    check("...and admitting no skipped passes", seed.get("repair_incomplete") is False)
+
+    MANAGER.startup()
+    clean_seed = MANAGER.last_drift() or {}
+    check("a clean startup says the host is consistent",
+          clean_seed.get("drifted") is False and clean_seed.get("repaired") is False and
+          clean_seed.get("repair_detail") is None, str(clean_seed)[:200])
+    check("...and is still labelled as a startup reading",
+          clean_seed.get("origin") == "startup")
+
+    engine.containers.create(
+        image=config.IMAGE, name="boot-blind-box", detach=True,
+        labels={LABEL: "true", sandbox.SANDBOX_LABEL: "still-nobody"},
+    )
+    # startup makes exactly one listing call per sweep, so make the very first
+    # one fail (flaky_list raises from its second call on).
+    calls["n"] = 1
+    engine.containers.list = flaky_list
+    MANAGER.startup()
+    blind = MANAGER.last_drift() or {}
+    check("a startup that could not sweep says so",
+          blind.get("repair_incomplete") is True and
+          any("容器列表读不到" in s for s in (blind.get("repair_detail") or {}).get("skipped") or []),
+          str(blind)[:200])
+    engine.containers.list = real_list
+    check("...and the orphan it could not see is still there",
+          engine.containers.get("boot-blind-box").status in ("created", "running"))
+    MANAGER.drift(repair=True)
+    check("the next pass cleans what startup had to skip",
+          MANAGER.drift()["drifted"] is False)
+
     print(f"\n{len(__import__('tests.harness', fromlist=['PASSED']).PASSED)} checks passed")
 
 
