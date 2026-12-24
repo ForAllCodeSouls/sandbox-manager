@@ -6,7 +6,7 @@
 审计范围：`app/`（FastAPI 后端）、`app/static/`（原生前端）、`scripts/sandboxctl.py`、`tests/`、
 `docker-compose.yml` / `compose.dockge.yaml` / `app/compose.template.yaml`。
 
-最近一次审计：1.8.6（删 `docker` 依赖当轮，见第 8 节；上一轮功能性审计 1.7.0 第十五批）。工作方式：逐文件读实现 + 对每条假设写一个能失败的用例，
+最近一次审计：1.8.8（删沙箱的失败路径，见第 4 节 C-05；上一轮 1.8.7 清理路径，再上一轮 1.8.6 删 `docker` 依赖见第 8 节）。工作方式：逐文件读实现 + 对每条假设写一个能失败的用例，
 而不是只看 lint 输出。
 
 ---
@@ -160,10 +160,58 @@ I-01 复核方式：`_safe()` 在 `csv.DictWriter.writerow` 之前逐字段过�
 | C-02 | 中 | 已确认安全 | GC 循环里的漂移扫描走 `asyncio.to_thread` |
 | C-03 | 低 | 已确认安全 | 审计导出是 `StreamingResponse`，逐行 yield，不攒 5 万行在内存 |
 | C-04 | 低 | 接受 | 上传/下载单文件上限 `MAX_TRANSFER_BYTES`，超过 413 |
+| C-05 | 高 | 已修（1.8.8） | `DELETE` 曾经是「两个都失败才算失败」：容器强制删掉之后，卷/网络只要回一个非 404（409 表示还被快照/克隆助手挂着、500 表示 daemon 卡住），异常就冒出去变成 500，而 `store.delete` 在它后面 —— 于是**记录活过了自己的容器**：`drift` 永远报它，重试 `DELETE` 每次都撞同一个卷，只能改库 |
 
 C-01 复核：`def maintenance_reconcile(...)` / `def maintenance_drift(...)` 都没有 `async`，
 且内部直接调 `manager.drift()`（同步 docker 调用）。如果哪天有人把它们改成 `async def`
 却忘了 `to_thread`，整个事件循环会被 docker 调用卡住——改这两个函数时必须一起看这条。
+
+### C-05 删除沙箱必须一次成功（已修 1.8.8）
+
+**问题**：`delete()` 的顺序是「预删快照（尽力）→ `_teardown` → `store.delete`」。
+`_teardown` 里容器删除是 `try/except ENGINE_ERRORS`，但卷和网络两步只 `except NOT_FOUND_ERRORS`。
+引擎回 `409 volume is in use` 的场景很常见，而且正好都在删除路径上：
+
+- `SNAPSHOT_ON_DELETE=1` 时刚起的预删快照助手容器还在 `volumes_from` 这个卷；
+- 崩过一轮的 `restore` / `clone`，助手容器变僵尸，卷一直「被引用」；
+- 宿主 `docker.service` 重启中，`/volumes/{name}?force=1` 直接 500。
+
+**后果不是 500 本身，而是顺序**：容器已经被 `force=True` 删掉，异常在 `store.delete` 之前抛出，
+于是「库里有一行、宿主上没有容器」。这一行是毒药：
+
+- `drift` 每次扫描都把它算成受害者，告警响个不停；
+- 重试 `DELETE /api/sandboxes/{id}` 会走同一条路径撞同一个卷，永远失败；
+- `GET /api/sandboxes` 里它还在，控制台点进去 exec/file 全 404。
+
+**修复**：`_teardown` 改成「**保证不抛**、返回没删掉的资源名」，三个步骤（容器/卷/网络）
+都只分「已不存在」「拒绝」两类，拒绝就记 `warning` + 收进 leftover；`delete()` 拿到 leftover 后
+照常 `store.delete`，然后打一条 `sandbox deleted; host leftovers not cleaned yet: …` 并
+`notify.alert("sandbox_leftovers", dedupe_key=sid, names=…)`。`_reconcile()`（启动对账）复用 `_teardown`，
+同样不会因为一个卷删不掉而留下僵尸记录。
+
+**为什么不「删不掉就不删记录」**：容器已经没了，记录的唯一作用就是让人误以为沙箱还在。
+卷留在宿主上是**磁盘**问题，有 `drift` 的无主卷清单和 `sandbox_leftovers` 告警两条路能看到；
+记录留着是**一致性**问题，除了改库没有别的路。两害相权，选前者。
+
+**回归用例**：`tests/test_teardown.py`（29 checks，注入式假引擎，无 docker 依赖）。覆盖：
+干净删除的调用顺序、卷 409 不中断且另一卷照删、网络 500、容器 409、`volumes.get` 超时、
+leftover 精确点名（删成功的不报）、`NotFound` 不算 leftover、`_reconcile` 遇拒仍删记录、
+`collect_garbage` 遇拒仍计数、告警只发一条且 `dedupe_key` 是沙箱 id、干净删除不发告警。
+已接进 CI。**这套用例在 1.8.7 的 `sandbox.py` 上会红 10 条**（当时的实现直接抛 `Conflict`），
+不是照新代码写的橡皮图章。
+
+**真机复核**（有 docker 的机器）：
+
+```bash
+SID=$(curl -s -H "X-API-Key: $KEY" -H 'content-type: application/json'   -d '{"name":"deltest","ttl":600}' http://127.0.0.1:55221/api/sandboxes | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+# 造一个「卷被占用」的场面：拿一个容器挂着它的卷
+docker run -d --name hold --volumes-from sbx-$SID busybox sleep 300
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes/$SID
+# 期望 204，且 docker logs 里出现 "host leftovers not cleaned yet"
+curl -s -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes | python3 -c 'import json,sys;print([s["id"] for s in json.load(sys.stdin)])'
+# 期望列表里已经没有它
+docker rm -f hold && docker volume ls -qf name=sbx-$SID   # 现在可以手工清掉
+```
 
 ---
 
@@ -206,6 +254,9 @@ SANDBOX_API_KEY=test-key python3 tests/test_e2e.py
 
 # 任务队列续跑
 SANDBOX_API_KEY=test-key python3 tests/test_job_resume.py
+
+# 删沙箱的失败路径（不需要 docker）
+SANDBOX_API_KEY=test-key python3 tests/test_teardown.py
 
 # 三个静态检查（CI 同款）
 ruff check app tests && python3 -m py_compile app/*.py && node --check app/static/app.js
