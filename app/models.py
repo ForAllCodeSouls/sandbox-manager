@@ -141,6 +141,10 @@ class SandboxInfo(BaseModel):
     template: Optional[str] = None
     # docker HEALTHCHECK state (healthy/unhealthy/starting/unknown), when present
     health: Optional[str] = None
+    # True while this process is running a long call on the sandbox (an exec, a
+    # snapshot copy). `status: running` means the container is up; `busy` means
+    # something is *using* it, so the idle sweep is keeping its hands off.
+    busy: bool = False
     # operator bookkeeping: free-form key/value labels + a one-line note, kept in
     # the database only (docker labels are frozen at container creation).
     labels: dict = Field(default_factory=dict)

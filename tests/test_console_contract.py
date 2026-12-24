@@ -85,6 +85,15 @@ def main() -> None:
     check("contract: app.js compares against ttl_remaining, not ttl",
           "item.ttl_remaining" in JS and "Number(item.ttl)" not in JS)
 
+    # 1.9.17: the busy chip needs a boolean on every row, and it must be *false*
+    # here — this sandbox is not running anything. A field that only ever appears
+    # when true would silently drop the chip for the twelve other cards.
+    check("contract: every row carries a boolean `busy`",
+          all(isinstance(item.get("busy"), bool) for item in items),
+          str([item.get("busy") for item in items]))
+    check("contract: an idle sandbox is not busy",
+          record.get("busy") is False, str(record.get("busy")))
+
     # 1.9.5: the same class of bug, second payload. The profile sheet reads
     # `data.<field>` from `/api/sandboxes/{id}/profile`; scan only that function's
     # body, because `data.` means something else in every other renderer.

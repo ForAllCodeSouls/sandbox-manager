@@ -1083,6 +1083,9 @@ class SandboxManager:
             template=record.get("template") or "base",
             labels=_load_labels(record.get("labels_json")),
             note=record.get("note"),
+            # One dict lookup under a lock: the list is polled every 15s and must
+            # not start inspecting containers just to answer this.
+            busy=self._is_busy(record["id"]),
         )
 
     def public_info(self, record: dict) -> SandboxPublic:
