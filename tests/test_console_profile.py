@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.26", 'version="1.9.26"' in MAIN and '"version": "1.9.26"' in MAIN)
+check("main.py reports 1.9.27", 'version="1.9.27"' in MAIN and '"version": "1.9.27"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.26"}, str(sorted(_versions)))
-check("index.html pins ?v=207 on both assets",
-      "app.css?v=207" in HTML and "app.js?v=207" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.27"}, str(sorted(_versions)))
+check("index.html pins ?v=208 on both assets",
+      "app.css?v=208" in HTML and "app.js?v=208" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -238,6 +238,13 @@ check("app.js measures the age of the reading", "function driftAge(" in JS and "
 check("...and decides when it is too old", "function driftStale(" in JS)
 check("...and says so in words", "巡检可能卡住了" in JS)
 check("...and marks the row for the amber tone", '? "warn" : ""' in JS and "var(--amber)" in JS)
+# 1.9.27: "off" is a setting, not "every zero seconds". With SANDBOX_DRIFT_CHECK=0
+# the panel must not print a 0-minute interval nor keep shouting that the loop is
+# stuck -- there is no loop to be stuck.
+check("...and stays quiet when automatic checks are off",
+      "if (!every) return false;" in JS)
+check("...saying off instead of 每 0 分钟", "自动巡检已关闭" in JS
+      and "自动巡检已关闭，点「自检漂移」可以现在扫" in JS)
 check("opening the audit panel loads the anchor",
       re.search(r"function openAudit\(\) \{[^}]{0,240}loadAuditAnchor\(\)", JS) is not None)
 check("verifying the chain refreshes the anchor line",

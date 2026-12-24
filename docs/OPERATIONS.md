@@ -256,8 +256,19 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 确认要清掉再修（**会删卷，卷里的数据回不来**）：
 
 ```bash
-curl -s -X POST "$API/api/maintenance/reconcile?repair=true" -H "Authorization: Bearer $KEY" | jq .repaired
+curl -s -X POST "$API/api/maintenance/reconcile?repair=true" -H "Authorization: Bearer $KEY" \
+  | jq '{drifted, repaired, repair_incomplete, repair_detail}'
 ```
+
+三个字段别读混（1.9.22–1.9.24 起）：
+
+| 字段 | 含义 |
+|---|---|
+| `repaired` | 这轮**跑过**修复（布尔）。`true` 不等于「修好了」，它只说清扫动作被执行过 |
+| `repair_incomplete` | 还有活没干：docker 中途没响应、某个东西删不掉。看到它就别急着说干净 |
+| `repair_detail` | `{rows, containers, volumes, skipped}`——删掉的记录 / 容器 / 卷逐个列名，`skipped` 是没干成的原因（人话） |
+
+所以要判断「现在到底干净了没有」，看 `repair_incomplete`；想知道「刚才删了什么」，看 `repair_detail`。
 
 ### 7.1b 「到底能不能连上 dockerd？」（1.8.0 起）
 
