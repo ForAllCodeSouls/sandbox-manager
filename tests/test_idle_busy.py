@@ -125,6 +125,18 @@ def engine_checks(api: TestClient) -> None:
             time.sleep(0.02)
         check("a running exec marks the sandbox busy", MANAGER._is_busy(slow) is True)
 
+        # The chip on the card reads this field. It must be true *while* the call
+        # is running, from a plain list read the console already polls.
+        listed = {row["id"]: row for row in api.get("/api/sandboxes", headers=AUTH).json()}
+        check("the list carries `busy` for the working sandbox",
+              listed[slow].get("busy") is True, str(listed[slow].get("busy")))
+        check("...and `false` for the ones that are not",
+              all(row.get("busy") is False for sid, row in listed.items()
+                  if sid != slow and row.get("status") != "exited"),
+              str({k: v.get("busy") for k, v in listed.items()}))
+        single = api.get(f"/api/sandboxes/{slow}", headers=AUTH).json()
+        check("the single read agrees", single.get("busy") is True, str(single.get("busy")))
+
         check("the sweep leaves the executing sandbox alone", MANAGER._idle_sweep() == 0)
         check("...its container is untouched", status(slow) == "running", status(slow))
     finally:
@@ -139,6 +151,8 @@ def engine_checks(api: TestClient) -> None:
     check("a finished exec releases its mark", MANAGER._is_busy(slow) is False)
     check("...and the table is empty again", slow not in MANAGER._busy_until,
           str(MANAGER._busy_until))
+    after = api.get(f"/api/sandboxes/{slow}", headers=AUTH).json()
+    check("...and the API stops saying busy", after.get("busy") is False, str(after.get("busy")))
 
     # ------------------------------------------------------------- teardown
     MANAGER._busy_mark(slow, 600)

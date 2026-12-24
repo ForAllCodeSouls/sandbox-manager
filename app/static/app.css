@@ -331,6 +331,15 @@
   cursor: pointer;
 }
 
+/* 1.9.17: `busy` is not a warning. A long exec or a snapshot copy is exactly
+   what the operator asked for, so this stays neutral grey — it only explains
+   why the sandbox is not being idled out. It disappears on its own. */
+.chip.busy {
+  color: var(--dim);
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--dim) 8%, transparent);
+}
+
 .prof-grid .v.good { color: var(--green); }
 .prof-grid .v.warn { color: var(--amber); }
 .prof-note {

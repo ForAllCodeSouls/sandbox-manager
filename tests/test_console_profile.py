@@ -192,16 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.16", 'version="1.9.16"' in MAIN and '"version": "1.9.16"' in MAIN)
-# 1.9.16 touched no static file, so ?v= stays at 201 on purpose: bumping it
-# would only make every client re-download an unchanged bundle.
+check("main.py reports 1.9.17", 'version="1.9.17"' in MAIN and '"version": "1.9.17"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.16"}, str(sorted(_versions)))
-check("index.html pins ?v=201 on both assets",
-      "app.css?v=201" in HTML and "app.js?v=201" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.17"}, str(sorted(_versions)))
+check("index.html pins ?v=202 on both assets",
+      "app.css?v=202" in HTML and "app.js?v=202" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=200", "?v=199", "?v=197", "?v=196", "?v=195")))
+      all(v not in HTML for v in ("?v=201", "?v=200", "?v=199", "?v=197", "?v=196")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -225,6 +223,18 @@ check("the stale anchor gets its own tone, not green",
       "info.stale" in JS and "锚点滞后" in JS and 'stale ? ["var(--amber)"' in JS)
 check("the stale line says how old the anchor is and why it matters",
       "没更新过" in JS and "写盘可能一直在失败" in JS)
+
+# 1.9.17: the busy chip. 1.9.16 made the sweep skip a working sandbox, which from
+# the outside looks like "this one refuses to idle out" — a bug. The label is the
+# whole fix, so pin all three seams: the field, the chip, and the honest tooltip.
+check("the card renders a chip for `busy`", 'el("span", "chip busy", "执行中")' in JS)
+check("the chip keyed off the API field, not a timer",
+      "if (item.busy) {" in JS)
+check("the tooltip explains who is being protected",
+      "空闲巡检不会去停它" in JS)
+check("the busy chip is neutral, not a warning", ".chip.busy {" in CSS)
+check("...and it uses the dim token, not amber",
+      re.search(r"\.chip\.busy \{[^}]*var\(--dim\)", CSS) is not None)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)

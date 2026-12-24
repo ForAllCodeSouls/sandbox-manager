@@ -313,6 +313,16 @@
       sick.onclick = () => openProfile(item);
       head.appendChild(sick);
     }
+    // `busy`: this process is running a long call on it — an exec, or a snapshot
+    // copy — and the idle sweep is deliberately keeping its hands off (1.9.16).
+    // Without this chip the only evidence is that the sandbox "refuses" to idle
+    // out, which looks like a bug. Grey, not amber: nothing is wrong, and it
+    // clears itself the moment the call returns.
+    if (item.busy) {
+      const working = el("span", "chip busy", "执行中");
+      working.title = "这台正在跑长任务（exec 或快照拷贝），空闲巡检不会去停它；任务结束这个标记自己消失。";
+      head.appendChild(working);
+    }
     card.appendChild(head);
     card.appendChild(el("div", "sid", "id " + item.id));
 
