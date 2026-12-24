@@ -1209,7 +1209,7 @@
         ["指标采样", res.metric_history && res.metric_history.enabled
           ? "每 " + res.metric_history.interval_seconds + " 秒 · 保留 " + res.metric_history.points + " 点" +
             (res.metric_history.running ? " · 运行中" : " · 采样线程未运行") +
-            (res.metric_history.last_sample_at ? " · 最近 " + clockTime(res.metric_history.last_sample_at) : "")
+            (res.metric_history.last_sample_at ? " · 最近 " + whenText(res.metric_history.last_sample_at) : "")
           : "关闭"],
         ["备份", res.backups && res.backups.enabled ? "每 " + Math.round(res.backups.interval_seconds / 3600) + " 小时 · 保留 " + res.backups.keep + " 份 · 现有 " + res.backups.items.length : "关闭"],
         ["漂移", driftLine(res.drift),
@@ -2886,11 +2886,45 @@
     return (seconds / 3600).toFixed(1) + "h";
   }
 
-  function clockTime(epochSeconds) {
-    // 24h on purpose: "12:26:40 PM" reads wrong next to a 24h log view.
-    const d = new Date(epochSeconds * 1000);
+  // ---------------------------------------------------------------- time
+  // 1.9.36: one time format for every table cell. This used to be a bare
+  // "14:22:31", which on the audit panel -- where the filter *is* a time window,
+  // up to seven days wide -- made yesterday and today read identically. Precision
+  // drops as the stamp gets older instead: seconds today, minutes yesterday,
+  // a date last year, because that is the part the reader actually needs.
+  function fullStamp(seconds) {
+    const d = new Date(seconds * 1000);
     const pad = (n) => String(n).padStart(2, "0");
-    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+      " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+
+  function whenText(seconds) {
+    if (!seconds) return "—";
+    const d = new Date(seconds * 1000);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    if (d.toDateString() === now.toDateString()) {
+      return hm + ":" + pad(d.getSeconds());
+    }
+    if (d.toDateString() === new Date(now.getTime() - 86400000).toDateString()) {
+      return "昨天 " + hm;
+    }
+    const md = pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    if (d.getFullYear() === now.getFullYear()) return md + " " + hm;
+    return d.getFullYear() + "-" + md;
+  }
+
+  // The cell says the short form; the tooltip keeps the unabbreviated stamp and
+  // how long ago it was, so "12-24 08:36" is one hover away from the exact second.
+  function whenCellTag(cell, seconds, extraTip) {
+    if (!seconds) { cell.textContent = "—"; return cell; }
+    const delta = Math.max(0, Math.round(Date.now() / 1000 - seconds));
+    cell.textContent = whenText(seconds);
+    cell.title = fullStamp(seconds) + " · " + agoLabel(delta) +
+      (extraTip ? " · " + extraTip : "");
+    return cell;
   }
 
   async function loadJobs() {
@@ -2948,7 +2982,7 @@
           state.appendChild(tag);
         }
         tr.appendChild(state);
-        tr.appendChild(el("td", "num", clockTime(job.started_at || job.created_at)));
+        tr.appendChild(whenCellTag(el("td", "num"), job.started_at || job.created_at));
         const end = job.finished_at || (job.state === "running" ? Date.now() / 1000 : null);
         const began = job.started_at || job.created_at;
         tr.appendChild(el("td", "num", end && began ? shortDuration(end - began) : "—"));
@@ -3100,8 +3134,7 @@
       table.appendChild(head);
       rows.forEach((row, index) => {
         const tr = el("tr", index === 0 ? "row-first" : "");
-        const when = el("td", "num", clockTime(row.ts));
-        when.title = "点击复制请求号";
+        const when = whenCellTag(el("td", "num"), row.ts, "点击复制请求号");
         when.style.cursor = "copy";
         when.onclick = () => {
           copyText(row.req || String(row.id));
@@ -3271,15 +3304,10 @@
       a.download = "audit-" + Date.now() + ".csv";
       a.click();
       URL.revokeObjectURL(a.href);
-      toast("已导出 " + kbLabel(blob.size), "ok");
+      toast("已导出 " + fmtBytes(blob.size), "ok");
     } catch (err) {
       toast(err.message, "err");
     }
-  }
-
-  function kbLabel(bytes) {
-    const kb = Math.max(1, Math.round(bytes / 1024));
-    return kb + " KB";
   }
 
   /* -------- 按 key 汇总 -------- */
@@ -3377,7 +3405,7 @@
         tr.appendChild(errs);
         tr.appendChild(el("td", "num", row.calls ? row.avg_ms + "ms" : "—"));
         tr.appendChild(el("td", "num", row.max_ms ? row.max_ms + "ms" : "—"));
-        tr.appendChild(el("td", "num", row.last_ts ? clockTime(row.last_ts) : "—"));
+        tr.appendChild(whenCellTag(el("td", "num"), row.last_ts));
         table.appendChild(tr);
       });
     } catch (err) {
