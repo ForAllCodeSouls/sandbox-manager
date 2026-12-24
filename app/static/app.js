@@ -1425,12 +1425,19 @@
   }
 
   /* ------------------------------------------------------------ files */
+  // 1.7.1: a real browser instead of a pile of inline-styled divs. State lives
+  // in one object so sorting and filtering never need another round trip —
+  // the whole listing of a directory already came back in a single call.
+  const filesView = { path: "/workspace", entries: [], sort: "name", filter: "", active: -1 };
+
   function openFiles(item) {
     state.current = item;
     $("filesSub").textContent = item.name;
     $("lsOut").textContent = "";
     $("upPath").value = "";
-    $("lsPath").value = "/workspace";
+    $("fileFilter").value = "";
+    filesView.filter = "";
+    filesView.active = -1;
     open("ovFiles");
     browse("/workspace");
   }
@@ -1458,6 +1465,7 @@
         await uploadOne(file, targetFor(file));
         toast(file.name + " 已上传", "ok");
       }
+      browse(filesView.path);
     } catch (err) {
       toast(err.message, "err");
     } finally {
@@ -1465,15 +1473,16 @@
     }
   }
 
-  async function downloadRemote() {
-    const path = $("dlPath").value.trim() || $("upPath").value.trim();
-    if (!path) { toast("先填一个路径", "err"); return; }
+  async function downloadRemote(path) {
+    const target = (path || $("dlPath").value.trim() || $("upPath").value.trim());
+    if (!target) { toast("先填一个路径", "err"); return; }
+    $("dlPath").value = target;
     try {
-      const res = await api(filePath(state.current.id, path), { raw: true, admin: !SHARE_MODE });
+      const res = await api(filePath(state.current.id, target), { raw: true, admin: !SHARE_MODE });
       const blob = await res.blob();
       const a = el("a");
       a.href = URL.createObjectURL(blob);
-      a.download = path.split("/").pop() || "download";
+      a.download = target.split("/").pop() || "download";
       a.click();
       toast("已下载 " + a.download, "ok");
     } catch (err) { toast(err.message, "err"); }
@@ -1485,7 +1494,7 @@
     try {
       await api(filePath(state.current.id, path), { method: "DELETE", admin: true });
       toast("已删除 " + path, "ok");
-      browse($("lsPath").value.trim() || "/workspace");
+      browse(filesView.path);
     } catch (err) { toast(err.message, "err"); }
   }
 
@@ -1497,20 +1506,19 @@
       await api(filesBase(state.current.id) + "/rename",
         { method: "POST", json: { path, to }, admin: true });
       toast("已改名", "ok");
-      browse($("lsPath").value.trim() || "/workspace");
+      browse(filesView.path);
     } catch (err) { toast(err.message, "err"); }
   }
 
   async function makeFolder() {
     if (!state.current) return;
-    const base = $("lsPath").value.trim() || "/workspace";
     const name = await askText("新文件夹名（在当前目录下）", "");
     if (!name) return;
     try {
       await api(filesBase(state.current.id) + "/mkdir",
-        { method: "POST", json: { path: joinPath(base, name) }, admin: true });
+        { method: "POST", json: { path: joinPath(filesView.path, name) }, admin: true });
       toast("已创建 " + name, "ok");
-      browse(base);
+      browse(filesView.path);
     } catch (err) { toast(err.message, "err"); }
   }
 
@@ -1519,53 +1527,195 @@
     return (base.endsWith("/") ? base : base + "/") + name;
   }
 
+  function parentPath(path) {
+    const trimmed = String(path || "/").replace(/\/+$/, "");
+    if (!trimmed) return "/";
+    const cut = trimmed.replace(/\/[^/]*$/, "");
+    return cut || "/";
+  }
+
+  // Short, sortable age: "刚刚 / 12 分钟前 / 3 小时前 / 2 天前 / 2026-05-01".
+  function fmtAge(seconds) {
+    if (!seconds) return "—";
+    const delta = Math.max(0, Math.floor(Date.now() / 1000) - Number(seconds));
+    if (delta < 90) return "刚刚";
+    if (delta < 3600) return Math.round(delta / 60) + " 分钟前";
+    if (delta < 86400) return Math.round(delta / 3600) + " 小时前";
+    if (delta < 86400 * 30) return Math.round(delta / 86400) + " 天前";
+    const d = new Date(Number(seconds) * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+
+  function fileIcon(row) {
+    if (row.type === "dir") return "▸";
+    if (row.type === "link") return "↗";
+    const name = (row.name || "").toLowerCase();
+    if (/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/.test(name)) return "▣";
+    if (/\.(py|js|ts|go|rs|java|c|h|cpp|rb|php|sh|css|html)$/.test(name)) return "‹›";
+    if (/\.(json|ya?ml|toml|ini|conf|env)$/.test(name)) return "≡";
+    if (/\.(md|txt|log|csv)$/.test(name)) return "¶";
+    if (/\.(zip|tar|gz|xz|7z|whl)$/.test(name)) return "▤";
+    return "·";
+  }
+
+  function fileRows() {
+    // Filter first, then sort: sorting an already filtered array keeps the
+    // comparator off every keystroke's full set in the common 20-row case.
+    const needle = filesView.filter.trim().toLowerCase();
+    let rows = filesView.entries.filter((row) => !needle || row.name.toLowerCase().includes(needle));
+    const dirs = (row) => (row.type === "dir" ? 0 : 1);  // directories always float up
+    const byName = (a, b) => a.name.localeCompare(b.name, "zh-Hans-CN", { numeric: true });
+    rows.sort((a, b) => {
+      const d = dirs(a) - dirs(b);
+      if (d) return d;
+      if (filesView.sort === "size") return (b.bytes || 0) - (a.bytes || 0) || byName(a, b);
+      if (filesView.sort === "mtime") return (b.mtime || 0) - (a.mtime || 0) || byName(a, b);
+      return byName(a, b);
+    });
+    return rows;
+  }
+
+  function renderCrumbs(path) {
+    const nav = $("crumbs");
+    nav.textContent = "";
+    const parts = String(path || "/").split("/").filter(Boolean);
+    const root = el("button", "crumb", path && !path.startsWith("/workspace") && !path.startsWith("/home/sandbox") ? "/" : "/workspace");
+    root.onclick = () => browse("/workspace");
+    nav.appendChild(root);
+    if (path && path.startsWith("/home/sandbox")) {
+      const home = el("button", "crumb", "/home/sandbox");
+      home.onclick = () => browse("/home/sandbox");
+      nav.appendChild(el("span", "crumb-sep", "/"));
+      nav.appendChild(home);
+    }
+    let walk = path && path.startsWith("/home/sandbox") ? "/home/sandbox" : "/workspace";
+    const rest = path && path.startsWith("/home/sandbox")
+      ? String(path).slice("/home/sandbox".length).split("/").filter(Boolean)
+      : (String(path || "").startsWith("/workspace") ? String(path).slice("/workspace".length).split("/").filter(Boolean) : []);
+    rest.forEach((part, index) => {
+      walk = walk + "/" + part;
+      const target = walk;
+      nav.appendChild(el("span", "crumb-sep", "/"));
+      const chip = el("button", "crumb", part);
+      if (index === rest.length - 1) chip.classList.add("on");
+      chip.onclick = () => browse(target);
+      nav.appendChild(chip);
+    });
+  }
+
+  function renderFiles() {
+    const body = $("fileRows");
+    const wrap = $("fileTableWrap");
+    body.textContent = "";
+    const rows = fileRows();
+    $("fileCount").textContent = filesView.entries.length
+      ? "（" + filesView.entries.length + " 项" + (rows.length !== filesView.entries.length ? "，匹配 " + rows.length : "") + "）"
+      : "";
+    wrap.classList.toggle("empty", !rows.length);
+
+    if (!rows.length) {
+      const tr = el("tr");
+      const td = el("td", "ftable-empty", filesView.entries.length ? "没有匹配「" + filesView.filter + "」的条目" : "空目录");
+      td.colSpan = 4;
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+
+    rows.forEach((row, index) => {
+      const tr = el("tr", "ftrow");
+      if (index === filesView.active) tr.classList.add("on");
+      tr.tabIndex = 0;
+
+      const icon = el("td", "ficon", fileIcon(row));
+      tr.appendChild(icon);
+
+      const name = el("td", "fname", row.name + (row.type === "dir" ? "/" : ""));
+      tr.appendChild(name);
+
+      tr.appendChild(el("td", "fsize", row.type === "dir" ? "—" : fmtBytes(row.bytes || 0)));
+      tr.appendChild(el("td", "fwhen", fmtAge(row.mtime)));
+
+      const act = el("td", "fact");
+      if (row.type !== "dir") {
+        const get = el("button", "ghost", "下载");
+        get.onclick = (ev) => { ev.stopPropagation(); downloadRemote(joinPath(filesView.path, row.name)); };
+        act.appendChild(get);
+      }
+      if (!SHARE_MODE) {
+        const ren = el("button", "ghost f-ren", "改名");
+        ren.onclick = (ev) => { ev.stopPropagation(); renameEntry(joinPath(filesView.path, row.name)); };
+        const del = el("button", "ghost danger-text", "删除");
+        del.onclick = (ev) => { ev.stopPropagation(); removeEntry(joinPath(filesView.path, row.name), row.type); };
+        act.appendChild(ren);
+        act.appendChild(del);
+      }
+      tr.appendChild(act);
+
+      const open = () => {
+        const full = joinPath(filesView.path, row.name);
+        if (row.type === "dir") browse(full);
+        else downloadRemote(full);
+      };
+      tr.onclick = open;
+      tr.onkeydown = (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); open(); }
+        else if (ev.key === "ArrowDown") { ev.preventDefault(); focusFile(index + 1); }
+        else if (ev.key === "ArrowUp") { ev.preventDefault(); focusFile(index - 1); }
+        else if (ev.key === "Backspace") { ev.preventDefault(); browse(parentPath(filesView.path)); }
+      };
+      body.appendChild(tr);
+    });
+  }
+
+  function focusFile(index) {
+    const rows = Array.from($("fileRows").querySelectorAll("tr.ftrow"));
+    if (!rows.length) return;
+    const clamped = Math.max(0, Math.min(rows.length - 1, index));
+    filesView.active = clamped;
+    rows.forEach((row, i) => row.classList.toggle("on", i === clamped));
+    rows[clamped].focus();
+  }
+
   async function browse(path) {
     if (!state.current) return;
-    const list = $("fileList");
-    list.textContent = "加载中…";
+    const body = $("fileRows");
+    body.textContent = "";
+    const loading = el("tr");
+    const cell = el("td", "ftable-empty", "读取中…");
+    cell.colSpan = 4;
+    loading.appendChild(cell);
+    body.appendChild(loading);
     try {
-      $("lsPath").value = path;
       const res = await api(filePath(state.current.id, path) + "&list=true", { admin: !SHARE_MODE });
       $("lsOut").textContent = JSON.stringify(res);
-      list.innerHTML = "";
-      const up = el("div", "filerow", "../");
-      up.style.cssText = "padding:7px 12px;cursor:pointer;color:var(--muted)";
-      up.onclick = () => browse(path.replace(/\/[^/]+\/?$/, "") || "/");
-      list.appendChild(up);
-      (res.items || []).forEach((row) => {
-        const line = el("div", "filerow");
-        line.style.cssText = "display:flex;gap:10px;align-items:center;padding:7px 12px;cursor:pointer;border-top:1px solid var(--line);font-family:var(--mono);font-size:12px";
-        line.appendChild(el("span", "", row.type === "dir" ? "📁" : "📄"));
-        const name = el("span", "", row.name + (row.type === "dir" ? "/" : ""));
-        name.style.flex = "1";
-        line.appendChild(name);
-        line.appendChild(el("span", "", row.type === "dir" ? "" : fmtBytes(row.bytes || 0)));
-        if (!SHARE_MODE) {
-          const rename = el("button", "ghost", "改名");
-          rename.style.cssText = "padding:2px 8px;font-size:11px";
-          rename.onclick = (ev) => { ev.stopPropagation(); renameEntry(joinPath(path, row.name)); };
-          const del = el("button", "ghost", "删除");
-          del.style.cssText = "padding:2px 8px;font-size:11px;color:#f87171";
-          del.onclick = (ev) => { ev.stopPropagation(); removeEntry(joinPath(path, row.name), row.type); };
-          line.appendChild(rename);
-          line.appendChild(del);
-        }
-        line.onclick = () => {
-          const full = joinPath(path, row.name);
-          if (row.type === "dir") browse(full);
-          else { $("dlPath").value = full; downloadRemote(); }
-        };
-        list.appendChild(line);
-      });
-      if (!(res.items || []).length) list.appendChild(el("div", "hint", "（空目录）"));
+      filesView.path = res.path || path;
+      filesView.entries = res.items || [];
+      filesView.active = -1;
+      $("lsPath").value = filesView.path;
+      renderCrumbs(filesView.path);
+      renderFiles();
     } catch (err) {
-      list.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 12px">' + err.message + "</div>";
+      filesView.entries = [];
+      body.textContent = "";
+      const tr = el("tr");
+      const td = el("td", "ftable-empty err", err.message + "（点「刷新」重试，或用上面的路径框换一个目录）");
+      td.colSpan = 4;
+      tr.appendChild(td);
+      body.appendChild(tr);
+      $("fileCount").textContent = "";
     }
   }
 
-  async function listWorkspace() {
+  function gotoPath() {
     if (!state.current) return;
     browse($("lsPath").value.trim() || "/workspace");
+  }
+
+  function listWorkspace() {
+    if (!state.current) return;
+    browse(filesView.path);
   }
 
   /* ------------------------------------------------------------ share */
@@ -2690,6 +2840,10 @@
   $("btnMkdir").onclick = makeFolder;
   $("btnLs").onclick = listWorkspace;
 
+  $("btnGo").onclick = gotoPath;
+  $("lsPath").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); gotoPath(); } };
+  $("fileFilter").oninput = () => { filesView.filter = $("fileFilter").value; filesView.active = -1; renderFiles(); };
+  $("fileSort").onchange = () => { filesView.sort = $("fileSort").value; renderFiles(); };
   $("btnShare").onclick = generateShare;
   $("btnRevoke").onclick = revokeShare;
   $("btnCopy").onclick = async () => {

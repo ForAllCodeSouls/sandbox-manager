@@ -153,8 +153,8 @@ curl -X PUT "$API/api/sandboxes/$SID/files?path=/workspace/main.py" \
   -H "Authorization: Bearer $KEY" --data-binary @main.py
 # 下载（支持 Range，大文件可断点续传）
 curl -OJ "$API/api/sandboxes/$SID/files?path=/workspace/main.py" -H "Authorization: Bearer $KEY"
-# 列目录
-curl -s "$API/api/sandboxes/$SID/files?path=/workspace" -H "Authorization: Bearer $KEY" | jq .
+# 列目录（显式带 list=true；控制台的目录浏览器就吃这一份返回）
+curl -s "$API/api/sandboxes/$SID/files?path=/workspace&list=true" -H "Authorization: Bearer $KEY" | jq .
 # 新建目录 / 改名 / 删除
 curl -s -X POST "$API/api/sandboxes/$SID/files/mkdir" -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' -d '{"path":"/workspace/ui-dir"}'
@@ -163,6 +163,18 @@ curl -s -X POST "$API/api/sandboxes/$SID/files/rename" -H "Authorization: Bearer
 curl -s -X DELETE "$API/api/sandboxes/$SID/files?path=/workspace/ui-renamed" \
   -H "Authorization: Bearer $KEY"
 ```
+
+目录列举的返回长这样，`items` 里每一项的字段是**契约**（1.7.1 起控制台直接拿它渲染表格）：
+
+```json
+{"path": "/workspace",
+ "items": [{"name": "data", "type": "dir", "bytes": 0, "mtime": 1798065400},
+           {"name": "app.py", "type": "file", "bytes": 12682, "mtime": 1798065300},
+           {"name": "current", "type": "link", "bytes": 8, "mtime": 1798065200}]}
+```
+
+`type` 只有 `dir` / `file` / `link` 三种，`bytes` 与 `mtime` 都是整数（秒），目录排在文件前面。
+不存在的目录是 404，拿文件当目录列是 400；列一个目录只读这一层，不分页。
 
 边界：`..` 越界一律 400；`/`、`/workspace`、`/home/sandbox` 这类挂载根拒绝删除；单请求上传上限 `SANDBOX_MAX_TRANSFER_BYTES`（默认 32 MB）。
 

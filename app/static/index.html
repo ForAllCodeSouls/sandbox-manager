@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=181" />
+<link rel="stylesheet" href="/static/app.css?v=182" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -338,14 +338,24 @@
         </div>
       </div>
       <div class="field">
-        <label>目录</label>
-        <div class="copyline">
-          <input id="lsPath" value="/workspace" placeholder="/workspace" />
-          <button id="btnLs" class="ghost">浏览</button>
+        <label>目录 <span class="sub" id="fileCount"></span></label>
+        <nav class="crumbs" id="crumbs" aria-label="路径"></nav>
+        <div class="filebar">
+          <input id="lsPath" placeholder="/workspace/ 或 /home/sandbox/" />
+          <button id="btnGo" class="ghost">转到</button>
+          <input id="fileFilter" placeholder="过滤名字…" />
+          <select id="fileSort" title="排序">
+            <option value="name">名称</option>
+            <option value="size">大小</option>
+            <option value="mtime">修改时间</option>
+          </select>
+          <button id="btnLs" class="ghost">刷新</button>
           <button id="btnMkdir" class="ghost">新建文件夹</button>
         </div>
-        <div id="fileList" style="margin-top:10px;border:1px solid var(--line);border-radius:10px;max-height:260px;overflow:auto"></div>
-        <div class="hint">点目录进去，点文件下载。Range 下载由后端支持，大文件可断点续传。</div>
+        <div class="ftable-wrap" id="fileTableWrap">
+          <table class="ftable"><thead><tr><th class="ficon"></th><th>名称</th><th class="fsize">大小</th><th class="fwhen">修改</th><th class="fact"></th></tr></thead><tbody id="fileRows"></tbody></table>
+        </div>
+        <div class="hint" id="fileHint">点目录进去，点文件名放进「下载」框；行尾「下载」直接取。↑↓ 选，Enter 打开，Backspace 上一级。</div>
         <pre id="lsOut" style="display:none"></pre>
       </div>
     </div>
@@ -564,7 +574,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=181"></script>
+<script defer src="/static/app.js?v=182"></script>
 </body>
 </html>
 
