@@ -255,10 +255,16 @@ def main() -> None:
     r = api.get(f"/s/{token}")
     check("share page served", r.status_code == 200 and "Sandbox Console" in r.text)
 
-    raw_token = sandbox.manager.store._conn.execute(
-        "SELECT share_token FROM sandboxes WHERE id = ?", (sid,)
+    # 1.7.0 moved links into their own table so several can live at once.
+    hashed = sandbox.manager.store._conn.execute(
+        "SELECT token_hash FROM shares WHERE sandbox_id = ? ORDER BY created_at DESC", (sid,)
     ).fetchone()[0]
-    check("share token is stored hashed", str(raw_token).startswith("sha256:"), str(raw_token)[:20])
+    check("share token is stored hashed", str(hashed).startswith("sha256:"), str(hashed)[:24])
+    check("the plaintext token is nowhere in the database",
+          token not in "".join(
+              str(value) for row in sandbox.manager.store._conn.execute(
+                  "SELECT * FROM shares WHERE sandbox_id = ?", (sid,)).fetchall()
+              for value in tuple(row)), "token found in shares row")
     r = api.post(f"/api/sandboxes/{sid}/share?ttl_seconds=0&scope=read", headers=AUTH)
     ro = r.json()["token"]
     check("read-only share has no deadline", r.json()["expires_at"] is None and r.json()["scope"] == "read", r.text)
@@ -267,6 +273,60 @@ def main() -> None:
           api.post(f"/api/share/{ro}/exec", json={"command": "echo no", "timeout": 10}).status_code == 403)
     check("read-only share cannot upload",
           api.put(f"/api/share/{ro}/files", params={"path": "nope.txt"}, content=b"x").status_code == 403)
+    # --- 1.7.0: several links at once, each revocable on its own ------------
+    listed = api.get(f"/api/sandboxes/{sid}/shares", headers=AUTH).json()
+    check("the console can list issued links", listed["active"] >= 2 and len(listed["items"]) >= 2,
+          str(listed)[:240])
+    check("the listing never contains a token",
+          all("token" not in item and "url" not in item for item in listed["items"]), str(listed)[:200])
+    check("the listing carries scope, state and hint",
+          all(item["scope"] in ("read", "exec") and item["state"] in
+              ("active", "expired", "revoked") and item["hint"] for item in listed["items"]),
+          str(listed["items"])[:200])
+
+    labelled = api.post(f"/api/sandboxes/{sid}/share?scope=read&label=%E7%BB%99%E5%BC%A0%E4%B8%89",
+                        headers=AUTH).json()
+    check("a link can carry a label", labelled.get("label") == "给张三", str(labelled)[:160])
+    again = api.get(f"/api/sandboxes/{sid}/shares", headers=AUTH).json()
+    check("the label shows up in the listing",
+          any(item["label"] == "给张三" for item in again["items"]), str(again["items"])[:200])
+
+    r = api.delete(f"/api/sandboxes/{sid}/shares/{labelled['id']}", headers=AUTH)
+    check("one link can be revoked on its own", r.status_code == 204, r.text[:120])
+    check("the revoked link is dead", api.get(f"/api/share/{labelled['token']}").status_code == 404)
+    check("revoking one link leaves the others alone",
+          api.get(f"/api/share/{ro}").status_code == 200)
+    check("the revoked row stays as history",
+          any(item["id"] == labelled["id"] and item["state"] == "revoked"
+              for item in api.get(f"/api/sandboxes/{sid}/shares", headers=AUTH).json()["items"]))
+    check("revoking it twice is a 404",
+          api.delete(f"/api/sandboxes/{sid}/shares/{labelled['id']}", headers=AUTH).status_code == 404)
+    check("an unknown share id is a 404",
+          api.delete(f"/api/sandboxes/{sid}/shares/deadbeef", headers=AUTH).status_code == 404)
+    probe = api.post("/api/keys", headers=AUTH, json={"label": "share-probe", "scope": "read"}).json()
+    check("a read key cannot revoke a link",
+          api.delete(f"/api/sandboxes/{sid}/shares/{labelled['id']}",
+                     headers={"Authorization": "Bearer " + probe["key"]}).status_code == 403)
+    check("a read key cannot mint a link",
+          api.post(f"/api/sandboxes/{sid}/share",
+                   headers={"Authorization": "Bearer " + probe["key"]}).status_code == 403)
+    api.delete(f"/api/keys/{probe['id']}", headers=AUTH)
+
+    # pre-1.7.0 links lived on the sandboxes row; they must keep working and be
+    # listed (and killable) alongside the new ones.
+    sandbox.manager.store.update_share_token(sid, "legacy-token-value", None, "exec")
+    check("a legacy link still resolves", api.get("/api/share/legacy-token-value").status_code == 200)
+    legacy_list = api.get(f"/api/sandboxes/{sid}/shares", headers=AUTH).json()
+    check("the legacy link is listed as such",
+          any(item["id"] == "legacy" and item["state"] == "active" for item in legacy_list["items"]),
+          str(legacy_list["items"])[:240])
+    check("the legacy link can be revoked on its own",
+          api.delete(f"/api/sandboxes/{sid}/shares/legacy", headers=AUTH).status_code == 204)
+    check("the legacy link is dead afterwards",
+          api.get("/api/share/legacy-token-value").status_code == 404)
+    check("revoking the legacy link leaves the new ones alive",
+          api.get(f"/api/share/{ro}").status_code == 200)
+
     r = api.post(f"/api/sandboxes/{sid}/share?ttl_seconds=1", headers=AUTH)
     short = r.json()["token"]
     check("expired share is rejected once the clock passes it",
@@ -275,6 +335,9 @@ def main() -> None:
     r = api.delete(f"/api/sandboxes/{sid}/share", headers=AUTH)
     check("share revoked", r.status_code == 204)
     check("old share link is dead", api.get(f"/api/share/{token}").status_code == 404)
+    drained = api.get(f"/api/sandboxes/{sid}/shares", headers=AUTH).json()
+    check("revoke-all leaves nothing active", drained["active"] == 0, str(drained)[:200])
+    check("the read-only link died with the rest", api.get(f"/api/share/{ro}").status_code == 404)
     check("share token is not an api key",
           api.get("/api/sandboxes", headers={"X-API-Key": token}).status_code in (401, 403))
     check("share token cannot list keys",
@@ -918,6 +981,43 @@ def main() -> None:
           str(stale)[:240])
     check("the missing entry names the sandbox and its container",
           all(m["name"] and m["container_id"] for m in stale["missing"]), str(stale["missing"])[:160])
+
+    # the counts are for badges; these are what a human needs at 03:00
+    summary = sandbox.manager.last_drift() or {}
+    check("the drift summary keeps the ids of the missing sandboxes",
+          gid in (summary.get("missing_ids") or []), str(summary)[:240])
+    check("the drift summary keeps their names",
+          ghost["name"] in (summary.get("missing_names") or []), str(summary)[:240])
+    block = api.get("/api/maintenance", headers=AUTH).json().get("drift") or {}
+    check("maintenance hands the console the named victims",
+          gid in ((block.get("summary") or {}).get("missing_ids") or []), str(block)[:240])
+
+    # alert throttling: the same set of victims is one incident, a different set
+    # inside the same 30-minute window is a new one and must page immediately.
+    import app.notify as notify_mod
+    captured: list[dict] = []
+
+    class _Q:
+        def put_nowait(self, payload):
+            captured.append(payload)
+
+    old_q, old_url = notify_mod._alert_queue, config.ALERT_WEBHOOK
+    notify_mod._alert_queue = _Q()  # type: ignore[assignment]
+    config.ALERT_WEBHOOK = "http://127.0.0.1:9/hook"
+    notify_mod._last_alert.clear()
+    try:
+        notify_mod.alert("drift", dedupe_key="drift:a", missing=1)
+        notify_mod.alert("drift", dedupe_key="drift:a", missing=1)
+        notify_mod.alert("drift", dedupe_key="drift:b", missing=2)
+    finally:
+        notify_mod._alert_queue = old_q
+        config.ALERT_WEBHOOK = old_url
+        notify_mod._last_alert.clear()
+    check("the same drift set stays throttled", len(captured) == 2, str(captured))
+    check("a different drift set pages immediately",
+          [item["missing"] for item in captured] == [1, 2], str(captured))
+    check("the dedupe key never leaks into the payload",
+          all("dedupe_key" not in item for item in captured), str(captured)[:200])
     check("a dry run leaves the row alone",
           any(row["id"] == gid for row in api.get("/api/sandboxes", headers=AUTH).json()))
 

@@ -826,10 +826,21 @@
     const s = block.summary;
     if (!s) return "还没扫过（每 " + Math.round((block.check_seconds || 0) / 60) + " 分钟自动扫一次）";
     if (!s.drifted) return s.repaired ? "已修复 · 看护 " + s.sandboxes + " 个沙箱" : "一致 · 看护 " + s.sandboxes + " 个沙箱";
+    // The GC summary stores counts (`missing: 1`), older builds stored arrays.
+    // Reading `.length` off a number is undefined, so the line used to degrade
+    // into a bare "漂移：" — accept both shapes, and name up to three victims
+    // because "1 个容器不见了" does not tell anyone which one to look at.
+    const count = (value) => (Array.isArray(value) ? value.length : value || 0);
+    const label = (names) => {
+      const list = (names || []).filter(Boolean);
+      if (!list.length) return "";
+      return "（" + list.slice(0, 3).join("、") + (list.length > 3 ? " 等 " + list.length + " 个" : "") + "）";
+    };
     const bits = [];
-    if (s.missing && s.missing.length) bits.push(s.missing.length + " 个沙箱的容器不见了");
-    if (s.orphan_containers && s.orphan_containers.length) bits.push(s.orphan_containers.length + " 个无主容器");
-    if (s.orphan_volumes && s.orphan_volumes.length) bits.push(s.orphan_volumes.length + " 个无主卷");
+    if (count(s.missing)) bits.push(count(s.missing) + " 个沙箱的容器不见了" + label(s.missing_names));
+    if (count(s.orphan_containers)) bits.push(count(s.orphan_containers) + " 个无主容器" + label(s.orphan_container_names));
+    if (count(s.orphan_volumes)) bits.push(count(s.orphan_volumes) + " 个无主卷" + label(s.orphan_volume_names));
+    if (!bits.length) bits.push("计数对不上，点「自检漂移」看明细");
     return "漂移：" + bits.join(" · ") + (block.autorepair ? "（自动修复已开）" : "（未自动修复）");
   }
 
@@ -1558,32 +1569,136 @@
   }
 
   /* ------------------------------------------------------------ share */
+  // 1.7.0: one sandbox can hold several links. The token is stored hashed, so
+  // this panel shows *which* links exist and lets you kill one; the full URL
+  // only ever appears in #shareUrl right after minting it.
+  const SHARE_STATE = {
+    active: { text: "有效", cls: "done" },
+    expired: { text: "已过期", cls: "queued" },
+    revoked: { text: "已撤销", cls: "failed" },
+  };
+
+  function stamp(seconds) {
+    if (!seconds) return "—";
+    const d = new Date(seconds * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    const time = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    const day = pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    // A 390px phone cannot hold "2026-12-24 08:36" five times over; the year is
+    // the part nobody re-reads when deciding whether to revoke.
+    if (window.matchMedia && window.matchMedia("(max-width: 720px)").matches) {
+      return day + " " + time;
+    }
+    return d.getFullYear() + "-" + day + " " + time;
+  }
+
   function openShare(item) {
     state.current = item;
     $("shareSub").textContent = item.name;
-    $("shareUrl").value = item.share_token
-      ? location.origin + "/s/" + item.share_token
-      : "";
+    $("shareUrl").value = "";
+    $("shareLabel").value = "";
     open("ovShare");
+    loadShares();
+  }
+
+  function shareRow(link) {
+    const tr = el("tr");
+    const badge = SHARE_STATE[link.state] || SHARE_STATE.active;
+    if (link.state !== "active") tr.className = "dead";
+    tr.appendChild(el("td", "", link.label || (link.state === "active" ? "（没写备注）" : "—")));
+    const scope = el("td", "name", link.scope === "read" ? "read" : "exec");
+    tr.appendChild(scope);
+    tr.appendChild(el("td", "when", link.created_at ? stamp(link.created_at) : "—"));
+    tr.appendChild(el("td", "when", link.expires_at ? stamp(link.expires_at) : "不过期"));
+    const cell = el("td");
+    cell.appendChild(el("span", "state-tag " + badge.cls, badge.text));
+    tr.appendChild(cell);
+    const act = el("td");
+    if (link.state === "active") {
+      const kill = el("button", "ghost", "撤销");
+      kill.onclick = () => revokeShareLink(link);
+      act.appendChild(kill);
+    }
+    tr.appendChild(act);
+    return tr;
+  }
+
+  async function loadShares() {
+    const table = $("shareTable");
+    const body = table.querySelector("tbody");
+    body.textContent = "";
+    try {
+      const payload = await api("/api/sandboxes/" + state.current.id + "/shares");
+      const items = payload.items || [];
+      $("shareCount").textContent = items.length
+        ? "（" + payload.active + " 条有效 / 共 " + items.length + " 条）"
+        : "";
+      if (!items.length) {
+        const row = el("tr");
+        const cell = el("td", "hint", "还没有发过链接");
+        cell.colSpan = 6;
+        row.appendChild(cell);
+        body.appendChild(row);
+        return;
+      }
+      items.forEach((link) => body.appendChild(shareRow(link)));
+    } catch (err) {
+      body.textContent = "";
+      const row = el("tr");
+      const cell = el("td", "hint", err.message);
+      cell.colSpan = 6;
+      row.appendChild(cell);
+      body.appendChild(row);
+    }
   }
 
   async function generateShare() {
     const btn = $("btnShare");
     btn.disabled = true;
     try {
-      const result = await api("/api/sandboxes/" + state.current.id + "/share", { method: "POST" });
+      const scope = $("shareScope").value;
+      const ttl = $("shareTtl").value;
+      const label = $("shareLabel").value.trim();
+      const query = "?ttl_seconds=" + encodeURIComponent(ttl) +
+        "&scope=" + encodeURIComponent(scope) +
+        (label ? "&label=" + encodeURIComponent(label) : "");
+      const result = await api("/api/sandboxes/" + state.current.id + "/share" + query, { method: "POST" });
       $("shareUrl").value = result.url;
-      toast("分享链接已生成", "ok");
+      $("shareLabel").value = "";
+      toast("链接已生成，关掉弹窗就取不回来了", "ok");
+      await loadShares();
       await loadList(true);
     } catch (err) { toast(err.message, "err"); }
     finally { btn.disabled = false; }
   }
 
+  async function revokeShareLink(link) {
+    const ok = await askConfirm(
+      "撤销这条链接？备注：" + (link.label || "（没写备注）") + "，范围 " + link.scope +
+        (link.expires_at ? "，原本 " + stamp(link.expires_at) + " 到期" : "，原本不过期") +
+        "。撤销后拿到它的人立刻失效，其他链接照常可用。",
+      "撤销这一条"
+    );
+    if (!ok) return;
+    try {
+      await api("/api/sandboxes/" + state.current.id + "/shares/" + link.id, { method: "DELETE" });
+      toast("已撤销这一条", "ok");
+      await loadShares();
+      await loadList(true);
+    } catch (err) { toast(err.message, "err"); }
+  }
+
   async function revokeShare() {
+    const ok = await askConfirm(
+      "这个沙箱发出的每一条链接都会立刻失效，包括 1.7.0 之前的旧链接。只想停掉一条就点那一行的「撤销」。",
+      "全部撤销"
+    );
+    if (!ok) return;
     try {
       await api("/api/sandboxes/" + state.current.id + "/share", { method: "DELETE" });
       $("shareUrl").value = "";
-      toast("已撤销，旧链接立即失效", "ok");
+      toast("全部链接已失效", "ok");
+      await loadShares();
       await loadList(true);
     } catch (err) { toast(err.message, "err"); }
   }

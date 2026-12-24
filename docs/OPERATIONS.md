@@ -188,6 +188,8 @@ curl -s "http://IP:55221/api/sandboxes/$NEW/files?path=marker.txt" -H "Authoriza
 | 备份 verify 报哈希不符 | 文件被改/传坏 | 重新打一份，别用这份 |
 | `readyz` 503 | `GET /api/logs` | DB 锁、卷权限、docker socket 不可用 |
 | 沙箱列表里有，但 exec/file 全 404 | `POST /api/maintenance/reconcile` | 容器被人删了（漂移），见 7.1 |
+| 分享链接报 404 但没过期 | `GET /api/sandboxes/{id}/shares` 看 `state` | 被人撤了（`revoked`），或者沙箱已删 |
+| 分享链接报 410 | 同上，看 `expires_at` | 过期了；重发一条，别把 TTL 设成 0 |
 
 ### 7.1 exec 一直 404，但沙箱明明在列表里
 
@@ -211,13 +213,60 @@ curl -s -X POST "$API/api/maintenance/reconcile?repair=true" -H "Authorization: 
 
 想让它自己发现：`SANDBOX_DRIFT_CHECK=300`（默认，秒）会在 GC 循环里每 5 分钟对账一次，发现漂移就往告警 webhook 发一条。`SANDBOX_DRIFT_AUTOREPAIR=true` 才会自动修——默认关，因为修 = 删数据。
 
-`/metrics` 里的 `sandbox_manager_drift_*` 读的是上次巡检结果，不会拖慢 scrape。
+这条告警（1.7.0 起）不只报数，还报**是谁**：
+
+```json
+{
+  "ts": 1798072785, "iso": "2026-12-24T00:39:45Z", "node": "local",
+  "event": "drift",
+  "sandboxes": 7,
+  "missing": 1,
+  "orphan_containers": 0,
+  "orphan_volumes": 1,
+  "missing_ids": ["0060d47719c2"],
+  "missing_names": ["sbx-0060d477-0060"],
+  "orphan_container_names": [],
+  "orphan_volume_names": ["sbx-aaaa1111-vol"],
+  "repaired": false
+}
+```
+
+字段含义：`missing` / `orphan_*` 是**总数**（给 Grafana 画图、给抑制规则用），带 `_ids` / `_names` 的数组是**样本，最多 5 条**（给手机上看告警的人直接认出是哪台）。样本截断不会影响总数。
+
+去重不再按「事件名 30 分钟一次」，而是按**这一批受害者**：同一个沙箱缺容器只通知一次；30 分钟窗口里又少了第二个沙箱，那是新事故，立刻再发一条。这样既不会被同一台机器刷屏，也不会把新故障压掉。
+
+`/metrics` 里的 `sandbox_manager_drift_*` 读的是上次巡检结果（含 `missing_ids` 样本，只用于控制台展示，不进 Prometheus 标签——标签会炸基数），不会拖慢 scrape。
 
 抓 traceback 的神器：
 
 ```bash
 curl -s "$API/api/logs?tail=120" -H "Authorization: Bearer $KEY" | jq -r .text | tail -40
 ```
+
+### 7.1b 分享链接泄漏了怎么办（1.7.0 起）
+
+**先撤，再查，最后决定要不要重建沙箱。** 三条命令按顺序：
+
+```bash
+API=http://127.0.0.1:55221; SID=sbx_xxx
+
+# 1) 看现在有哪几条、谁撤的、什么时候发的
+curl -s "$API/api/sandboxes/$SID/shares" -H "Authorization: Bearer $KEY" | jq .
+
+# 2) 只废漏出去的那条（id 从上面拿），别人手上的照常能用
+curl -s -X DELETE "$API/api/sandboxes/$SID/shares/1a2b3c4d" -H "Authorization: Bearer $KEY"
+
+# 3) 拿不准是哪条、或者已经乱了：全撤
+curl -s -X DELETE "$API/api/sandboxes/$SID/share" -H "Authorization: Bearer $KEY"
+```
+
+撤完立刻做三件事：
+
+1. `GET /api/sandboxes/$SID` 看 `last_activity`——如果在泄漏窗口里有人用过，把它当成「别人进过这台机器」处理：`sbx snap $SID --label before-incident` 留证，再决定重建。
+2. `GET /api/audit?actor=&status=4xx` 看不出分享调用（审计只记 `/api/*`，`/api/share/*` 也在里面，但 actor 是 `share`），按时间段扫一遍异常。
+3. 沙箱里可能有落地的凭据（git token、云 key）：**换掉，而不是删掉**。撤链接只是关门，不清理屋子。
+
+注意：库里只有哈希，所以**撤销之后无法再展示这条链接**——不需要它，也别想 `jq` 出来。要重新给同一个人，就 `POST .../share?...&label=for-alice` 发一条新的。
 
 ### 7.2 下载文件报 400「resolves to …, outside /workspace and /home/sandbox」
 
@@ -252,6 +301,7 @@ docker exec -u sandbox <容器名> rm /workspace/out
 - [ ] 按需限制来源 IP，或只在内网/VPN 暴露
 - [ ] `SANDBOX_HARDEN_EGRESS=true`（默认），确认沙箱访问不到宿主和内网
 - [ ] 跑一次 `GET /api/audit/verify`，`ok=true`
+- [ ] 过一遍所有沙箱的分享链接：`GET /api/sandboxes/{id}/shares`，`active` 但不该存在的全撤掉
 - [ ] `docker images` 没有堆几十个旧 tag
 - [ ] 备份能下载、能过 `verify`
 - [ ] `pip-audit` / Trivy 的 CI 结果是绿的（仓库 Actions 里看）

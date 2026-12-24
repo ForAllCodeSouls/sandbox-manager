@@ -436,7 +436,7 @@ curl -s -X POST $API/api/sandboxes \
 
 列表刷新是**增量**的：服务端给 `/api/sandboxes` 和 `/api/jobs` 都带 `ETag`，内容没变就回 `304`（空响应体）；变了也只重建那一张卡片的 DOM，没变过的卡片连节点都不换。所以轮询不会再把你正在点的按钮、滚动位置和键盘焦点弄丢，也不会把整页闪一下。
 
-分享链接长这样：`http://<host>:55221/s/<token>`。对方打开是**分享模式**：只能执行命令和读写文件，看不到私钥、不能删、不能续期、不能新建。重新生成会让旧链接立即失效。
+分享链接长这样：`http://<host>:55221/s/<token>`。对方打开是**分享模式**：只能执行命令和读写文件，看不到私钥、不能删、不能续期、不能新建。「分享」弹窗里是一张表：已发出的每条链接的备注、范围、创建/到期时间、状态，可以在选范围（read/exec）、有效期（1 小时 / 1 天 / 7 天 / 不过期）和备注之后「生成链接」，也可以对某一行点「撤销」——只废那一条，别人的不受影响。链接只存哈希，所以完整地址只在你点「生成链接」的那一刻出现在输入框里。
 
 ### 5.1 键盘与命令面板
 
@@ -549,7 +549,7 @@ curl -s -X POST $API/api/sandboxes \
 | `SANDBOX_AUDIT_ENABLED` | `true` | 每个 `/api/*` 调用的审计行 |
 | `SANDBOX_AUDIT_JSONL` | `/data/audit.jsonl` | 审计 JSONL 落盘，32 MiB 滚动 |
 | `SANDBOX_AUDIT_SINK` | 空 | 审计批量外发（POST `{"items":[...]}`） |
-| `SANDBOX_ALERT_WEBHOOK` | 空 | 告警推送（磁盘、停机、过期、冻结），同类事件 30 分钟一次 |
+| `SANDBOX_ALERT_WEBHOOK` | 空 | 告警推送（磁盘、停机、过期、冻结、漂移），同类事件 30 分钟一次；漂移按「这一批受害者」去重，并带上沙箱 id/名称样本 |
 | `SANDBOX_AUDIT_LIMIT` / `SANDBOX_AUDIT_JSONL_MAX_BYTES` | `20000` / `32 MiB` | sqlite 审计保留行数 / JSONL 滚动大小 |
 | `SANDBOX_DISK_WARN_PERCENT` | `80` | 磁盘水位告警线 |
 | `SANDBOX_IDLE_STOP` | `true` | 长时间无操作原地 `stop` |
@@ -858,20 +858,37 @@ curl -s "$API/api/metrics/history?points=60" -H "Authorization: Bearer $KEY" | j
 
 ### 8.6 分享链接
 
+一个沙箱可以同时发好几条链接（一人一条、一张工单一条），各自独立撤销——撤掉张三那条，李四那条照常能用。
+
 ```bash
-# 只读、24 小时
-curl -s -X POST "$API/api/sandboxes/<id>/share?ttl_seconds=86400&scope=read" \
-  -H "Authorization: Bearer $KEY"
+# 1) 发一条：只读、24 小时、带备注
+curl -s -X POST "$API/api/sandboxes/<id>/share?ttl_seconds=86400&scope=read&label=for-alice" \
+  -H "Authorization: Bearer $KEY" | jq .
+# {"id":"1a2b3c4d","token":"...","hint":"Xy7pQ2mN","scope":"read","label":"for-alice",
+#  "expires_at":1798065655,"url":"http://host:55221/s/...","scope_note":"read-only: ..."}
 
-# 可执行、2 小时
-curl -s -X POST "$API/api/sandboxes/<id>/share?ttl_seconds=7200&scope=exec" \
-  -H "Authorization: Bearer $KEY"
+# 2) 看看发过哪些（永远不含 token 本身）
+curl -s $API/api/sandboxes/<id>/shares -H "Authorization: Bearer $KEY" | jq .
+# {"items":[{"id":"1a2b3c4d","hint":"Xy7pQ2mN","scope":"read","label":"for-alice",
+#            "created_at":1798062055,"expires_at":1798065655,"revoked_at":null,
+#            "created_by":"bootstrap","state":"active"}],
+#  "active":1,"note":"tokens are stored hashed: a link can be revoked but not re-printed"}
 
-# 撤销
+# 3) 只撤这一条
+curl -s -X DELETE $API/api/sandboxes/<id>/shares/1a2b3c4d -H "Authorization: Bearer $KEY"
+
+# 4) 慌的时候：全撤（连 1.7.0 之前那条老的也一起）
 curl -s -X DELETE $API/api/sandboxes/<id>/share -H "Authorization: Bearer $KEY"
 ```
 
-对方拿到 `http://<host>:55221/s/<token>` 就能用，过期返回 410，只读调 exec 返回 403。
+要点：
+
+- **库里只有哈希**（`sha256:` + `token_hint` 前 8 位），所以链接只在生成那一刻出现一次；关掉控制台的「分享」弹窗就再也拿不回来——弄丢就撤掉重发一条。这不是限制，是设计：数据库泄漏也不等于 shell 泄漏。
+- `state` 只有三种：`active` / `expired` / `revoked`。撤销的行**不会删**，控制台里留着「谁在什么时候撤的」，30 天后由 GC 清掉。
+- 过期返回 `410`，撤销返回 `404`（撤销后连「这个沙箱存在」都不告诉你），只读链接调 exec / 上传返回 `403`。
+- 删沙箱会连带删掉它的所有链接，不会留下指向空物的凭证。
+- 1.7.0 之前发的那一条仍然有效，在列表里显示为 `id: "legacy"`，可以单独撤销（`DELETE /api/sandboxes/<id>/shares/legacy`）。
+- 命令行：`sbx share <id> --ttl 2h --scope read --label for-alice`、`sbx shares <id>`、`sbx unshare <id> --share <id>` / `--all`。
 
 ### 8.7 备份与维护
 
@@ -1176,7 +1193,7 @@ python scripts/footprint.py    # 体积/内存实测（wheels、import、峰值 
 
 依赖改动后要重新生成锁：`pip-compile --generate-hashes -o requirements.lock requirements.txt`（S3 额外包装在 `requirements-s3.lock`，默认镜像带 boto3，`docker build --build-arg MANAGER_WITH_S3=0` 可出精简版且不再支持 S3 快照）。
 
-测试覆盖 376 项断言：鉴权与 scope、吊销即失效、分享 token 冒充 API key 被拒、创建参数加固（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/超时、上传下载与路径穿越（含容器内符号链接指向 `/etc` 被 400 拒）、文件新建/改名/删除（含拒绝删根）、分享发放/执行/撤销/过期、只读分享不能 exec 也不能上传、TTL 回收、模板白名单、`/metrics`、stats、快照打点→改动→回滚、块备份轮转与哈希校验、限流、jobs 持久化与背压、任务续跑与重试、私钥加密、CSV 公式转义、上传拖尾与 Range、反代凭据剥离与体积上限、备份下载与容量上限、审计哈希链、按 key 用量聚合（含吊销后仍保留历史、未来时间窗为空、只读 key 403）、漂移自检与修复、标签与备注过滤。
+测试覆盖 403 项断言：鉴权与 scope、吊销即失效、分享 token 冒充 API key 被拒、创建参数加固（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/超时、上传下载与路径穿越（含容器内符号链接指向 `/etc` 被 400 拒）、文件新建/改名/删除（含拒绝删根）、分享发放/执行/撤销/过期、多链接并存与单独撤销、旧版单链接兼容、token 不落明文、只读分享不能 exec 也不能上传、TTL 回收、模板白名单、`/metrics`、stats、快照打点→改动→回滚、块备份轮转与哈希校验、限流、jobs 持久化与背压、任务续跑与重试、私钥加密、CSV 公式转义、上传拖尾与 Range、反代凭据剥离与体积上限、备份下载与容量上限、审计哈希链、按 key 用量聚合（含吊销后仍保留历史、未来时间窗为空、只读 key 403）、漂移自检与修复（摘要保留缺失沙箱的 id/名称）、告警按受害者集合去重、标签与备注过滤。
 
 除主 e2e 之外还有两份专项用例：`tests/test_job_resume.py`（16 项，任务队列崩溃后续跑）、
 `tests/test_path_guard.py`（20 项，文件 API 的路径守卫，纯逻辑、不需要 docker）。
@@ -1188,7 +1205,7 @@ python scripts/footprint.py    # 体积/内存实测（wheels、import、峰值 
 make smoke
 ```
 
-CI 在 `.github/workflows/build.yml`：push 到 `main` 先跑测试（ruff + pyright 提示 + pip-audit + 376 项 e2e + 16 项续跑 + 20 项路径守卫），再 buildx 出 `linux/amd64` + `linux/arm64` 两个镜像推 GHCR（`:latest`、`:短sha`、`:分支名`），最后对构建出的 manager / runtime 镜像跑一遍 Trivy 镜像扫描。也可以在 Actions 页手动 `workflow_dispatch`。
+CI 在 `.github/workflows/build.yml`：push 到 `main` 先跑测试（ruff + pyright 提示 + pip-audit + 403 项 e2e + 16 项续跑 + 20 项路径守卫），再 buildx 出 `linux/amd64` + `linux/arm64` 两个镜像推 GHCR（`:latest`、`:短sha`、`:分支名`），最后对构建出的 manager / runtime 镜像跑一遍 Trivy 镜像扫描。也可以在 Actions 页手动 `workflow_dispatch`。
 
 **发版流程（维护者）**：改 `app/` → 本地 `make test` → `git push` → 等 Actions 绿 → 服务器 `POST /api/update {"restart":true}` → `GET /api/info` 看 `version`。
 
@@ -1302,7 +1319,7 @@ curl -s -X POST "$API/api/sandboxes/$SID/share?scope=read&ttl_seconds=7200" \
   -H "Authorization: Bearer $APIKEY" | jq -r .url
 ```
 
-链接长得像 `http://服务器:55221/s/<token>`。用完 `DELETE /api/sandboxes/$SID/share` 立刻失效；不想留沙箱就整个销毁。
+链接长得像 `http://服务器:55221/s/<token>`。用完 `DELETE /api/sandboxes/$SID/share` 立刻全部失效（只想撤一条就 `DELETE /api/sandboxes/$SID/shares/<share-id>`）；不想留沙箱就整个销毁。
 
 ### A.4 在 GitHub Actions 里用
 

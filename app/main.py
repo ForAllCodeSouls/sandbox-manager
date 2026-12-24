@@ -144,7 +144,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.6.8",
+    version="1.7.0",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -469,8 +469,10 @@ _ENDPOINT_HINTS = {
     "PUT /api/sandboxes/{id}/files?path=": "upload a file (raw body)",
     "GET /api/sandboxes/{id}/files?path=": "download a file / list a directory",
     "POST /api/sandboxes/{id}/renew": "extend the lifetime",
-    "POST /api/sandboxes/{id}/share": "issue a read/exec share link",
-    "DELETE /api/sandboxes/{id}/share": "revoke the share link",
+    "POST /api/sandboxes/{id}/share": "issue one more read/exec share link",
+    "GET /api/sandboxes/{id}/shares": "links this sandbox issued (no tokens)",
+    "DELETE /api/sandboxes/{id}/shares/{share}": "revoke one link",
+    "DELETE /api/sandboxes/{id}/share": "revoke every link at once",
     "DELETE /api/sandboxes/{id}": "destroy the sandbox and its volumes",
     "GET /api/sandboxes/{id}/snapshots": "list snapshots of a sandbox",
     "POST /api/sandboxes/{id}/snapshots": "tar both volumes now",
@@ -567,7 +569,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.6.8",
+        "version": "1.7.0",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1033,8 +1035,11 @@ def create_share(
     request: Request,
     ttl_seconds: int = Query(default=86400, ge=0, description="0 = no expiry"),
     scope: str = Query(default="exec", pattern="^(read|exec)$"),
+    label: Optional[str] = Query(default=None, max_length=64, description="why this link exists"),
+    who: Principal = Depends(require_write),
 ) -> dict:
-    share = manager.rotate_share(sid, ttl_seconds, scope)
+    """Mint one more link. Issuing does not invalidate the links already out."""
+    share = manager.rotate_share(sid, ttl_seconds, scope, label=label, actor=who.label)
     base = str(request.base_url).rstrip("/")
     share["path"] = f"/s/{share['token']}"
     share["url"] = f"{base}/s/{share['token']}"
@@ -1046,8 +1051,30 @@ def create_share(
     return share
 
 
+@app.get("/api/sandboxes/{sid}/shares", dependencies=[Depends(require_read)])
+def list_shares(sid: str) -> dict:
+    """The links this sandbox has issued. Never contains a usable token."""
+    items = manager.shares(sid)
+    return {
+        "items": items,
+        "active": sum(1 for item in items if item["state"] == "active"),
+        "note": "tokens are stored hashed: a link can be revoked but not re-printed",
+    }
+
+
+@app.delete(
+    "/api/sandboxes/{sid}/shares/{share_id}", status_code=204,
+    dependencies=[Depends(require_write)],
+)
+def revoke_share_link(sid: str, share_id: str) -> Response:
+    if not manager.revoke_share_link(sid, share_id):
+        raise HTTPException(status_code=404, detail="no such active share link")
+    return Response(status_code=204)
+
+
 @app.delete("/api/sandboxes/{sid}/share", status_code=204, dependencies=[Depends(require_write)])
 def revoke_share(sid: str) -> Response:
+    """Kill every link at once, including ones minted before 1.7.0."""
     manager.revoke_share(sid)
     return Response(status_code=204)
 

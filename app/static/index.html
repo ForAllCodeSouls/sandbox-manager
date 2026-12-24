@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=179" />
+<link rel="stylesheet" href="/static/app.css?v=181" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -358,20 +358,36 @@
     <div class="modal-head"><h2>分享</h2><span class="sub" id="shareSub"></span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <div class="field">
-        <label>分享链接</label>
+        <label>新链接（只在生成的这一刻显示完整地址）</label>
         <div class="copyline">
           <input id="shareUrl" readonly placeholder="点「生成链接」" />
           <button id="btnCopy" class="ghost">复制</button>
         </div>
-        <div class="hint">拿到链接的人可以执行命令、读写文件，但不能删除或续期沙箱；重新生成会让旧链接立即失效。</div>
+        <div class="share-mint">
+          <select id="shareScope" title="权限范围">
+            <option value="exec">exec：执行 + 读写文件</option>
+            <option value="read">read：只看信息 + 下载</option>
+          </select>
+          <select id="shareTtl" title="有效期">
+            <option value="3600">1 小时</option>
+            <option value="86400" selected>1 天</option>
+            <option value="604800">7 天</option>
+            <option value="0">不过期</option>
+          </select>
+          <input id="shareLabel" maxlength="64" placeholder="给谁看的（可选）" />
+        </div>
+        <div class="hint">链接只存哈希，关掉弹窗后就再也拿不回原文——弄丢了就撤掉重发一条。</div>
       </div>
-      <dl class="kv">
-        <dt>权限范围</dt><dd>exec / 文件读写</dd>
-        <dt>不可操作</dt><dd>删除、续期、读取 SSH 私钥</dd>
-      </dl>
+      <div class="field">
+        <label>已发出的链接 <span id="shareCount" class="sub"></span></label>
+        <div class="stat-table-wrap"><table id="shareTable" class="stat-table">
+          <thead><tr><th>备注</th><th>范围</th><th>创建</th><th>到期</th><th>状态</th><th></th></tr></thead>
+          <tbody><tr><td colspan="6" class="hint">读取中…</td></tr></tbody>
+        </table></div>
+      </div>
     </div>
     <div class="modal-foot">
-      <button id="btnRevoke" class="danger">撤销链接</button>
+      <button id="btnRevoke" class="danger">全部撤销</button>
       <button id="btnShare" class="primary">生成链接</button>
     </div>
   </div>
@@ -548,6 +564,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=179"></script>
+<script defer src="/static/app.js?v=181"></script>
 </body>
 </html>
+

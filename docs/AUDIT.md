@@ -6,7 +6,7 @@
 审计范围：`app/`（FastAPI 后端）、`app/static/`（原生前端）、`scripts/sandboxctl.py`、`tests/`、
 `docker-compose.yml` / `compose.dockge.yaml` / `app/compose.template.yaml`。
 
-最近一次审计：1.6.8（第十四批）。工作方式：逐文件读实现 + 对每条假设写一个能失败的用例，
+最近一次审计：1.7.0（第十五批）。工作方式：逐文件读实现 + 对每条假设写一个能失败的用例，
 而不是只看 lint 输出。
 
 ---
@@ -98,8 +98,10 @@ docker exec -u sandbox <容器名> rm /workspace/out
 | --- | --- | --- | --- |
 | A-01 | 中 | 已确认安全 | 作用域是粗粒度三级，`write` 不隐含 `admin` |
 | A-02 | 中 | 已确认安全 | 会话 cookie 是 HttpOnly + 12h TTL，退出即删 |
-| A-03 | 低 | 开放 | 分享链接一旦泄漏只能等过期，没有按链接撤销 |
+| A-03 | 低 | 已修（1.7.0） | 分享链接一旦泄漏只能等过期，没法按链接撤销 |
 | A-04 | 低 | 已确认安全 | `/api/usage` 按 `key_id` 聚合，`key_id` 不在哈希链覆盖范围内 |
+| A-05 | 中 | 已确认安全 | 1.7.0 的 `shares` 表：只存哈希、撤销行保留 30 天、删沙箱级联删链接 |
+| A-06 | 低 | 已确认安全 | `shares.label` 是自由文本，进表格一律 `textContent`，不进 URL 也不进日志模板 |
 
 `scope_allows()` 用 rank 表（`read`=1、`write`=2、`admin`=3，未知作用域 rank 0 直接拒绝），
 `PATCH /api/sandboxes/{sid}` 落在 `require_write`，删除 / 发 key / 升级落在 `require_admin`。
@@ -114,9 +116,26 @@ A-04 的具体内容：1.6.8 给审计表加了 `key_id` 列（每 key 用量面
 准入判断。复核：`GET /api/audit/verify` 仍 `ok`，且同一个 key 的 `actor` 与 `key_id` 在
 `GET /api/audit?actor=` 里始终成对出现。
 
-A-03 是设计取舍：分享链接当前是「签名 token + 过期时间」，无状态、不需要查库，
-好处是重启不失联，坏处是不能单独撤销某一个。真要做撤销表，代价是每次分享请求多一次查询，
-且要把 token 的 `jti` 纳入库；这不是当前阶段的瓶颈，记在 `docs/ROADMAP.md` 的 P2。
+A-03 原本是设计取舍：老实现里分享链接是「单 token + 过期时间」，一个沙箱只能有一条，
+撤 = 换，换了就把所有人挡在门外。1.7.0 改成一张 `shares` 表，一行一条链接：
+
+- **只存哈希**：`token_hash = sha256(token)`，另存 `token_hint`（前 8 位）只为让两行能被人区分。
+  代价是链接不可二次展示（控制台弹窗里明写了「关掉就取不回来」），收益是库泄漏 ≠ shell 泄漏。
+- **撤销是写 `revoked_at`，不是删行**：`GET /api/sandboxes/{id}/shares` 因此能回答「谁在什么时候撤的」。
+  行在 30 天后由 GC 清（`store.purge_share_links`），避免小表长期膨胀。
+- **删沙箱级联删链接**（`store.delete` 里一条 `DELETE FROM shares WHERE sandbox_id = ?`），
+  不留「指向已删沙箱的凭证」这种尴尬状态。
+- **老链接不迁移**：1.7.0 之前那条还躺在 `sandboxes.share_token` 上，`find_by_share()` 先查新表、
+  再回落到老列，列表里显示 `id: "legacy"`，可以单独撤。这样升级那一刻不会把正在用的链接打断。
+- **一次查询的代价**：每次 `/api/share/*` 多一次 `token_hash` 唯一索引查找（SQLite，微秒级），
+  换来的是可撤销。这条比「每次请求验签」更便宜。
+
+A-05 的残余风险：能直接改库的人可以把某条 `revoked_at` 清空，让撤销失效。这与「能改库的人
+能改一切」是同一类风险，本项目的信任边界是数据库文件本身（0600、在 `/data` 卷里），
+所以评估为「已确认安全」，但写在这里，免得以后误以为撤销是密码学保证。
+
+A-06：`label` 最长 64 字符，只做展示。写入路径是 `POST .../share?label=`（Pydantic 校验长度），
+读取路径是控制台 `el("td", "", link.label)`，全程 `textContent`，没有拼进 HTML 或 URL。
 
 ---
 
