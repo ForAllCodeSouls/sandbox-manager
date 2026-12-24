@@ -286,6 +286,14 @@ class SandboxManager:
         # the UI: "执行中" alone gives no sense of whether a box has been busy
         # for eight seconds or forty minutes. Same lifetime as _busy_until.
         self._busy_meta: dict[str, dict] = {}
+
+        # Sandbox ids whose container and volumes already exist but whose row is
+        # not in the store yet. `create` spends a second or two between
+        # `volumes.create` and `store.insert`, and during that window everything
+        # wears our label with an owner no row claims: exactly what the orphan
+        # sweeps call garbage. Autorepair runs on a timer, so without this set it
+        # would delete the sandbox a user is still waiting for.
+        self._creating: set[str] = set()
         self._term_lock = threading.Lock()
         self._prune_lock = threading.Lock()
         # One pull per tag per window: twenty concurrent creates must not turn
@@ -353,8 +361,12 @@ class SandboxManager:
                 log.exception("reconcile: docker error for %s", record["id"])
 
     def _sweep_orphan_containers(self) -> None:
-        """Containers created by us but with no DB row (crash between create and insert)."""
-        live_ids = {r["id"] for r in self.store.list()}
+        """Containers created by us but with no DB row (crash between create and insert).
+
+        "No row" is not the same as "garbage": a create that is still running has
+        a container with no row for a second or two (see `_creating`).
+        """
+        live_ids = self._live_ids()
         try:
             containers = self.client.containers.list(
                 all=True, filters={"label": f"{MANAGED_LABEL}=true"}
@@ -372,7 +384,7 @@ class SandboxManager:
                     log.warning("could not remove orphan container %s", container.name)
 
     def _sweep_orphan_volumes(self) -> None:
-        live_ids = {r["id"] for r in self.store.list()}
+        live_ids = self._live_ids()
         try:
             volumes = self.client.volumes.list(filters={"label": f"{MANAGED_LABEL}=true"})
         except ENGINE_ERRORS:
@@ -588,6 +600,22 @@ class SandboxManager:
     def _has_terminal(self, sid: str) -> bool:
         with self._term_lock:
             return self._terminals.get(sid, 0) > 0
+
+    def _claim_creation(self, sid: str) -> None:
+        """Mark a sid as being built, so the orphan sweeps look past it."""
+        with self._term_lock:
+            self._creating.add(sid)
+
+    def _release_creation(self, sid: str) -> None:
+        with self._term_lock:
+            self._creating.discard(sid)
+
+    def _live_ids(self) -> set[str]:
+        """Ids the sweeps must leave alone: rows, plus rows still being written."""
+        with self._term_lock:
+            building = set(self._creating)
+        return {r["id"] for r in self.store.list()} | building
+
 
     def _busy_mark(self, sid: str, seconds: float, kind: str = "exec") -> None:
         """Keep the idle sweep away while a long call works on this sandbox.
@@ -913,69 +941,76 @@ class SandboxManager:
             "SANDBOX_AUTHORIZED_KEYS": public_key or "",
         }
 
-        for vol_name in (home_volume, work_volume):
-            self.client.volumes.create(name=vol_name, labels=labels)
-
-        container = None
+        # Everything from here to `store.insert` wears our label while no row
+        # claims it yet; autorepair would read that as garbage and delete the
+        # sandbox mid-create. The claim makes the sweeps look past this sid.
+        self._claim_creation(sid)
         try:
-            container = self.client.containers.create(
-                image=image,
-                name=name,
-                labels=labels,
-                environment=env,
-                working_dir="/workspace",
-                hostname=name,
-                volumes={
-                    home_volume: {"bind": "/home/sandbox", "mode": "rw"},
-                    work_volume: {"bind": "/workspace", "mode": "rw"},
-                },
-                ports=port_bindings,
-                mem_limit=req.memory,
-                memswap_limit=req.memory,
-                nano_cpus=int(req.cpus * 1_000_000_000),
-                pids_limit=req.pids_limit,
-                read_only=config.READ_ONLY,
-                tmpfs=dict(TMPFS) if config.READ_ONLY else None,
-                cap_drop=["ALL"],
-                cap_add=list(CAPS_NEEDED_BY_SSHD),
-                security_opt=["no-new-privileges:true"],
-                log_config=LOG_CONFIG,
-                init=True,
-                detach=True,
-                **network_kwargs,
-            )
-            container.start()
-            self._invalidate_status()
-            container.reload()
-        except ENGINE_ERRORS as exc:
-            log.exception("create failed")
-            self._cleanup_partial(container, [home_volume, work_volume], network_name if created_network else None)
-            raise SandboxError(f"failed to create sandbox: {scrub(exc)}", 500) from exc
+            for vol_name in (home_volume, work_volume):
+                self.client.volumes.create(name=vol_name, labels=labels)
 
-        record = {
-            "id": sid,
-            "share_token": secrets.token_urlsafe(24),
-            "name": name,
-            "container_id": container.id,
-            "home_volume": home_volume,
-            "work_volume": work_volume,
-            "network_name": network_name if created_network else None,
-            "created_at": now,
-            "expires_at": expires_at,
-            "ssh_port": ssh_port,
-            "ssh_public_key": public_key,
-            "ssh_private_key": private_key,
-            "requested_by": req.requested_by,
-            "labels_json": json.dumps(req.labels) if req.labels else None,
-            "cpus": req.cpus,
-            "memory": req.memory,
-            "pids_limit": req.pids_limit,
-            "image": image,
-            "template": template_name,
-            "owner": owner,
-            "last_activity": now,
-        }
-        self.store.insert(record)
+            container = None
+            try:
+                container = self.client.containers.create(
+                    image=image,
+                    name=name,
+                    labels=labels,
+                    environment=env,
+                    working_dir="/workspace",
+                    hostname=name,
+                    volumes={
+                        home_volume: {"bind": "/home/sandbox", "mode": "rw"},
+                        work_volume: {"bind": "/workspace", "mode": "rw"},
+                    },
+                    ports=port_bindings,
+                    mem_limit=req.memory,
+                    memswap_limit=req.memory,
+                    nano_cpus=int(req.cpus * 1_000_000_000),
+                    pids_limit=req.pids_limit,
+                    read_only=config.READ_ONLY,
+                    tmpfs=dict(TMPFS) if config.READ_ONLY else None,
+                    cap_drop=["ALL"],
+                    cap_add=list(CAPS_NEEDED_BY_SSHD),
+                    security_opt=["no-new-privileges:true"],
+                    log_config=LOG_CONFIG,
+                    init=True,
+                    detach=True,
+                    **network_kwargs,
+                )
+                container.start()
+                self._invalidate_status()
+                container.reload()
+            except ENGINE_ERRORS as exc:
+                log.exception("create failed")
+                self._cleanup_partial(container, [home_volume, work_volume], network_name if created_network else None)
+                raise SandboxError(f"failed to create sandbox: {scrub(exc)}", 500) from exc
+
+            record = {
+                "id": sid,
+                "share_token": secrets.token_urlsafe(24),
+                "name": name,
+                "container_id": container.id,
+                "home_volume": home_volume,
+                "work_volume": work_volume,
+                "network_name": network_name if created_network else None,
+                "created_at": now,
+                "expires_at": expires_at,
+                "ssh_port": ssh_port,
+                "ssh_public_key": public_key,
+                "ssh_private_key": private_key,
+                "requested_by": req.requested_by,
+                "labels_json": json.dumps(req.labels) if req.labels else None,
+                "cpus": req.cpus,
+                "memory": req.memory,
+                "pids_limit": req.pids_limit,
+                "image": image,
+                "template": template_name,
+                "owner": owner,
+                "last_activity": now,
+            }
+            self.store.insert(record)
+        finally:
+            self._release_creation(sid)
 
         info = self._to_info(record, include_key=False)
         return info, private_key
