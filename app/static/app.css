@@ -194,11 +194,18 @@
   .card.noanim { animation: none; }
   .card.pending { opacity: .6; }
 
-  .card-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 4px; }
+  /* `flex-wrap`: two chips plus a name plus `running` do not fit on a 390px card,
+     and squeezing the name (ellipsised to "lon...") is the wrong thing to lose.
+     The flags box drops to its own line, right-aligned. */
+  .card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 4px; }
+  .flags { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
   .card-head h3 {
     margin: 0; font-size: 15.5px; font-weight: 620; letter-spacing: -0.01em;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    flex: 1; min-width: 0;
+    /* 12ch, not 0: the name is the one thing on the card that cannot be
+       reconstructed from the id. Below this the flags box wraps to its own line
+       instead of eating the title down to "lon...". */
+    flex: 1 1 auto; min-width: 12ch;
   }
   .status {
     flex: none; font-family: var(--mono); font-size: 11px; letter-spacing: .04em;
