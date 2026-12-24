@@ -32,7 +32,7 @@ jobs:
           pip install -r requirements-dev.txt
           pip install pyright
       - name: Lint
-        run: ruff check app tests
+        run: ruff check app tests scripts
 
       - name: Type check (informational while the annotations settle)
         continue-on-error: true
@@ -56,6 +56,11 @@ jobs:
         env:
           SANDBOX_API_KEY: test-key
         run: python3 tests/test_path_guard.py
+
+      - name: CLI contract test (real argparse, transport swapped for TestClient)
+        env:
+          SANDBOX_API_KEY: test-key
+        run: python3 tests/test_cli.py
 
       # Not a gate, a receipt: the numbers printed here go into docs/FOOTPRINT.md.
       - name: Footprint (wheels, import time, startup RSS)

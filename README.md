@@ -951,7 +951,20 @@ python3 scripts/sandboxctl.py put <id> ./app.py app.py
 python3 scripts/sandboxctl.py get <id> app.py ./back.py
 python3 scripts/sandboxctl.py ssh <id>
 python3 scripts/sandboxctl.py rm <id>
+
+# 快照与清理（1.7.3 起，不依赖控制台）
+python3 scripts/sandboxctl.py snapshot list                  # 每份的到期倒计时 + 是否已到期
+python3 scripts/sandboxctl.py snapshot list --due            # 只看下一次清扫真会删的那些
+python3 scripts/sandboxctl.py snapshot list --sandbox demo   # 按沙箱 id 或名字过滤
+python3 scripts/sandboxctl.py snapshot create <id> --label before-upgrade --wait
+python3 scripts/sandboxctl.py snapshot restore <id> <snap_id>
+python3 scripts/sandboxctl.py snapshot rm <snap_id> --yes
+python3 scripts/sandboxctl.py prune --snapshots --dry-run
 ```
+
+`snapshot list` 读的是保留计划（`GET /api/maintenance/snapshots`），所以表里的 `DUE` 和「到期」列就是**下一次清扫真会删**的那份，不是另算的一套；`marks` 列还会标 `unsigned`（没有 sha256）、`remote-only`（本地没了但对象存储有）、`LOST`（两边都没有）。
+
+`snapshot create --wait` 用 `?async=true` 提交后台任务再轮询，打大卷时不会把连接吊死；`snapshot rm` 在非交互（管道/定时任务）里必须显式 `--yes`，否则直接以退出码 2 拒绝；`prune` 需要 admin key，`--dry-run` 只报数字不删东西。
 
 `list` 的最后一列就是「标记」：标签写成 `k=v`，后面跟备注。`label` 会先把现有标签读回来再合并——`--set env=debug` 不会把 `owner` 抹掉，要删就用 `--unset env`。
 
