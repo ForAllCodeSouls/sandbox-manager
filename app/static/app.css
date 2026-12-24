@@ -693,6 +693,73 @@
   .filterbar input:focus { outline: none; border-color: var(--cyan); }
   .filterbar .hint { font-size: 11.5px; }
 
+  /* ---------------------------------------------------------- read overlay */
+  /* 1.9.37: the full text of something a cell had to cut. Monospace and
+     pre-wrap so a stack trace or a long path keeps its own line breaks. */
+  .readbox {
+    margin: 0; padding: 12px; max-height: 46vh; overflow: auto;
+    background: var(--inset); border: 1px solid var(--line); border-radius: 10px;
+    font-family: var(--mono); font-size: 12px; line-height: 1.55;
+    white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text);
+  }
+  .clipbox { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+  .clipbox .clip { min-width: 0; overflow-wrap: anywhere; }
+  button.tiny.link {
+    flex: 0 0 auto; padding: 0; border: 0; background: none;
+    color: var(--cyan); font-size: 11.5px; text-decoration: underline;
+    text-underline-offset: 2px; cursor: pointer;
+  }
+  button.tiny.link:hover { color: var(--text); }
+  /* The ellipsis belongs to the clipped span now, so the button beside it stays
+     reachable inside a 300px column. */
+  .stat-table .path-cell { max-width: 300px; overflow: visible; text-overflow: clip; white-space: normal; }
+  .stat-table .path-cell .clipbox { display: flex; }
+  .stat-table .path-cell .clip {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .note.unfold { display: block; -webkit-line-clamp: unset; overflow: visible; }
+
+  /* 1.9.37: below 640px a five-column table is not a table, it is a squeeze
+     (headers breaking to one character, the error running off the right edge and
+     taking its '全文' link with it). The rows become a grid: identity on the first
+     line, the error and its actions on their own full-width line. */
+  @media (max-width: 640px) {
+    #jobsTable, #jobsTable tbody, #jobsTable tr { display: block; }
+    #jobsTable tr.jobs-head { display: none; }
+    #jobsTable tr {
+      display: grid; grid-template-columns: auto auto 1fr auto;
+      align-items: baseline; gap: 3px 10px;
+      padding: 10px 2px; border-bottom: 1px solid var(--line);
+    }
+    #jobsTable td { display: block; padding: 0; border: 0; text-align: left; white-space: normal; }
+    /* the error takes its own full-width line, its '全文' and '重试' share the next */
+    #jobsTable td:last-child {
+      grid-column: 1 / -1; margin-top: 4px;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+    }
+    #jobsTable td:last-child .clipbox { display: contents; }
+    #jobsTable td:last-child .clip {
+      flex: 1 1 100%; white-space: normal; overflow-wrap: anywhere;
+    }
+  }
+
+  /* 1.9.37: seven audit columns do not fit a phone, and the one that matters most
+     (the path) was the one pushed off the right edge. Labels come along instead. */
+  @media (max-width: 640px) {
+    #auditTable, #auditTable tbody, #auditTable tr { display: block; }
+    #auditTable tr.jobs-head { display: none; }
+    #auditTable tr { padding: 10px 2px; border-bottom: 1px solid var(--line); }
+    #auditTable td {
+      display: grid; grid-template-columns: 4.2em minmax(0, 1fr);
+      gap: 8px; padding: 2px 0; border: 0;
+      align-items: baseline; justify-items: start;
+      text-align: left; white-space: normal;
+    }
+    #auditTable td::before { content: attr(data-label); color: var(--muted); }
+    #auditTable td.path-cell { max-width: none; }
+    #auditTable td.path-cell .clip { white-space: normal; overflow-wrap: anywhere; }
+  }
+
   /* ------------------------------------------------------------- list pagers */
   /* 1.9.35: one pager under every long list. It wraps on a phone instead of
      overflowing, and the size select is the only control that changes what the

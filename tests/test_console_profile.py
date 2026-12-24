@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.36", 'version="1.9.36"' in MAIN and '"version": "1.9.36"' in MAIN)
+check("main.py reports 1.9.37", 'version="1.9.37"' in MAIN and '"version": "1.9.37"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.36"}, str(sorted(_versions)))
-check("index.html pins ?v=217 on both assets",
-      "app.css?v=217" in HTML and "app.js?v=217" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.37"}, str(sorted(_versions)))
+check("index.html pins ?v=218 on both assets",
+      "app.css?v=218" in HTML and "app.js?v=218" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -352,6 +352,35 @@ check("...and a column can keep its own hint in that tooltip",
 check("sizes switch units instead of saying 1200 KB",
       "function kbLabel(" not in JS and "fmtBytes(blob.size)" in JS)
 
+# 1.9.37: cut text must be reachable without a mouse. Hover-only `title` was the
+# whole story on a phone, where a failed job's error is exactly what you open the
+# panel to read.
+check("one read overlay, reused by every clipped cell",
+      "function askRead(" in JS and JS.count("askRead(") >= 2)
+check("...that can be copied and dismissed",
+      '"复制全文"' in JS and 'e.key === "Escape"' in JS and ".readbox {" in CSS)
+check("truncation cuts at a word, not mid-token", "function clip(" in JS and "…" in JS
+      and "head.lastIndexOf" in JS)
+check("one helper decides clipped-or-not", "function longText(" in JS
+      and "if (s.length <= limit) return span;" in JS)
+check("the failed job's error is no longer cut and left there",
+      "job.error.slice(0, 60)" not in JS and "longText(job.error, 60" in JS)
+check("the audit path can be read in full",
+      "longText(row.path || \"—\", 44" in JS
+      and ".stat-table .path-cell .clip {" in CSS)
+check("a long note unfolds instead of being clamped at two lines",
+      ".note.unfold" in CSS and "longText(item.note, 120" in JS)
+check("reading a note does not open the editor",
+      "more.onclick = (ev) => {" in JS and "ev.stopPropagation();" in JS)
+
+check("a phone gets labels, not seven squeezed columns",
+      "@media (max-width: 640px)" in CSS and "#auditTable td::before" in CSS
+      and "content: attr(data-label)" in CSS)
+check("...from one label list, so header and phone cannot drift",
+      JS.count("AUDIT_LABELS.forEach") == 2 and "AUDIT_LABELS = [" in JS)
+check("the jobs table stacks too, error and 全文 on their own line",
+      "#jobsTable tr.jobs-head { display: none; }" in CSS
+      and "grid-template-columns: auto auto 1fr auto" in CSS)
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)
 

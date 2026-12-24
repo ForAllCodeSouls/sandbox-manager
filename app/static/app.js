@@ -368,6 +368,84 @@
     });
   }
 
+  // ---------------------------------------------------------------- reading
+  // 1.9.37: every place that cut a string also put the whole thing in a `title`,
+  // which is a promise only a mouse can keep. On the phone this console is most
+  // often read on there is no hover at all, so the rest of a failed job's error
+  // was simply unreachable. Reading gets its own overlay: the full text, copyable,
+  // dismissable with Esc.
+  function askRead(title, text) {
+    const opener = document.activeElement;
+    const ov = el("div", "overlay open dlg");
+    const box = el("div", "modal");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.setAttribute("aria-label", title);
+    box.style.width = "min(560px, 100%)";
+    const head = el("div", "modal-head");
+    head.appendChild(el("h2", "", title));
+    const x = el("button", "close", "×");
+    head.appendChild(x);
+    const bodyBox = el("div", "modal-body");
+    bodyBox.appendChild(el("pre", "readbox", text));
+    const foot = el("div", "modal-foot");
+    const copy = el("button", "", "复制全文");
+    const shut = el("button", "primary", "收起");
+    foot.appendChild(copy);
+    foot.appendChild(shut);
+    box.appendChild(head);
+    box.appendChild(bodyBox);
+    box.appendChild(foot);
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    const done = () => {
+      ov.remove();
+      document.removeEventListener("keydown", onKey);
+      if (opener && typeof opener.focus === "function") {
+        try { opener.focus(); } catch (e) { /* element left the DOM */ }
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(); }
+    };
+    copy.onclick = () => { copyText(text); toast("已复制全文", "ok"); };
+    x.onclick = done;
+    shut.onclick = done;
+    ov.addEventListener("click", (e) => { if (e.target === ov) done(); });
+    document.addEventListener("keydown", onKey);
+    shut.focus();
+  }
+
+  // Cut at a word boundary when there is one nearby: an error that stops in the
+  // middle of a path looks like it failed twice.
+  function clip(text, limit) {
+    const s = String(text == null ? "" : text);
+    if (s.length <= limit) return s;
+    const head = s.slice(0, limit);
+    const stop = Math.max(head.lastIndexOf(" "), head.lastIndexOf("\n"));
+    return (stop > limit - 24 ? head.slice(0, stop) : head).replace(/\s+$/, "") + "…";
+  }
+
+  function longText(text, limit, label) {
+    const s = String(text == null ? "" : text);
+    const span = el("span", "clip", clip(s, limit));
+    span.title = s;
+    if (s.length <= limit) return span;
+    const box = el("span", "clipbox");
+    box.appendChild(span);
+    const more = el("button", "tiny link", label || "全文");
+    // The card's note opens the editor on click; reading must not.
+    more.onclick = (ev) => {
+      ev.stopPropagation();
+      const cut = s.length > 4000;
+      askRead([label || "全文", s.split("\n").length + " 行",
+               cut ? "只显示前 4000 字" : s.length + " 字"].join(" · "),
+              s.slice(0, 4000));
+    };
+    box.appendChild(more);
+    return box;
+  }
+
   function askConfirm(body, okText) {
     return dialog({ title: "请确认", body, okText: okText || "继续", danger: true });
   }
@@ -489,7 +567,11 @@
     card.appendChild(chips);
 
     if (item.note) {
-      const note = el("div", "note", item.note);
+      // The card clamps a note to two lines, which used to mean the only way to
+      // read the rest was to open the editor. Long notes unfold instead.
+      const long = item.note.length > 120;
+      const note = el("div", "note" + (long ? " unfold" : ""), long ? "" : item.note);
+      if (long) note.appendChild(longText(item.note, 120, "全文"));
       note.title = "点击修改备注";
       note.onclick = () => editNote(item);
       card.appendChild(note);
@@ -2992,9 +3074,9 @@
           cancel.onclick = () => cancelJob(job, cancel);
           ops.appendChild(cancel);
         } else if (job.state === "failed" && job.error) {
-          const span = el("span", "hint", job.error.slice(0, 60));
-          span.title = job.error;
-          ops.appendChild(span);
+          const why = longText(job.error, 60, "全文");
+          why.classList.add("hint");
+          ops.appendChild(why);
           if (job.payload) ops.appendChild(retryBtn(job));
         } else if (job.state === "cancelled") {
           ops.appendChild(el("span", "hint", "已撤回"));
@@ -3105,6 +3187,8 @@
     return "done";
   }
 
+  const AUDIT_LABELS = ["时间", "操作人", "方法", "路径", "状态", "耗时", "请求号"];
+
   async function loadAudit() {
     const table = $("auditTable");
     beginLoad(table, "正在读审计记录");
@@ -3128,7 +3212,7 @@
         return;
       }
       const head = el("tr", "jobs-head");
-      ["时间", "actor", "方法", "路径", "状态", "耗时", "请求号"].forEach((label, i) => {
+      AUDIT_LABELS.forEach((label, i) => {
         head.appendChild(el("td", i >= 4 ? "num" : "", label));
       });
       table.appendChild(head);
@@ -3143,8 +3227,8 @@
         tr.appendChild(when);
         tr.appendChild(el("td", "name", row.actor || "—"));
         tr.appendChild(el("td", "", (row.method || "").toUpperCase()));
-        const path = el("td", "path-cell", row.path || "");
-        path.title = row.path || "";
+        const path = el("td", "path-cell");
+        path.appendChild(longText(row.path || "—", 44, "全路径"));
         tr.appendChild(path);
         const status = el("td", "num");
         status.appendChild(el("span", "state-tag " + auditTone(row.status), String(row.status)));
@@ -3153,6 +3237,12 @@
         const req = el("td", "num mono", row.req ? row.req.slice(0, 8) : "—");
         req.title = row.req || "";
         tr.appendChild(req);
+        // On a phone this table cannot stay seven columns wide without pushing
+        // its own content off screen, so each cell carries its header with it and
+        // the row stacks. Desktop never renders these.
+        AUDIT_LABELS.forEach((label, i) => {
+          if (tr.children[i]) tr.children[i].dataset.label = label;
+        });
         table.appendChild(tr);
       });
       if (total > PAGE_SIZES[0]) {
