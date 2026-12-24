@@ -26,6 +26,7 @@
 | 指标 | 1.8.5（有 SDK） | 1.8.6（自研） | 变化 |
 | --- | --- | --- | --- |
 | SDK 那四坨的磁盘占用（含 `.dist-info`） | 3,576,214 B（3.41 MiB） | 0 | **−3.41 MiB** |
+| 镜像（amd64，压缩后，读 GHCR manifest） | 75,449,081 B | 74,593,247 B | **−855,834 B（−0.82 MiB，−1.1%）** |
 | `import app.main` 的 RSS | 40 MB | 35 MB | **−5 MB** |
 | 启动加载模块数 | 495 | 495 | 不变（功能没少） |
 | `import app.main` 耗时 | 0.77–1.06 s | 0.71–0.77 s | 同量级，落在机器噪音里 |
@@ -54,9 +55,36 @@ SDK 和 `requests` 全拉进内存；1.8.6 顶层一个 `import docker` 都没�
 被 app 自身依赖重叠掉一部分，剩 5 MB 净差。顺带一个行为差异：SDK 的 `DockerClient(base_url=…)` 构造时会
 立刻打一次 `/version`，引擎没起来就抛异常；`dockerapi.DockerAPI` 是惰性的，构造永不失败，第一次真正调用才连。
 
-**镜像大小这里没有数字**：云主机没有 docker daemon，Windows 没有 AF_UNIX，两边都量不出真实镜像。
-按 1.6.7 的口径（装包层压缩率约 2 倍、层内还有 `.pyc`），3.41 MiB 的 wheel 大约等于镜像上 1.7 MB 上下，
-但这只是换算不是实测——1.8.6 镜像推到 GHCR 后应直接读 manifest 的层大小补进这张表。
+### 镜像真的小了多少（GHCR manifest 实测）
+
+镜像不在本地，但 registry 的 manifest 里有每一层的字节数，相加就是压缩后的镜像大小（`docker images`
+看到的是解压值，会大很多）。三次构建的对比：
+
+| 镜像 | 层数 | 压缩后 | 与 1.8.5 相比 |
+| --- | --- | --- | --- |
+| 1.8.5 `b904569` | 11 | 75,449,081 B（71.95 MiB） | — |
+| 1.8.6 `a4739df` | 11 | 75,443,892 B（71.95 MiB） | **−5,189 B，等于没降** |
+| 1.8.6.1 `8bdcec5` | 11 | 74,593,247 B（71.14 MiB） | **−855,834 B（−0.82 MiB，−1.1%）** |
+
+读法：
+
+```bash
+# 匿名 token + manifest，不需要 docker
+T=$(curl -s "https://ghcr.io/token?scope=repository:forallcodesouls/sandbox-manager:pull&service=ghcr.io" | jq -r .token)
+curl -s -H "Authorization: Bearer $T" -H "Accept: application/vnd.oci.image.index.v1+json" \
+  "https://ghcr.io/v2/forallcodesouls/sandbox-manager/manifests/8bdcec5" | jq '.manifests[].platform.architecture'
+# 取 amd64 的 digest 再要一次 manifest，把 .layers[].size 加起来
+```
+
+**为什么镜像只掉 0.82 MiB，而 wheel 掉了 3.41 MiB**：两个原因叠加。一是 layer 压缩（gzip 对纯 Python
+源码压得比 wheel 更狠）；二是删掉的 `requests`/`urllib3` 与已在镜像里的 `httpx`/`httpcore` 有功能重叠，
+体积本来就是重复计算。所以「wheel 字节」是上限，「镜像压缩字节」才是用户真的省下的下载量。
+
+**中间那版（1.8.6 `a4739df`）是这一轮最有价值的一次测量**：所有测试全绿、ruff 干净、pyright 还变好了，
+镜像却只小了 5 KB。逐层对比发现装包层反而大了 194 B —— 因为镜像在 `MANAGER_WITH_S3=1`（默认）时还会
+`pip install requirements-s3.lock`，而那个 lock 是连同 `requirements.txt` 一起编译的，里面一直有
+`docker==7.2.0`。**「依赖删干净了」不能只读 `requirements.txt`**，要 `grep -n '^docker==' requirements*.lock`
+把每一个 lock 都看一遍；现在这条由 `tests/test_no_sdk.py` 守住，CI 里跑。
 
 ## 改了什么
 
