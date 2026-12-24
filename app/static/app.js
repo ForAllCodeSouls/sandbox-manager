@@ -1281,27 +1281,28 @@
     open("ovProfile");
   }
 
+  function fetchProfile(item) {
+    return api("/api/sandboxes/" + encodeURIComponent(item.id) + "/profile");
+  }
+
   async function openProfile(item) {
     try {
-      const data = await api("/api/sandboxes/" + encodeURIComponent(item.id) + "/profile");
-      renderProfile(item, data);
+      renderProfile(item, await fetchProfile(item));
     } catch (err) {
       toast("读取建议失败：" + err.message, "err");
     }
   }
 
-  $("btnProfBuild").onclick = () => {
-    const current = profCurrent;
-    if (!current) return;
-    const rec = current.data.recommended || {};
-    const item = current.item;
-    // Fill the form, do not submit: the click that creates stays the user's.
+  // One place fills the create form from a recommendation: the sheet's button and
+  // the palette both land here, so the two paths can never drift apart.
+  // Filling is all it does — submitting stays the user's click.
+  function applyRecommendation(item, rec) {
     // A `-2` suffix in the name would be a lie about what the new box is, so the
-    // name is left empty (the server generates one).
+    // name is left empty and the server generates one.
     $("fName").value = "";
-    ensureOption($("fMem"), rec.memory, rec.memory + "（建议）").selected = true;
+    ensureOption($("fMem"), rec.memory, rec.memory + "（建议）");
     $("fMem").value = String(rec.memory);
-    ensureOption($("fTtl"), rec.ttl, fmtWindow(rec.ttl) + "（建议）").selected = true;
+    ensureOption($("fTtl"), rec.ttl, fmtWindow(rec.ttl) + "（建议）");
     $("fTtl").value = String(rec.ttl);
     $("fCpus").value = String(rec.cpus);
     if (item.pids_limit) $("fPids").value = String(item.pids_limit);
@@ -1312,6 +1313,23 @@
     close("ovProfile");
     open("ovNew");
     toast("已按建议填好：" + rec.cpus + " 核 / " + rec.memory + " / " + fmtWindow(rec.ttl), "ok");
+  }
+
+  // Palette path: skip the sheet, go straight to a prefilled form. It still reads
+  // `/profile` first — the numbers must come from measurement, not from a guess
+  // made at render time.
+  async function rebuildFromProfile(item) {
+    try {
+      const data = await fetchProfile(item);
+      applyRecommendation(item, data.recommended || {});
+    } catch (err) {
+      toast("读取建议失败：" + err.message, "err");
+    }
+  }
+
+  $("btnProfBuild").onclick = () => {
+    if (!profCurrent) return;
+    applyRecommendation(profCurrent.item, profCurrent.data.recommended || {});
   };
 
   /* ------------------------------------------------------------ keys */
@@ -2342,6 +2360,14 @@
         aliases: [item.id, "files"],
         run: () => openFiles(item),
       });
+      if (!SHARE_MODE) {
+        cmds.push({
+          label: "按建议重建 · " + item.name,
+          kind: "sandbox",
+          aliases: [item.id, "profile", "建议", "sizing"],
+          run: () => rebuildFromProfile(item),
+        });
+      }
     });
     return cmds;
   }
