@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.6",
+    version="1.9.7",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -586,7 +586,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.6",
+        "version": "1.9.7",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -832,7 +832,7 @@ def list_sandboxes(
     # yet", which the console renders as nothing at all.
     for info in items:
         if info.health is None:
-            info.health = health.lookup(info.id)
+            info.health = health.lookup(info.id, info.status)
     payload = [_rehost(info, request).model_dump() for info in items]
     # The console polls this every 15s and seldom sees a change. A content hash
     # answers "nothing new" with 304 and an empty body, which matters most on the

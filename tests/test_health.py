@@ -106,6 +106,21 @@ def main() -> None:
     health.forget("b")
     check("health: forget drops the entry", health.lookup("b") is None)
 
+    # 1.9.7: a verdict describes a *running* container and nothing else. Freeze a
+    # box that failed its healthcheck and the stale `unhealthy` used to keep
+    # painting a chip on a card that plainly says paused.
+    health.reset()
+    health.note("frozen", "running", "unhealthy")
+    check("health: a running verdict is readable", health.lookup("frozen") == "unhealthy")
+    check("health: the same verdict is hidden once the sandbox is not running",
+          health.lookup("frozen", "paused") is None)
+    check("health: the verdict is still there, only filtered",
+          health.note and health.size() == 1)
+    health.note("never-ran", "paused", "unhealthy")
+    check("health: a verdict taken while not running is never served",
+          health.lookup("never-ran") is None and health.lookup("never-ran", "paused") is None)
+    health.reset()
+
     # Cap: the cache cannot grow without bound.
     health.reset()
     for i in range(health.CAP + 40):
@@ -155,6 +170,32 @@ def main() -> None:
     row = next(i for i in listed if i["id"] == sid)
     check("health: opening a sandbox refreshes the cached verdict",
           row["health"] == "healthy", str(row.get("health")))
+
+    # Freeze: the card is `paused`, so the older `unhealthy` must not surface.
+    # Record an unhealthy verdict again first (the single read above cached
+    # `healthy`), so what leaks — or fails to leak — is alarming, not benign.
+    container.attrs["State"]["Health"] = {"Status": "unhealthy"}
+    check("health: the patrol re-records a fresh verdict", health.patrol(sandbox.manager) == sid)
+    listed = api.get("/api/sandboxes", headers=AUTH).json()
+    row = next(i for i in listed if i["id"] == sid)
+    check("health: the fresh verdict is what the list serves", row["health"] == "unhealthy",
+          row["health"])
+    frozen = api.post(f"/api/sandboxes/{sid}/freeze", headers=AUTH)
+    check("health: freeze answers 200", frozen.status_code == 200, frozen.text[:200])
+    listed = api.get("/api/sandboxes", headers=AUTH).json()
+    row = next(i for i in listed if i["id"] == sid)
+    check("health: a paused sandbox carries no health verdict", row["health"] is None,
+          f"status={row['status']} health={row['health']}")
+    check("health: a frozen sandbox is not patrolled",
+          health.patrol(sandbox.manager) is None)
+
+    # Thaw: running again, and the cached verdict describes a running container.
+    thawed = api.post(f"/api/sandboxes/{sid}/thaw", headers=AUTH)
+    check("health: thaw answers 200", thawed.status_code == 200, thawed.text[:200])
+    listed = api.get("/api/sandboxes", headers=AUTH).json()
+    row = next(i for i in listed if i["id"] == sid)
+    check("health: a thawed sandbox reports its running verdict again",
+          row["health"] == "unhealthy", row["health"])
 
     # The list path costs nothing: polling it must not touch the cache at all.
     before = health.size()
