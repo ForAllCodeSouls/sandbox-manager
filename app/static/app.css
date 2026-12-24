@@ -148,6 +148,10 @@
   button:hover { background: var(--glass-strong); border-color: var(--line-strong); }
   button:active { transform: translateY(1px); }
   button:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+  /* 1.9.32: a button that is waiting on docker should read as "working", not as
+     "unavailable" -- progress cursor, and no hover lift while it is held. */
+  button[aria-busy="true"] { cursor: progress; }
+  button[aria-busy="true"]:hover { transform: none; }
   button.primary {
     background: linear-gradient(135deg, var(--cyan), var(--violet));
     color: var(--on-accent); font-weight: 650; border: none;

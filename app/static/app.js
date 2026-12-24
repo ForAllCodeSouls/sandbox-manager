@@ -154,6 +154,31 @@
     schedule();
   }
 
+  // ---------------------------------------------------------------- busy buttons
+  // 1.9.32: every button here starts a request that takes seconds -- docker df,
+  // an image sweep, a snapshot copy -- and nothing stopped a second click. A
+  // double tap queued the same job twice; on 「清理悬空镜像」 that is two sweeps
+  // racing over the same dangling images, and on 「删除」 it is a 404 toast right
+  // after a success toast. withBusy() lets the first click own the button until
+  // its promise settles, and says what it is doing while it holds it.
+  async function withBusy(btn, label, fn) {
+    if (!btn || btn.dataset.busy === "1") return;
+    const wasLabel = btn.textContent;
+    const wasDisabled = btn.disabled;   // 拉回副本 / 补算摘要 start out disabled
+    btn.dataset.busy = "1";
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    if (label) btn.textContent = label;
+    try {
+      return await fn();
+    } finally {
+      delete btn.dataset.busy;
+      btn.disabled = wasDisabled;
+      btn.removeAttribute("aria-busy");
+      btn.textContent = wasLabel;
+    }
+  }
+
   // ---------------------------------------------------------------- loading
   // 1.9.31: a panel that shows nothing while it waits reads as "没有数据" for as
   // long as docker takes -- and docker df takes seconds by design. Say it is
@@ -886,11 +911,15 @@
           finally { clone.disabled = false; }
         };
         const del = el("button", "tiny danger", "删除");
-        del.onclick = async () => {
-          if (!(await askConfirm("删除这个快照文件？", "删除"))) return;
-          try { await api("/api/snapshots/" + row.id, { method: "DELETE" }); toast("已删除", "ok"); await loadSnaps(); }
-          catch (err) { toast(err.message, "err"); }
-        };
+        del.onclick = () =>
+          withBusy(del, "删除中…", async () => {
+            if (!(await askConfirm("删除这个快照文件？", "删除"))) return;
+            try {
+              await api("/api/snapshots/" + row.id, { method: "DELETE" });
+              toast("已删除", "ok");
+              await loadSnaps();
+            } catch (err) { toast(err.message, "err"); }
+          });
         ops.appendChild(restore); ops.appendChild(clone); ops.appendChild(del);
         tr.appendChild(ops);
         table.appendChild(tr);
@@ -1180,19 +1209,19 @@
     }
   }
 
-  $("btnBackup").onclick = async () => {
-    const btn = $("btnBackup");
-    btn.disabled = true;
-    $("backupOut").textContent = "写入中…";
-    try {
-      const row = await api("/api/maintenance/backup", { method: "POST", json: {} });
-      $("backupOut").textContent = "已写入 " + row.path + " · " + fmtBytes(row.bytes || 0) + (row.pruned && row.pruned.length ? " · 轮转掉 " + row.pruned.length + " 份" : "");
-      await loadBackups();
-    } catch (err) {
-      $("backupOut").textContent = "失败：" + err.message;
-    } finally { btn.disabled = false; }
-  };
-  $("btnBackupList").onclick = () => loadBackups();
+  $("btnBackup").onclick = () =>
+    withBusy($("btnBackup"), "备份中…", async () => {
+      $("backupOut").textContent = "写入中…";
+      try {
+        const row = await api("/api/maintenance/backup", { method: "POST", json: {} });
+        $("backupOut").textContent = "已写入 " + row.path + " · " + fmtBytes(row.bytes || 0) + (row.pruned && row.pruned.length ? " · 轮转掉 " + row.pruned.length + " 份" : "");
+        await loadBackups();
+      } catch (err) {
+        $("backupOut").textContent = "失败：" + err.message;
+      }
+    });
+  $("btnBackupList").onclick = () =>
+    withBusy($("btnBackupList"), "读取中…", () => loadBackups());
 
   async function loadRecordings() {
     const table = $("recTable");
@@ -1233,7 +1262,8 @@
   }
 
   $("btnRec").onclick = () => { open("ovRec"); loadRecordings(); };
-  $("btnRecRefresh").onclick = () => loadRecordings();
+  $("btnRecRefresh").onclick = () =>
+    withBusy($("btnRecRefresh"), "读取中…", () => loadRecordings());
 
   /* --------------------------------------------------- snapshot retention */
   // The TTL sweep deletes on `created_at < now - ttl`, so the console can show
@@ -1374,22 +1404,30 @@
   }
 
   $("btnMaint").onclick = () => { open("ovMaint"); loadMaint(); loadBackups(); loadSnapRetention(); };
-  $("btnSnapRetain").onclick = () => loadSnapRetention();
-  $("btnSnapSweep").onclick = () => sweepSnapshots();
-  $("btnSnapRepair").onclick = () => repairSnapshots();
-  $("btnSnapSeal").onclick = () => sealSnapshots();
-  $("btnPruneDry").onclick = () => runPrune(true);
-  $("btnPruneNow").onclick = () => runPrune(false);
-  $("btnDriftCheck").onclick = () => runDrift(false);
+  $("btnSnapRetain").onclick = () =>
+    withBusy($("btnSnapRetain"), "读取中…", () => loadSnapRetention());
+  $("btnSnapSweep").onclick = () =>
+    withBusy($("btnSnapSweep"), "清理中…", () => sweepSnapshots());
+  $("btnSnapRepair").onclick = () =>
+    withBusy($("btnSnapRepair"), "拉回中…", () => repairSnapshots());
+  $("btnSnapSeal").onclick = () =>
+    withBusy($("btnSnapSeal"), "补算中…", () => sealSnapshots());
+  $("btnPruneDry").onclick = () =>
+    withBusy($("btnPruneDry"), "试清理中…", () => runPrune(true));
+  $("btnPruneNow").onclick = () =>
+    withBusy($("btnPruneNow"), "清理中…", () => runPrune(false));
+  $("btnDriftCheck").onclick = () =>
+    withBusy($("btnDriftCheck"), "自检中…", () => runDrift(false));
   // 1.9.30: this was the last browser-native confirm() in the console -- every
   // other destructive button asks in the same styled dialog, and a native one
   // cannot be read on a phone in dark mode, cannot be dismissed with the theme's
   // buttons, and looks like a different product.
-  $("btnDriftRepair").onclick = async () => {
-    const ok = await askConfirm(
-      "修复会删掉没有记录对应的容器和卷，卷里的数据不会回来。继续？", "修复");
-    if (ok) runDrift(true);
-  };
+  $("btnDriftRepair").onclick = () =>
+    withBusy($("btnDriftRepair"), "修复中…", async () => {
+      const ok = await askConfirm(
+        "修复会删掉没有记录对应的容器和卷，卷里的数据不会回来。继续？", "修复");
+      if (ok) await runDrift(true);
+    });
 
   /* ------------------------------------------------------------ stats */
   let statsTimer = null;
