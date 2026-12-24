@@ -43,7 +43,7 @@ log = logging.getLogger("sandbox")
 # to care which client is in play, so both are treated alike. Write paths never
 # reach the api client in this release (see app/dockercompat.py).
 NOT_FOUND_ERRORS = (NotFound, dockercompat.NotFound)
-ENGINE_ERRORS = (DockerException, dockercompat.DockerAPIError)
+ENGINE_ERRORS = (DockerException, APIError, dockercompat.DockerAPIError)
 
 MANAGED_LABEL = "sandbox.managed"
 SANDBOX_LABEL = "sandbox.id"
@@ -236,7 +236,7 @@ def _live_members(manager: "SandboxManager", container) -> tuple[set[str], bool]
             ["sh", "-c", "find /workspace /home/sandbox -type f 2>/dev/null | head -n 20001"],
             user="root",
         ).output.decode("utf-8", "replace")
-    except (APIError, DockerException):
+    except ENGINE_ERRORS:
         return set(), False
 
     # Inside a real container `find` prints /workspace/...; the fake engine used
@@ -556,7 +556,7 @@ class SandboxManager:
         """
         try:
             container = self.client.containers.get(record["container_id"])
-        except NotFound as exc:
+        except NOT_FOUND_ERRORS as exc:
             raise SandboxError(
                 f"container for sandbox {record['id']} no longer exists", 404
             ) from exc
@@ -576,7 +576,7 @@ class SandboxManager:
                 container.start()
             self._invalidate_status()
             container.reload()
-        except (APIError, DockerException) as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot resume sandbox: {scrub(exc)}", 500) from exc
 
         self.store.mark_idle_stopped(sid, None)
@@ -638,7 +638,7 @@ class SandboxManager:
             result = self.client.containers.get(record["container_id"]).exec_run(
                 ["sh", "-c", script], user="root"
             )
-        except (NotFound, DockerException, APIError):
+        except NOT_FOUND_ERRORS:
             return False
         output = getattr(result, "output", b"") or b""
         return bool(output.strip())
@@ -659,7 +659,7 @@ class SandboxManager:
             container.pause()
             self._invalidate_status()
             container.reload()
-        except (APIError, DockerException) as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot freeze sandbox: {scrub(exc)}", 500) from exc
         self.store.mark_idle_stopped(sid, int(time.time()))
         notify.alert("sandbox_frozen", sandbox=sid, actor="api")
@@ -674,7 +674,7 @@ class SandboxManager:
         try:
             container.unpause()
             container.reload()
-        except (APIError, DockerException) as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot thaw sandbox: {scrub(exc)}", 500) from exc
         self._give_time_back(record, slep)
         self._note_activity(sid)
@@ -829,7 +829,7 @@ class SandboxManager:
             container.start()
             self._invalidate_status()
             container.reload()
-        except (APIError, DockerException) as exc:
+        except ENGINE_ERRORS as exc:
             log.exception("create failed")
             self._cleanup_partial(container, [home_volume, work_volume], network_name if created_network else None)
             raise SandboxError(f"failed to create sandbox: {scrub(exc)}", 500) from exc
@@ -963,7 +963,7 @@ class SandboxManager:
             state = container.attrs.get("State", {})
             health = (state.get("Health") or {}).get("Status")
             info.health = health or ("unknown" if container.status == "running" else None)
-        except (NotFound, DockerException):
+        except NOT_FOUND_ERRORS:
             pass
         return info
 
@@ -1067,7 +1067,7 @@ class SandboxManager:
 
         try:
             exec_id = _create(base)
-        except APIError as exc:
+        except ENGINE_ERRORS as exc:
             # The remembered cwd may have been removed (or made unreadable) by
             # an earlier command; fall back to the workspace instead of failing.
             if base == "/workspace":
@@ -1077,7 +1077,7 @@ class SandboxManager:
             base = "/workspace"
             try:
                 exec_id = _create(base)
-            except APIError as exc2:
+            except ENGINE_ERRORS as exc2:
                 raise SandboxError(f"exec failed: {scrub(exc2)}", 500) from exc2
 
         limit = config.MAX_OUTPUT_BYTES
@@ -1105,7 +1105,7 @@ class SandboxManager:
                         truncated = True
                 if truncated:
                     break
-        except (APIError, DockerException) as exc:
+        except ENGINE_ERRORS as exc:
             log.exception("exec stream failed")
             raise SandboxError(f"exec stream failed: {scrub(exc)}", 500) from exc
         finally:
@@ -1122,7 +1122,7 @@ class SandboxManager:
             exit_code = info.get("ExitCode")
             if exit_code is None:
                 exit_code = -1
-        except (APIError, DockerException):
+        except ENGINE_ERRORS:
             log.warning("exec_inspect failed for %s", exec_id)
 
         duration_ms = int((time.time() - started) * 1000)
@@ -1163,9 +1163,9 @@ class SandboxManager:
         full = self._live_path(container, self._resolve(path))
         try:
             stream, _stat = container.get_archive(full)
-        except NotFound as exc:
+        except NOT_FOUND_ERRORS as exc:
             raise SandboxError(f"no such file: {full}", 404) from exc
-        except APIError as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot read {full}: {scrub(exc)}", 400) from exc
 
         payload = b"".join(stream)
@@ -1216,7 +1216,7 @@ class SandboxManager:
             result = container.exec_run(
                 ["python3", "-c", script, full], user="sandbox", workdir="/workspace"
             )
-        except (APIError, DockerException) as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot list {full}: {scrub(exc)}", 400) from exc
         code = int(getattr(result, "exit_code", 0))
         output = getattr(result, "output", b"")
@@ -1249,7 +1249,7 @@ class SandboxManager:
             container.exec_run(
                 ["mkdir", "-p", parent], user="sandbox", workdir="/workspace"
             )
-        except APIError as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot create parent dir: {scrub(exc)}", 500) from exc
 
         buffer = io.BytesIO()
@@ -1265,14 +1265,14 @@ class SandboxManager:
 
         try:
             container.put_archive(parent, buffer.getvalue())
-        except (APIError, NotFound) as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot write {full}: {scrub(exc)}", 400) from exc
 
         try:
             container.exec_run(
                 ["chown", "1000:1000", full], user="root"
             )
-        except APIError:
+        except ENGINE_ERRORS:
             log.warning("chown failed for %s", full)
         return full
 
@@ -1314,7 +1314,7 @@ class SandboxManager:
             result = container.exec_run(
                 ["sh", "-c", script, "sh", full], user="sandbox"
             )
-        except (APIError, DockerException):
+        except ENGINE_ERRORS:
             return full
         code = int(getattr(result, "exit_code", 1))
         output = getattr(result, "output", b"") or b""
@@ -1360,7 +1360,7 @@ class SandboxManager:
             container.exec_run(
                 ["chown", "-R", "1000:1000", "/home/sandbox/.ssh"], user="root"
             )
-        except (APIError, NotFound) as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot install new key: {scrub(exc)}", 500) from exc
 
         self.store.update_ssh_key(sid, public_key, private_key)
@@ -1617,7 +1617,7 @@ class SandboxManager:
                 continue
             try:
                 self.client.volumes.get(vol_name).remove(force=True)
-            except (NotFound, DockerException):
+            except NOT_FOUND_ERRORS:
                 log.debug("volume %s already gone", vol_name)
 
     def _remove_network_quietly(self, record: dict) -> None:
@@ -1626,7 +1626,7 @@ class SandboxManager:
             return
         try:
             self.client.networks.get(name).remove()
-        except (NotFound, DockerException):
+        except NOT_FOUND_ERRORS:
             log.debug("network %s already gone", name)
 
     # ---------------------------------------------------------------- gc
@@ -1823,7 +1823,7 @@ class SandboxManager:
         payload: dict = {}
         try:
             payload = container.stats(stream=False) or {}
-        except (APIError, DockerException) as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"stats unavailable: {scrub(exc)}", 500) from exc
 
         cpu = _cpu_percent(payload)
@@ -1858,7 +1858,7 @@ class SandboxManager:
             output = container.exec_run(
                 ["du", "-sk", "/workspace", "/home/sandbox"], user="root"
             ).output.decode("utf-8", "replace")
-        except (APIError, DockerException):
+        except ENGINE_ERRORS:
             return result
         for line in output.splitlines():
             parts = line.split("\t")
@@ -1889,14 +1889,14 @@ class SandboxManager:
         for record in sandboxes:
             try:
                 container = self.client.containers.get(record["container_id"])
-            except (NotFound, DockerException):
+            except NOT_FOUND_ERRORS:
                 continue
             if container.status != "running":
                 continue
             running += 1
             try:
                 stats = container.stats(stream=False) or {}
-            except (APIError, DockerException):
+            except ENGINE_ERRORS:
                 continue
             cpu_total += _cpu_percent(stats)
             memory = stats.get("memory_stats") or {}
@@ -1936,7 +1936,7 @@ class SandboxManager:
                 continue
             try:
                 container = self.client.containers.get(candidate)
-            except (NotFound, DockerException):
+            except NOT_FOUND_ERRORS:
                 continue
             self._self_cached = container.id
             return container.id
@@ -2381,7 +2381,7 @@ class SandboxManager:
             kwargs["tail"] = tail
         try:
             raw = container.logs(**kwargs)
-        except (APIError, DockerException) as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"logs unavailable: {scrub(exc)}", 500) from exc
         text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
         clipped = len(text) > config.MAX_OUTPUT_BYTES
@@ -2507,7 +2507,7 @@ class SandboxManager:
                         try:
                             self.client.images.remove(tag, force=False, noprune=True)
                             deleted_images += 1
-                        except (NotFound, DockerException) as exc:
+                        except NOT_FOUND_ERRORS as exc:
                             log.debug("cannot drop image tag %s: %s", tag, scrub(exc))
                 notes.append(f"stale_tags:{len(stale_tags)}")
             if snapshots_too:
@@ -2742,7 +2742,7 @@ class SandboxManager:
                 return
             network.connect(self_id)
             log.info("manager joined network %s for the port proxy", network_name)
-        except (NotFound, DockerException, APIError) as exc:
+        except NOT_FOUND_ERRORS as exc:
             log.warning("cannot join network %s: %s", network_name, scrub(exc))
 
     def container_address(self, sid: str) -> str:
@@ -2751,7 +2751,7 @@ class SandboxManager:
         container = self._container(record)
         try:
             attrs = container.attrs or {}
-        except (APIError, DockerException) as exc:
+        except ENGINE_ERRORS as exc:
             raise SandboxError(f"cannot inspect sandbox: {scrub(exc)}", 500) from exc
         networks = (attrs.get("NetworkSettings") or {}).get("Networks") or {}
         for name, entry in networks.items():
@@ -2798,7 +2798,7 @@ class SandboxManager:
     def _container(self, record: dict):
         try:
             return self.client.containers.get(record["container_id"])
-        except NotFound as exc:
+        except NOT_FOUND_ERRORS as exc:
             raise SandboxError(
                 f"container for sandbox {record['id']} no longer exists", 404
             ) from exc

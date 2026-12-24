@@ -23,7 +23,7 @@ key 分三个 scope，从低到高：**read**（看）→ **write**（改/跑命
 | GET | `/healthz` | 无 | 进程活着就算 ok，给 docker healthcheck 用 |
 | GET | `/readyz` | 无 | 依赖就绪（DB、docker socket），未就绪返回 503 |
 | GET | `/metrics` | 无 | Prometheus 文本格式指标 |
-| GET | `/api/info` | read | 版本、节点名、调用者 scope、端点表、TLS 状态 |
+| GET | `/api/info` | read | 版本、节点名、调用者 scope、端点表、TLS 状态、当前 docker 客户端（`docker_client`: `sdk` / `api`） |
 | GET | `/api/openapi.json` | admin | OpenAPI schema（`/docs` 故意关闭） |
 | GET | `/api/compose` | admin | 当前配置渲染出的 compose（排障用） |
 

@@ -126,6 +126,8 @@ def main() -> None:
     check("responses carry an x-request-id", bool(r.headers.get("x-request-id")))
     r = api.get("/api/info", headers={**AUTH, "X-Request-Id": "probe-123"})
     check("caller supplied request id is echoed", r.headers.get("x-request-id") == "probe-123")
+    check("info reports which docker client is in use",
+          r.json().get("docker_client") in ("sdk", "api"), r.json().get("docker_client"))
     check("sandbox is running", info["status"] == "running", info["status"])
 
     created = client_engine._containers[info["container_id"]]

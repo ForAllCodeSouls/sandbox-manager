@@ -11,6 +11,7 @@ Run: python3 tests/test_dockerapi.py     (prints "N checks passed")
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import os
@@ -54,22 +55,56 @@ NETWORKS = [{"Name": "sandbox-net"}, {"Name": "sbx-net-1"}]
 # docker writes the length big-endian: [stream][pad:3][size:4][payload]
 FRAMED_LOGS = (b"\x01\x00\x00\x00\x00\x00\x00\x05hello"
                b"\x02\x00\x00\x00\x00\x00\x00\x06 world")
+# exec output: stdout and stderr interleaved, as a real daemon sends it
+FRAMED_EXEC = (b"\x01\x00\x00\x00\x00\x00\x00\x03hi\n"
+               b"\x02\x00\x00\x00\x00\x00\x00\x04warn"
+               b"\x01\x00\x00\x00\x00\x00\x00\x05tail\n")
+
+
+def _tiny_tar() -> bytes:
+    import io
+    import tarfile
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        payload = b"file body\n"
+        info = tarfile.TarInfo("note.txt")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    return buffer.getvalue()
+
+
+TAR_BYTES = _tiny_tar()
+PATH_STAT = base64.b64encode(json.dumps({"name": "note.txt", "size": 10}).encode()).decode()
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     seen: list[tuple[str, str]] = []
+    last_body: bytes = b""
 
     def log_message(self, *args):  # keep the test output clean
         pass
 
-    def _reply(self, status: int, body: Any, ctype: str = "application/json") -> None:
+    def _reply(self, status: int, body: Any, ctype: str = "application/json",
+               headers: dict[str, str] | None = None) -> None:
         raw = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.wfile.write(raw)
+        except BrokenPipeError:  # a client that gave up is not a test failure
+            self.close_connection = True
+
+    def _read_body(self) -> bytes:
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        Handler.last_body = raw
+        return raw
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
         Handler.seen.append(("GET", self.path))
@@ -107,7 +142,36 @@ class Handler(BaseHTTPRequestHandler):
             if tail == "stats":
                 return self._reply(200, {"memory_stats": {"usage": 4096, "limit": 1048576},
                                          "cpu_stats": {"cpu_usage": {"total_usage": 10}}})
+            if tail == "archive":
+                # GET returns the tar, PUT accepts one; the stat rides in a header
+                if self.command == "PUT":
+                    _ = self._read_body()
+                    return self._reply(200, b"", "text/plain")
+                if "path=%2Fmissing" in self.path:
+                    return self._reply(404, {"message": "Could not find the file /missing"})
+                return self._reply(200, TAR_BYTES, "application/x-tar",
+                                   {"X-Docker-Container-Path-Stat": PATH_STAT})
+        if len(parts) == 3 and parts[0] == "containers" and parts[2] == "exec":
+            body = json.loads(self._read_body() or b"{}")
+            Handler.seen.append(("EXEC-CREATE", json.dumps(body)))
+            return self._reply(201, {"Id": "exec0a1b"})
+        if len(parts) == 3 and parts[0] == "exec":
+            if parts[2] == "start":
+                _ = self._read_body()
+                if parts[1] == "execfail":
+                    return self._reply(500, {"message": "exec already running"})
+                return self._reply(200, FRAMED_EXEC, "application/vnd.docker.raw-stream")
+            if parts[2] == "json":
+                return self._reply(200, {"ID": parts[1], "Running": False, "ExitCode": 7})
         return self._reply(404, {"message": f"no route for {path}"})
+
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
+        Handler.seen.append(("POST", self.path))
+        self.do_GET()
+
+    def do_PUT(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
+        Handler.seen.append(("PUT", self.path))
+        self.do_GET()
 
 
 class UnixServer(socketserver.ThreadingUnixStreamServer):
@@ -235,6 +299,62 @@ def main() -> int:
         check("facade: dunder lookups stay AttributeError so copy() works",
               isinstance(_boom(lambda: first.__deepcopy__), AttributeError)
               and copy.copy(first).id == first.id)
+
+        # --- stage 2: exec + archive ----------------------------------------
+        exec_id = api.exec_create("c0ffee", ["sh", "-c", "echo hi"],
+                                  user="sandbox", workdir="/workspace")
+        check("exec_create returns the id the way the SDK does",
+              exec_id == {"Id": "exec0a1b"}, exec_id)
+        sent = json.loads(Handler.seen[-1][1])
+        check("exec_create sends the SDK's field names",
+              sent == {"AttachStdout": True, "AttachStderr": True, "Tty": False,
+                       "Cmd": ["sh", "-c", "echo hi"], "User": "sandbox",
+                       "WorkingDir": "/workspace"}, sent)
+
+        pairs = list(api.exec_stream("exec0a1b"))
+        check("exec_stream separates stdout from stderr",
+              pairs == [(b"hi\n", b""), (b"", b"warn"), (b"tail\n", b"")], pairs)
+        merged = list(api.exec_start("exec0a1b", stream=True, demux=False))
+        check("exec_start(demux=False) merges in arrival order",
+              merged == [b"hi\n", b"warn", b"tail\n"], merged)
+        check("exec_inspect carries the exit code",
+              api.exec_inspect("exec0a1b")["ExitCode"] == 7)
+
+        result = inspected.exec_run(["sh", "-c", "x"], user="root")
+        check("facade: exec_run combines output and reports the exit code",
+              (result.exit_code, result.output) == (7, b"hi\nwarntail\n"), result)
+        demuxed = inspected.exec_run("echo hi", demux=True)
+        check("facade: exec_run(demux=True) hands back a (out, err) pair",
+              demuxed.output == (b"hi\ntail\n", b"warn"), demuxed.output)
+        exc = _boom(lambda: inspected.exec_run(["ls"], stdin=True))
+        check("facade: exec_run refuses the kwargs it cannot honour",
+              isinstance(exc, dockerapi.DockerAPIError) and exc.status_code == 501
+              and "stdin" in str(exc), repr(exc))
+        exc = _boom(lambda: api.exec_start("exec0a1b", socket=True))
+        check("exec_start(socket=True) says so instead of half-working",
+              isinstance(exc, dockerapi.DockerAPIError) and exc.status_code == 501, repr(exc))
+        check("a failed exec start is an engine error, not a hang",
+              _status(lambda: api.exec_start("execfail")) == 500)
+
+        _ = api.get_archive("c0ffee", "/workspace/note.txt")
+        check("get_archive streams the tar and reads the stat header",
+              b"".join(_[0]) == TAR_BYTES and _[1] == {"name": "note.txt", "size": 10}, _[1])
+        check("a missing path on get_archive is a 404",
+              _status(lambda: api.get_archive("c0ffee", "/missing")) == 404)
+
+        check("put_archive reports success", api.put_archive("c0ffee", "/workspace", TAR_BYTES))
+        check("put_archive sends the tar verbatim with a known length",
+              Handler.last_body == TAR_BYTES, len(Handler.last_body))
+        check("a missing container on put_archive is a 404",
+              _status(lambda: api.put_archive("gone", "/workspace", TAR_BYTES)) == 404)
+
+        stream, stat = inspected.get_archive("/workspace/note.txt")
+        check("facade: get_archive hands back the SDK's (stream, stat) pair",
+              b"".join(stream) == TAR_BYTES and stat["size"] == 10, stat)
+        check("facade: put_archive passes through",
+              inspected.put_archive("/workspace", TAR_BYTES) is True)
+        check("facade: logs decode the frame headers",
+              inspected.logs(tail=5) == b"hello world")
     finally:
         server.shutdown()
         server.server_close()

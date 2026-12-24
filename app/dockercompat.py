@@ -52,9 +52,9 @@ def _pick_name(attrs: dict) -> str:
 
 
 class Container:
-    """The SDK container surface, read-only."""
+    """The SDK container surface, read-only plus exec/archive."""
 
-    def __init__(self, attrs: dict) -> None:
+    def __init__(self, attrs: dict, api: Optional[DockerAPI] = None) -> None:
         self.attrs: dict = attrs
         ident = attrs.get("Id") or attrs.get("ID") or ""
         self.id: str = str(ident)
@@ -63,19 +63,79 @@ class Container:
         self.status: str = _pick_status(attrs)
         self.labels: dict = _pick_labels(attrs)
         self.image: Any = _ImageRef(self)
+        self._api = api
 
     def reload(self) -> None:  # pragma: no cover - nothing to do without an api ref
         raise DockerAPIError("reload() is not offered by the api client", 501)
 
+    # --- exec / archive (the first write paths that are migrated) -----------
+    def exec_run(self, cmd: Any, stdout: bool = True, stderr: bool = True,
+                 demux: bool = False, tty: bool = False, user: Optional[str] = None,
+                 workdir: Optional[str] = None, environment: Optional[dict] = None,
+                 **kwargs: Any) -> "ExecResult":
+        api = self._require_api("exec_run")
+        if kwargs:
+            raise DockerAPIError(
+                f"exec_run({', '.join(kwargs)}) is not migrated to the api client yet", 501)
+        argv = cmd if isinstance(cmd, list) else ["sh", "-c", str(cmd)]
+        exec_id = str(api.exec_create(self.id, argv, stdout=stdout, stderr=stderr, tty=tty,
+                                      user=user, workdir=workdir,
+                                      environment=environment)["Id"])
+        out = bytearray()
+        err = bytearray()
+        combined = bytearray()
+        for chunk_out, chunk_err in api.exec_stream(exec_id):
+            if chunk_out:
+                out += chunk_out
+                combined += chunk_out
+            if chunk_err:
+                err += chunk_err
+                combined += chunk_err
+        code = -1
+        try:
+            code = int(api.exec_inspect(exec_id).get("ExitCode") or 0)
+        except DockerAPIError:
+            pass
+        if demux:
+            return ExecResult(code, (bytes(out), bytes(err)))
+        # The SDK hands back interleaved bytes, in arrival order, not out-then-err.
+        return ExecResult(code, bytes(combined))
+
+    def put_archive(self, path: str, data: bytes) -> bool:
+        return self._require_api("put_archive").put_archive(self.id, path, data)
+
+    def get_archive(self, path: str):
+        return self._require_api("get_archive").get_archive(self.id, path)
+
+    def logs(self, tail: int = 100, timestamps: bool = False, **kwargs: Any) -> bytes:
+        if kwargs:
+            raise DockerAPIError(f"logs({', '.join(kwargs)}) is not migrated yet", 501)
+        return self._require_api("logs").logs(self.id, tail=tail, timestamps=timestamps).encode()
+
+    def _require_api(self, what: str) -> DockerAPI:
+        if self._api is None:
+            raise DockerAPIError(f"{what}() needs the api client", 501)
+        return self._api
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
-        # Writes (start/stop/remove/exec_run/logs/put_archive) live here on the
-        # SDK object. Raising beats returning None: a silent None would let a
-        # caller believe a container was stopped when nothing happened.
+        # Everything else (start/stop/remove/attach/...) stays unmigrated, and
+        # says so: returning None would let a caller believe work happened.
         raise DockerAPIError(
             f"containers.{name}() is not migrated to the api client yet "
             "(see docs/ROADMAP.md P2-6 stage 2)", 501)
+
+
+class ExecResult:
+    """What `docker` returns from exec_run: exit_code plus combined output."""
+
+    def __init__(self, exit_code: int, output: Any) -> None:
+        self.exit_code = exit_code
+        self.output = output
+
+    def __repr__(self) -> str:
+        return f"ExecResult(exit_code={self.exit_code}, output={self.output!r})"
 
 
 class _ImageRef:
@@ -100,10 +160,10 @@ class _Containers:
         if kwargs:
             raise DockerAPIError(
                 f"containers.list({', '.join(kwargs)}) is not migrated to the api client yet", 501)
-        return [Container(row) for row in self._api.containers(all=all, filters=filters)]
+        return [Container(row, self._api) for row in self._api.containers(all=all, filters=filters)]
 
     def get(self, ident: str) -> Container:
-        return Container(self._api.container(ident))
+        return Container(self._api.container(ident), self._api)
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):
