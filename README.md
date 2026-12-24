@@ -449,6 +449,7 @@ curl -s -X POST $API/api/sandboxes \
 | `/` 或 `Ctrl`+`K`（mac 上 `⌘`+`K`） | 命令面板 |
 | `j` | 后台任务面板 |
 | `u` | 审计面板 |
+| `y` | 用量：直接跳到「按 key 汇总」 |
 | `f` | 聚焦筛选框（`Esc` 清空并退出） |
 | `t` | 切换主题 |
 | `?` | 快捷键帮助 |
@@ -540,7 +541,7 @@ curl -s -X POST $API/api/sandboxes \
 
 ### 7.5 可观测与审计
 
-顶栏「审计」按钮（快捷键 `u`）就是这张表的窗口：按 actor、状态（`2xx` / `4xx` / `5xx` 或不填）、时间窗（15 分钟 / 1 小时 / 24 小时）、请求号筛，全部在服务端筛完再返回，页面上永远不会下载 500 行只为丢掉 480 行。面板里还能一键「校验哈希链」（断了会红着告诉你是第几行）和「导出 CSV」——导出走 `fetch` + blob，密钥不会被拼进 URL 留在历史记录里。点任意一行的时间就是复制它的 request_id，贴进日志弹窗的 grep 框里就能捞出那次调用的 traceback。
+顶栏「审计」按钮（快捷键 `u`）就是这张表的窗口：按 actor、状态（`2xx` / `4xx` / `5xx` 或不填）、时间窗（15 分钟 / 1 小时 / 24 小时）、请求号筛，全部在服务端筛完再返回，页面上永远不会下载 500 行只为丢掉 480 行。面板里还能一键「校验哈希链」（断了会红着告诉你是第几行）和「导出 CSV」——导出走 `fetch` + blob，密钥不会被拼进 URL 留在历史记录里。点任意一行的时间就是复制它的 request_id，贴进日志弹窗的 grep 框里就能捞出那次调用的 traceback。 面板顶上的「按 key 汇总」页签（快捷键 `y`）换一个问法：同一段时间里每把 key 调了多少次、失败几次、平均与最慢多久、最后一次是什么时候，上面还有一条按天的调用柱状图（失败叠加成红顶）。没有密钥的调用（bootstrap、OIDC 登录、60 秒终端票据）单独按 actor 列出来——「没带 key 却一直在调」本身就是要看见的异常。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -1175,7 +1176,7 @@ python scripts/footprint.py    # 体积/内存实测（wheels、import、峰值 
 
 依赖改动后要重新生成锁：`pip-compile --generate-hashes -o requirements.lock requirements.txt`（S3 额外包装在 `requirements-s3.lock`，默认镜像带 boto3，`docker build --build-arg MANAGER_WITH_S3=0` 可出精简版且不再支持 S3 快照）。
 
-测试覆盖 360 项断言：鉴权与 scope、吊销即失效、分享 token 冒充 API key 被拒、创建参数加固（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/超时、上传下载与路径穿越（含容器内符号链接指向 `/etc` 被 400 拒）、文件新建/改名/删除（含拒绝删根）、分享发放/执行/撤销/过期、只读分享不能 exec 也不能上传、TTL 回收、模板白名单、`/metrics`、stats、快照打点→改动→回滚、块备份轮转与哈希校验、限流、jobs 持久化与背压、任务续跑与重试、私钥加密、CSV 公式转义、上传拖尾与 Range、反代凭据剥离与体积上限、备份下载与容量上限、审计哈希链、漂移自检与修复、标签与备注过滤。
+测试覆盖 376 项断言：鉴权与 scope、吊销即失效、分享 token 冒充 API key 被拒、创建参数加固（cap_drop / no-new-privileges / read_only / 限额 / 只挂两个卷）、exec 的 stdout/stderr/超时、上传下载与路径穿越（含容器内符号链接指向 `/etc` 被 400 拒）、文件新建/改名/删除（含拒绝删根）、分享发放/执行/撤销/过期、只读分享不能 exec 也不能上传、TTL 回收、模板白名单、`/metrics`、stats、快照打点→改动→回滚、块备份轮转与哈希校验、限流、jobs 持久化与背压、任务续跑与重试、私钥加密、CSV 公式转义、上传拖尾与 Range、反代凭据剥离与体积上限、备份下载与容量上限、审计哈希链、按 key 用量聚合（含吊销后仍保留历史、未来时间窗为空、只读 key 403）、漂移自检与修复、标签与备注过滤。
 
 除主 e2e 之外还有两份专项用例：`tests/test_job_resume.py`（16 项，任务队列崩溃后续跑）、
 `tests/test_path_guard.py`（20 项，文件 API 的路径守卫，纯逻辑、不需要 docker）。
@@ -1187,7 +1188,7 @@ python scripts/footprint.py    # 体积/内存实测（wheels、import、峰值 
 make smoke
 ```
 
-CI 在 `.github/workflows/build.yml`：push 到 `main` 先跑测试（ruff + pyright 提示 + pip-audit + 360 项 e2e + 16 项续跑 + 20 项路径守卫），再 buildx 出 `linux/amd64` + `linux/arm64` 两个镜像推 GHCR（`:latest`、`:短sha`、`:分支名`），最后对构建出的 manager / runtime 镜像跑一遍 Trivy 镜像扫描。也可以在 Actions 页手动 `workflow_dispatch`。
+CI 在 `.github/workflows/build.yml`：push 到 `main` 先跑测试（ruff + pyright 提示 + pip-audit + 376 项 e2e + 16 项续跑 + 20 项路径守卫），再 buildx 出 `linux/amd64` + `linux/arm64` 两个镜像推 GHCR（`:latest`、`:短sha`、`:分支名`），最后对构建出的 manager / runtime 镜像跑一遍 Trivy 镜像扫描。也可以在 Actions 页手动 `workflow_dispatch`。
 
 **发版流程（维护者）**：改 `app/` → 本地 `make test` → `git push` → 等 Actions 绿 → 服务器 `POST /api/update {"restart":true}` → `GET /api/info` 看 `version`。
 

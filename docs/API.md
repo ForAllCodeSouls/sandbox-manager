@@ -341,6 +341,7 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 | GET | `/api/audit` | admin | 最近调用（actor / 路径 / 状态 / 耗时 / request id）；`?limit=` `?actor=` `?req=<request_id>` `?since=&until=`（unix 秒）`?status=404` 或 `?status=4xx` 过滤 |
 | GET | `/api/audit/verify` | admin | 重算审计哈希链；`?limit=N` 只校验最近 N 行，返回 `ok` / `checked` / `legacy` / `legacy_hash_rows` / `window` / `head` / `broken_id` |
 | GET | `/api/audit/export` | admin | 导出 `csv` 或 `json`，支持 `since` / `until` / `actor` / `req` / `status` |
+| GET | `/api/usage` | admin | 按 key 汇总：调用数、失败数（`status>=400`）、平均/最慢耗时、最近一次时间，外加按天的调用曲线；`?since=&until=`（unix 秒，可只给一头）；`since > until` 是 400 |
 | GET | `/api/logs` | read | manager 自身日志（抓 traceback 用） |
 | GET | `/api/recordings` | admin | 会话录制列表 |
 | GET | `/api/recordings/{name}` | admin | 下载一个录制 |
@@ -351,7 +352,31 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 curl -s $API/api/audit/verify -H "Authorization: Bearer $KEY" | jq .
 curl -s "$API/api/audit/verify?limit=200" -H "Authorization: Bearer $KEY" | jq .
 curl -sJO $API/api/maintenance/backups/sandbox-20261203T053340Z.db -H "Authorization: Bearer $KEY"
+curl -s "$API/api/usage?since=$(( $(date +%s) - 86400 ))" -H "Authorization: Bearer $KEY" | jq '.items[] | {label, calls, errors, avg_ms}'
 ```
+
+`/api/usage` 的形状：
+
+```json
+{
+  "items": [
+    {"key_id": "…", "label": "ci-read", "prefix": "sbx_3f…", "scope": "read", "revoked": false,
+     "source": "key", "calls": 128, "errors": 3, "avg_ms": 12.4, "max_ms": 903, "last_ts": 1798071185},
+    {"key_id": null, "label": "bootstrap", "prefix": "", "scope": "", "revoked": false,
+     "source": "actor", "calls": 59, "errors": 12, "avg_ms": 36.2, "max_ms": 2005, "last_ts": 1798071185}
+  ],
+  "days": [{"ts": 1798070400, "calls": 94, "errors": 38}],
+  "totals": {"calls": 94, "errors": 38, "keys": 2, "actors": 2},
+  "since": null,
+  "until": null
+}
+```
+
+三个细节：
+
+- **`key_id` 是分组依据**，不是 `label`。改标签、吊销之后再重建同名 key，历史不会被拆成两行，也不会张冠李戴。
+- **`source` 是 `"actor"` 的行**表示这次调用没有 key：bootstrap、OIDC 登录、60 秒终端票据。它们**不会被过滤掉**——「没有密钥却一直在调」正是运维要看见的东西。1.6.8 之前的历史行也没有 `key_id`，同样落在 `actor` 上。
+- **没有 ETag**：取这个接口本身也会写一行审计，所以两次结果不可能相同，`Cache-Control: no-store`。
 
 `verify` 的两个哈希细节值得知道：
 

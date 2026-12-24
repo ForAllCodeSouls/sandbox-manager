@@ -144,7 +144,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.6.7",
+    version="1.6.8",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -210,6 +210,9 @@ async def audit_and_metrics(request: Request, call_next):
             row = {
                 "ts": int(started),
                 "actor": who.label if who else "anonymous",
+                # Stable attribution for the per-key usage view; the label above
+                # stays the human-readable one and is what the audit table shows.
+                "key_id": who.key_id if who else None,
                 "scope": who.scope if who else "",
                 "ip": auth._client_ip(request),
                 "req": request_id,
@@ -454,6 +457,7 @@ _ENDPOINT_HINTS = {
     "POST /api/sandboxes/{id}/files/mkdir": "create a directory {path}",
     "POST /api/sandboxes/{id}/files/rename": "rename or move {path} to {to}",
     "GET /api/audit/verify": "recompute the audit hash chain",
+    "GET /api/usage": "calls, errors and latency per key (?since=&until=)",
     "POST /api/sandboxes": "create a throw-away sandbox (returns ssh private key once)",
     "GET /api/templates": "image presets available to create",
     "GET /api/sandboxes": "list live sandboxes (?label=key=value, ?q=name/note)",
@@ -563,7 +567,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.6.7",
+        "version": "1.6.8",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -615,6 +619,27 @@ def api_audit(limit: int = Query(default=100, ge=1, le=500), actor: Optional[str
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"items": rows, "count": len(rows)}
+
+
+@app.get("/api/usage", dependencies=[Depends(require_admin)])
+def api_usage(request: Request, response: Response, since: Optional[int] = None,
+              until: Optional[int] = None):
+    """Per-key call counts, error counts and latency, straight off the audit table.
+
+    `key_id` is what the numbers are grouped by, so revoking or renaming a key
+    does not fracture its history. The window is optional: without it the answer
+    covers whatever the audit retention still holds, which is also the only
+    thing an operator can act on.
+    """
+    if since is not None and until is not None and since > until:
+        raise HTTPException(status_code=400, detail="since must be <= until")
+    payload = manager.store.usage_by_key(since=since, until=until)
+    # Deliberately no ETag: this endpoint is audited like every other call, so
+    # asking for it always appends a row and the numbers are never the same
+    # twice. A validator here would cost a hash of the whole payload and never
+    # hit 304 — `no-store` is the honest answer instead.
+    response.headers["Cache-Control"] = "no-store"
+    return payload
 
 
 @app.get("/api/host", dependencies=[Depends(require_read)])

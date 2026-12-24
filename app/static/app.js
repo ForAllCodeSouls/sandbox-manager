@@ -1813,6 +1813,7 @@
       { label: "检查更新", kind: "view", aliases: ["update", "upgrade"], run: () => $("btnUpdate").click() },
       { label: "查看运行日志", kind: "view", aliases: ["logs"], run: () => $("btnLogs").click() },
       { label: "审计：谁调了什么", kind: "view", hint: "u", aliases: ["audit", "审计", "trail"], run: () => $("btnAudit").click() },
+      { label: "用量：每个 key 调了多少", kind: "view", hint: "y", aliases: ["usage", "用量", "quota", "计费"], run: () => { $("btnAudit").click(); setTimeout(() => setAuditMode("usage"), 0); } },
       { label: "切换主题（暗 / 亮 / 自动）", kind: "act", hint: "t", aliases: ["theme", "dark", "light"], run: () => cycleTheme() },
       { label: "键盘快捷键帮助", kind: "help", hint: "?", aliases: ["help", "keys"], run: () => open("ovHelp") },
     ];
@@ -2111,7 +2112,10 @@
   // The audit table is already the answer to "who deleted it"; this panel is
   // just a window onto it. Filters run server side so a 500-row page is never
   // downloaded to throw 490 rows away.
-  const auditView = { actor: "", status: "", req: "", since: null, limit: 200 };
+  // `mode` switches the same modal between the row-by-row trail and the
+  // per-key totals; both read the same window selector so the numbers a user
+  // compares always cover the same span.
+  const auditView = { actor: "", status: "", req: "", since: null, limit: 200, mode: "rows" };
 
   function auditQuery() {
     const parts = ["limit=" + auditView.limit];
@@ -2229,24 +2233,132 @@
     return kb + " KB";
   }
 
+  /* -------- 按 key 汇总 -------- */
+  // The rows view answers "what happened"; this one answers "who is using the
+  // box". Attribution is the key id server side, so renaming or revoking a key
+  // does not split its history — and calls without a key (bootstrap, OIDC,
+  // one-shot tickets) are listed by label instead of being quietly dropped.
+  function setAuditMode(mode) {
+    auditView.mode = mode === "usage" ? "usage" : "rows";
+    const usage = auditView.mode === "usage";
+    $("auditRowsPane").hidden = usage;
+    $("auditUsagePane").hidden = !usage;
+    Array.prototype.forEach.call($("auditMode").querySelectorAll("button"), (btn) => {
+      const on = btn.dataset.mode === auditView.mode;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    if (usage) loadUsage(); else loadAudit();
+  }
+
+  function reloadAuditView() {
+    readAuditFilters();
+    if (auditView.mode === "usage") loadUsage(); else loadAudit();
+  }
+
+  function usageWindow() {
+    const parts = [];
+    if (auditView.since) parts.push("since=" + auditView.since);
+    return parts.length ? "?" + parts.join("&") : "";
+  }
+
+  function dayLabel(ts) {
+    const d = new Date(ts * 1000);
+    return String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+
+  function drawUsageBars(days) {
+    const bars = $("usageBars");
+    const axis = $("usageAxis");
+    bars.innerHTML = "";
+    axis.innerHTML = "";
+    if (!days.length) return;
+    let peak = 1;
+    days.forEach((day) => { if (day.calls > peak) peak = day.calls; });
+    days.forEach((day) => {
+      const col = el("div", "usage-col");
+      col.title = dayLabel(day.ts) + " · " + day.calls + " 次" + (day.errors ? " · " + day.errors + " 失败" : "");
+      if (day.errors) {
+        const err = el("span", "err");
+        err.style.height = Math.max(1, Math.round((day.errors / peak) * 100)) + "%";
+        col.appendChild(err);
+      }
+      const ok = el("span", "");
+      ok.style.height = Math.max(1, Math.round(((day.calls - day.errors) / peak) * 100)) + "%";
+      col.appendChild(ok);
+      bars.appendChild(col);
+    });
+    axis.appendChild(el("span", "", dayLabel(days[0].ts)));
+    axis.appendChild(el("span", "", days.length + " 天 · 峰值 " + peak));
+    axis.appendChild(el("span", "", dayLabel(days[days.length - 1].ts)));
+  }
+
+  async function loadUsage() {
+    const table = $("usageTable");
+    try {
+      const res = await api("/api/usage" + usageWindow());
+      const rows = res.items || [];
+      const totals = res.totals || { calls: 0, errors: 0 };
+      $("auditSub").textContent = totals.calls + " 次调用" + (totals.errors ? " · " + totals.errors + " 次失败" : "") +
+        " · " + rows.length + " 个来源";
+      drawUsageBars(res.days || []);
+      table.innerHTML = "";
+      if (!rows.length) {
+        const hint = el("div", "hint", "这个窗口里没有调用。");
+        hint.style.cssText = "padding:10px 6px";
+        table.appendChild(hint);
+        return;
+      }
+      const head = el("tr", "jobs-head");
+      ["密钥", "作用域", "调用", "失败", "平均", "最慢", "最近"].forEach((label, i) => {
+        head.appendChild(el("td", i >= 2 ? "num" : "", label));
+      });
+      table.appendChild(head);
+      rows.forEach((row, index) => {
+        const tr = el("tr", index === 0 ? "row-first" : "");
+        const name = el("td", "name");
+        name.appendChild(el("b", "", row.label));
+        if (row.prefix) name.appendChild(el("span", "chip", row.prefix + "…"));
+        if (row.source === "actor") name.appendChild(el("span", "chip", "无密钥"));
+        if (row.revoked) name.appendChild(el("span", "state-tag failed", "已吊销"));
+        tr.appendChild(name);
+        tr.appendChild(el("td", "", row.scope || "—"));
+        tr.appendChild(el("td", "num", String(row.calls)));
+        const errs = el("td", "num", String(row.errors));
+        if (row.errors) errs.style.color = "var(--red)";
+        tr.appendChild(errs);
+        tr.appendChild(el("td", "num", row.calls ? row.avg_ms + "ms" : "—"));
+        tr.appendChild(el("td", "num", row.max_ms ? row.max_ms + "ms" : "—"));
+        tr.appendChild(el("td", "num", row.last_ts ? clockTime(row.last_ts) : "—"));
+        table.appendChild(tr);
+      });
+    } catch (err) {
+      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+    }
+  }
+
   function openAudit() {
     open("ovAudit");
     $("auditVerdict").textContent = "";
-    loadAudit();
+    setAuditMode(auditView.mode);
   }
 
   $("btnAudit").onclick = openAudit;
-  $("btnAuditRefresh").onclick = () => { readAuditFilters(); loadAudit(); };
-  $("btnAuditApply").onclick = () => { readAuditFilters(); loadAudit(); };
+  $("btnAuditRefresh").onclick = reloadAuditView;
+  $("btnAuditApply").onclick = reloadAuditView;
+  $("auditMode").onclick = (ev) => {
+    const btn = ev.target.closest("button[data-mode]");
+    if (btn) setAuditMode(btn.dataset.mode);
+  };
   $("btnAuditVerify").onclick = verifyAuditChain;
   $("btnAuditCsv").onclick = exportAuditCsv;
   ["auditActor", "auditReq"].forEach((id) => {
     $(id).addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") { readAuditFilters(); loadAudit(); }
+      if (ev.key === "Enter") reloadAuditView();
     });
   });
   ["auditStatus", "auditWindow"].forEach((id) => {
-    $(id).addEventListener("change", () => { readAuditFilters(); loadAudit(); });
+    $(id).addEventListener("change", reloadAuditView);
   });
   $("btnTheme").onclick = () => cycleTheme();
 
@@ -2295,6 +2407,7 @@
       case "t": e.preventDefault(); cycleTheme(); break;
       case "j": e.preventDefault(); $("btnJobs").click(); break;
       case "u": e.preventDefault(); $("btnAudit").click(); break;
+      case "y": e.preventDefault(); $("btnAudit").click(); setAuditMode("usage"); break;
       case "f": e.preventDefault(); $("filterInput").focus(); $("filterInput").select(); break;
       default: break;
     }

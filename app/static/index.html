@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=178" />
+<link rel="stylesheet" href="/static/app.css?v=179" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -199,7 +199,7 @@
 
 <!-- ================= web tty modal ================= -->
 <div class="overlay" id="ovTty">
-  <div class="modal wide" style="width:min(1000px,96vw)">
+  <div class="modal wide" style="width:min(1000px,100%)">
     <div class="modal-head">
       <h2>Web 终端</h2><span class="sub" id="ttySub"></span>
       <button class="close" data-close>×</button>
@@ -215,7 +215,7 @@
 
 <!-- ================= stats modal ================= -->
 <div class="overlay" id="ovStats">
-  <div class="modal wide" style="width:min(860px,96vw)">
+  <div class="modal wide" style="width:min(860px,100%)">
     <div class="modal-head"><h2>资源监控</h2><span class="sub" id="statsSub"></span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <div id="hostLine" class="hint"></div>
@@ -227,7 +227,7 @@
 
 <!-- ================= keys modal ================= -->
 <div class="overlay" id="ovKeys">
-  <div class="modal wide" style="width:min(760px,96vw)">
+  <div class="modal wide" style="width:min(760px,100%)">
     <div class="modal-head"><h2>API Key 管理</h2><span class="sub">多把并存 · 轮换不断线</span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <div class="stat-table" id="keyTable"></div>
@@ -249,7 +249,7 @@
 
 <!-- ================= sandbox logs modal ================= -->
 <div class="overlay" id="ovSbxLogs">
-  <div class="modal wide" style="width:min(900px,96vw)">
+  <div class="modal wide" style="width:min(900px,100%)">
     <div class="modal-head"><h2>容器日志</h2><span class="sub" id="sbxLogsSub"></span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <pre id="sbxLogsOut" style="margin:0;font-family:var(--mono);font-size:12px;line-height:1.55;color:var(--muted);white-space:pre-wrap;max-height:min(64vh,560px);overflow:auto"></pre>
@@ -260,7 +260,7 @@
 
 <!-- ================= maintenance modal ================= -->
 <div class="overlay" id="ovMaint">
-  <div class="modal wide" style="width:min(820px,96vw)">
+  <div class="modal wide" style="width:min(820px,100%)">
     <div class="modal-head"><h2>维护</h2><span class="sub" id="maintSub"></span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <div class="stat-table" id="maintTable"></div>
@@ -293,7 +293,7 @@
 
 <!-- ================= snapshots modal ================= -->
 <div class="overlay" id="ovSnaps">
-  <div class="modal wide" style="width:min(720px,96vw)">
+  <div class="modal wide" style="width:min(720px,100%)">
     <div class="modal-head"><h2>快照</h2><span class="sub" id="snapSub"></span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <div class="hint">把 /workspace 和 /home/sandbox 打包；恢复会先停容器、铺回卷、再启动。</div>
@@ -305,7 +305,7 @@
 
 <!-- ================= recordings modal ================= -->
 <div class="overlay" id="ovRec">
-  <div class="modal wide" style="width:min(760px,96vw)">
+  <div class="modal wide" style="width:min(760px,100%)">
     <div class="modal-head"><h2>终端录像</h2><span class="sub" id="recSub"></span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <div class="hint">Web 终端每次打开都会写一份 asciinema v2 (.cast)。用 <code>asciinema play xxx.cast</code> 回放，或直接下载。</div>
@@ -456,7 +456,7 @@
 
 <!-- ================= jobs modal ================= -->
 <div class="overlay" id="ovJobs">
-  <div class="modal wide" style="width:min(840px,96vw)">
+  <div class="modal wide" style="width:min(840px,100%)">
     <div class="modal-head"><h2>后台任务</h2><span class="sub" id="jobsSub"></span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <div class="hint">快照和恢复在后台线程池里跑（默认 2 个并发）。排队中的任务可以撤回，已经跑起来的不会被打断——写了一半的 tar 比等待更糟。</div>
@@ -474,10 +474,27 @@
 
 <!-- ================= audit trail ================= -->
 <div class="overlay" id="ovAudit">
-  <div class="modal wide" style="width:min(920px,96vw)">
+  <div class="modal wide" style="width:min(920px,100%)">
     <div class="modal-head"><h2>审计</h2><span class="sub" id="auditSub"></span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <div class="hint">每一次带密钥的调用都在这里，按哈希链串起来——改过一行，下面的「校验」立刻红。只读账号也能看的是 <code>/api/audit</code>，导出走同一个筛选条件。</div>
+      <div class="jobchips" id="auditMode" style="margin-bottom:10px" role="tablist" aria-label="审计视图">
+        <button class="chip-btn on" data-mode="rows" role="tab" aria-selected="true">明细</button>
+        <button class="chip-btn" data-mode="usage" role="tab" aria-selected="false">按 key 汇总</button>
+      </div>
+      <!-- 时间窗是两个视图共用的，所以放在切换条旁边而不是明细的筛选行里：
+           否则切到汇总页就再也改不了窗口。 -->
+      <div class="audit-window">
+        <select id="auditWindow" aria-label="时间范围">
+          <option value="">全部时间</option>
+          <option value="900">最近 15 分钟</option>
+          <option value="3600">最近 1 小时</option>
+          <option value="86400">最近 24 小时</option>
+          <option value="604800">最近 7 天</option>
+        </select>
+        <span class="hint" id="auditWindowHint">这个窗口对「明细」和「按 key 汇总」同时生效</span>
+      </div>
+      <div id="auditRowsPane">
       <div class="audit-filters">
         <input id="auditActor" placeholder="actor（如 bootstrap）" aria-label="按 actor 过滤" />
         <select id="auditStatus" aria-label="按响应状态过滤">
@@ -486,12 +503,6 @@
           <option value="4xx">4xx 客户端错误</option>
           <option value="5xx">5xx 服务端错误</option>
         </select>
-        <select id="auditWindow" aria-label="时间范围">
-          <option value="">全部时间</option>
-          <option value="900">最近 15 分钟</option>
-          <option value="3600">最近 1 小时</option>
-          <option value="86400">最近 24 小时</option>
-        </select>
         <input id="auditReq" placeholder="请求号 request_id" aria-label="按请求号过滤" />
         <button id="btnAuditApply" class="ghost">筛选</button>
         <button id="btnAuditVerify" class="ghost">校验哈希链</button>
@@ -499,6 +510,13 @@
       </div>
       <div class="hint" id="auditVerdict"></div>
       <div class="stat-table" id="auditTable" style="margin-top:10px"></div>
+      </div>
+      <div id="auditUsagePane" hidden>
+        <div class="hint" id="usageHint">按密钥汇总调用次数、失败数和耗时；没有密钥的调用（bootstrap、OIDC 登录、单次票据）按 actor 单列，不会被藏起来。</div>
+        <div class="usage-bars" id="usageBars" aria-hidden="true"></div>
+        <div class="usage-axis" id="usageAxis"></div>
+        <div class="stat-table-wrap"><div class="stat-table" id="usageTable" style="margin-top:10px"></div></div>
+      </div>
     </div>
     <div class="modal-foot">
       <span class="hint">点任意一行的时间可以复制它的 request_id，贴进日志的 grep 里就能把那次调用的 traceback 捞出来</span>
@@ -520,6 +538,7 @@
         <div><kbd>t</kbd> <b>切换主题</b></div>
         <div><kbd>j</kbd> <b>后台任务</b></div>
         <div><kbd>u</kbd> <b>审计</b></div>
+        <div><kbd>y</kbd> <b>用量</b></div>
         <div><kbd>?</kbd> <b>这份帮助</b></div>
         <div><kbd>Esc</kbd> <b>关闭弹窗</b></div>
       </div>
@@ -529,6 +548,6 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=178"></script>
+<script defer src="/static/app.js?v=179"></script>
 </body>
 </html>

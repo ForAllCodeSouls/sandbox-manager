@@ -531,7 +531,35 @@
   html[data-theme="light"] .chip-btn.on { color: #06202b; }
   .jobs-bar .hint { font-size: 11px; }
 
+  /* ------------------------------------------------------ per-key usage */
+  /* Self-drawn bar chart: one column per day, failures stacked on top in red.
+     No chart library, no canvas — a flex row of divs scales to any width and
+     costs nothing when the panel is closed. */
+  .usage-bars {
+    display: flex; align-items: flex-end; gap: 3px; height: 64px; margin: 12px 0 4px;
+  }
+  .usage-col {
+    flex: 1 1 0; min-width: 3px; height: 100%;
+    display: flex; flex-direction: column; justify-content: flex-end; gap: 2px;
+  }
+  .usage-col span { display: block; border-radius: 2px 2px 1px 1px; background: var(--cyan); opacity: .55; }
+  .usage-col span.err { background: var(--red); opacity: .9; }
+  .usage-col:hover span { opacity: 1; }
+  .usage-axis {
+    display: flex; justify-content: space-between; gap: 8px;
+    font-size: 10.5px; color: var(--dim); font-family: var(--mono); letter-spacing: .02em;
+  }
+  .usage-axis span:empty { display: none; }
+
   /* ------------------------------------------------------------ audit view */
+  .audit-window {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 10px;
+  }
+  .audit-window select {
+    width: auto; font-family: var(--mono); font-size: 12px; padding: 6px 9px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--glass); color: var(--text);
+  }
+  .audit-window .hint { font-size: 11px; }
   .audit-filters {
     display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px;
   }
@@ -572,4 +600,11 @@
     .brand small { display: none; }
     .topbar { flex-wrap: wrap; }
     button { padding: 8px 12px; }
+    /* A wide table cannot reflow into one column without becoming unreadable,
+       so the table scrolls sideways and the modal never does. */
+    .overlay { padding: 10px; }
+    .stat-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .stat-table-wrap > .stat-table { min-width: 520px; }
+    .usage-bars { height: 52px; gap: 2px; }
+    .usage-axis { font-size: 10px; }
   }
