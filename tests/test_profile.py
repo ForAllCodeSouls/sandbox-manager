@@ -167,6 +167,9 @@ def test_recommend_empty() -> None:
                                  "memory": config.DEFAULT_MEMORY,
                                  "ttl": config.DEFAULT_TTL}, out["recommended"])
     check("no data -> a human reason", bool(out["notes"]), out["notes"])
+    # The console needs the threshold to say "再采 2 次"; hard-coding 3 in the JS
+    # would silently lie the day MIN_SAMPLES moves.
+    check("every answer carries the sample threshold", out["min_samples"] == profile.MIN_SAMPLES, out)
 
 
 def test_recommend_too_few_samples() -> None:
@@ -179,6 +182,8 @@ def test_recommend_too_few_samples() -> None:
     check("one sample -> still reports the peak it saw",
           out["peaks"]["memory_mib"] == 900.0, out["peaks"])
     check("one sample -> default TTL", out["recommended"]["ttl"] == 1800, out["recommended"])
+    check("too-few branch also carries the threshold",
+          out["min_samples"] == profile.MIN_SAMPLES, out)
 
 
 def test_recommend_measured() -> None:
@@ -189,6 +194,8 @@ def test_recommend_measured() -> None:
     }
     out = profile.recommend(entry, default_cpus=1.0, default_memory="1g", default_ttl=3600)
     check("measured -> source=measured", out["source"] == "measured", out)
+    check("measured branch carries the threshold too",
+          out["min_samples"] == profile.MIN_SAMPLES, out)
     check("measured -> high confidence at 30 samples / 1200s",
           out["confidence"] == "high", out)
     # 700 MiB * 1.5 = 1050 MiB -> next step 1536

@@ -728,6 +728,27 @@
     return (seconds / 3600).toFixed(1).replace(/\.0$/, "") + "h";
   }
 
+  // "768m" / "1g" / "512M" -> bytes. Used only to compare two quotas, so an
+  // unparseable string returns null and the caller just skips the delta row.
+  function parseMemory(text) {
+    const m = /^\s*([0-9.]+)\s*([kmg])?b?\s*$/i.exec(String(text || ""));
+    if (!m) return null;
+    const scale = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 }[String(m[2] || "").toLowerCase()] || 1;
+    return Math.round(parseFloat(m[1]) * scale);
+  }
+
+  // "省 128 MiB" / "多 256 MiB" / "持平" — the sign that matters in this sheet is
+  // "does my next box cost less", not "is the number bigger".
+  function fmtDelta(next, now, unit) {
+    if (next === null || now === null || next === undefined || now === undefined) return null;
+    const diff = next - now;
+    if (!diff) return "持平";
+    const size = unit === "MiB"
+      ? Math.round(Math.abs(diff) / (1024 ** 2)) + " MiB"
+      : Math.round(Math.abs(diff) * 100) / 100 + (unit ? " " + unit : "");
+    return diff < 0 ? "省 " + size : "多 " + size;
+  }
+
   function fmtBytes(n) {
     if (!n) return "0 B";
     const units = ["B", "KB", "MB", "GB", "TB"];
@@ -1243,6 +1264,13 @@
     return opt;
   }
 
+  // "省" is always good here (a smaller box doing the same job), "多" is a
+  // question the reader has to answer — so it gets the amber, not the red.
+  function tone(delta) {
+    if (!delta || delta === "持平") return "";
+    return delta.indexOf("省") === 0 ? "good" : "warn";
+  }
+
   function renderProfile(item, data) {
     profCurrent = { item, data };
     const rec = data.recommended || {};
@@ -1271,12 +1299,31 @@
     row("现在开着", item.cpus + " 核 / " + item.memory);
     row("建议开", rec.cpus + " 核 / " + rec.memory + " / " + fmtWindow(rec.ttl), "strong");
 
+    // The three deltas next to the recommendation are the actual decision: a
+    // suggestion that costs more is either an OOM warning or noise, and the
+    // colour has to say which. `good` = cheaper, `warn` = more expensive.
+    const cpuDelta = fmtDelta(Number(rec.cpus), Number(item.cpus), "核");
+    const memDelta = fmtDelta(parseMemory(rec.memory), parseMemory(item.memory), "MiB");
+    const ttlDelta = fmtDelta(Math.round(Number(rec.ttl) / 60),
+      Math.round(Number(item.ttl) / 60), "分钟");
+    if (cpuDelta) row("CPU 相比现在", cpuDelta, tone(cpuDelta));
+    if (memDelta) row("内存相比现在", memDelta, tone(memDelta));
+    if (ttlDelta) row("存活相比现在", ttlDelta, tone(ttlDelta));
+
     const notes = $("profNotes");
     notes.innerHTML = "";
     (data.notes || []).forEach((text) => notes.appendChild(el("li", "", text)));
-    $("profNote").textContent = data.source === "measured"
-      ? "这是按实测给的，抄回新建框就是「同样的活，更省的机器」。"
-      : "还没有足够样本，先按你现在的配额给；多让它跑一会儿再看。";
+    if (data.source === "measured") {
+      $("profNote").textContent = "这是按实测给的，抄回新建框就是「同样的活，更省的机器」。";
+    } else {
+      // Threshold comes from the server: hard-coding 3 here would keep saying
+      // "再采 1 次" forever the day MIN_SAMPLES changes.
+      const need = Math.max(0, (data.min_samples || 0) - (data.sample_count || 0));
+      $("profNote").textContent = need > 0
+        ? "还差 " + need + " 次采样（现在 " + (data.sample_count || 0) + "/" + data.min_samples
+          + "），先按你现在的配额给；后台每 20 秒顺手记一台，过几分钟再看。"
+        : "样本够了但观测窗口太短，先按你现在的配额给；让它多跑一会儿再看。";
+    }
     $("btnProfBuild").disabled = SHARE_MODE;
     open("ovProfile");
   }

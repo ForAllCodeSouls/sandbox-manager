@@ -319,6 +319,11 @@
 .prof-grid .k { color: var(--muted); font-size: 12px; }
 .prof-grid .v { font-family: var(--mono); font-size: 13px; color: var(--text); }
 .prof-grid .v.strong { color: var(--cyan); font-weight: 600; }
+/* Delta rows: cheaper is green, more expensive is amber — never red. A
+   suggestion that costs more is a question for the reader (did it OOM?), not
+   an error, and red would teach people to ignore the colour. */
+.prof-grid .v.good { color: var(--green); }
+.prof-grid .v.warn { color: var(--amber); }
 .prof-note {
   margin: 14px 0 0;
   font-size: 12.5px;

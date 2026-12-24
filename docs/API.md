@@ -76,6 +76,7 @@ curl -s -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes/$SID/profile |
   "source": "measured",
   "confidence": "high",
   "sample_count": 30,
+  "min_samples": 3,
   "span_seconds": 1200,
   "recommended": {"cpus": 3.0, "memory": "1536m", "ttl": 1800},
   "peaks": {"cpu_percent": 210.0, "cpus": 2.1, "memory_bytes": 734003200,
@@ -93,6 +94,7 @@ curl -s -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes/$SID/profile |
 - **CPU**：峰值（100% = 1 核）× 1.25，向上取到 0.5/1/2/3/4 核 —— 与创建对话框的档位一致，建议值一定能填回去。
 - **TTL**：观测窗口 × 1.5，按 15 分钟取整、夹在 `[900, SANDBOX_MAX_TTL]`；窗口不足 5 分钟就退回默认 TTL 并在 `notes` 里说明。
 - **置信度**：`high` = ≥20 个样本且窗口 ≥10 分钟；`medium` = ≥8 个样本；不足 3 个样本直接 `source: "default"`。
+- **`min_samples`**（1.9.2 起）：按实测给数所需的样本门槛（当前 3，常量在 `app/profile.py`）。控制台用它算「还差几次采样」，所以这个数改了以后网页会自动跟上，不会永远说「再采 1 次」。
 - **`source`**：`measured` 表示按实测给；`default` 表示没有足够样本（沙箱刚建、或从没被采样过），此时
   `recommended` 等于你建它时用的配额，`notes` 说明原因。服务重启后表是空的，回答 `default` 是正常的。
 

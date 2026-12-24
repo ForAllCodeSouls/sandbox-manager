@@ -127,7 +127,29 @@ check("rebuildFromProfile reads the endpoint before filling",
       "await fetchProfile(item)" in JS.split("async function rebuildFromProfile(", 1)[1].split("\n  }", 1)[0])
 
 # --- styling --------------------------------------------------------------
+# Deltas: three rows comparing the suggestion with the live quota. They are the
+# actual decision, so they must be computed from both sides, not printed as "+".
+check("app.js parses docker memory strings to compare quotas",
+      "function parseMemory(" in JS and "1024 ** 3" in JS)
+check("app.js phrases deltas as 省 / 多 / 持平", "function fmtDelta(" in JS
+      and 'return "持平"' in JS and '"省 "' in JS)
+check("cpu and memory deltas compare both sides",
+      'fmtDelta(Number(rec.cpus), Number(item.cpus)' in JS
+      and 'fmtDelta(parseMemory(rec.memory), parseMemory(item.memory), "MiB")' in JS)
+# TTL is seconds in the payload but people think in minutes; the row must convert,
+# and both sides must go through the same conversion.
+check("ttl delta is expressed in minutes from both sides",
+      'fmtDelta(Math.round(Number(rec.ttl) / 60),' in JS
+      and 'Math.round(Number(item.ttl) / 60), "分钟")' in JS)
+check("tone() maps 省 to good and everything else to warn",
+      'delta.indexOf("省") === 0 ? "good" : "warn"' in JS)
+check("the not-measured note reads the threshold from the server",
+      "data.min_samples" in JS and "还差 " in JS)
+check("the sample threshold is never hard-coded in the console", "min_samples = 3" not in JS)
+
 check("app.css styles the grid", ".prof-grid {" in CSS and ".prof-grid .k {" in CSS)
+check("delta colours exist and are not red", ".prof-grid .v.good" in CSS
+      and ".prof-grid .v.warn" in CSS and ".prof-grid .v.danger" not in CSS)
 check("the highlighted recommended row has its own hook", ".prof-grid .v.strong" in CSS)
 check("notes list and note paragraph are styled",
       ".prof-notes {" in CSS and ".prof-note {" in CSS)
@@ -136,12 +158,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
       and ".prof-grid { grid-template-columns: 1fr;" in CSS)
 
 # --- version anchors ------------------------------------------------------
-check("main.py reports 1.9.1", 'version="1.9.1"' in MAIN and '"version": "1.9.1"' in MAIN)
+check("main.py reports 1.9.1", 'version="1.9.2"' in MAIN and '"version": "1.9.2"' in MAIN)
 check("no older version string is left in main.py",
-      "1.9.0" not in MAIN and "1.8.9" not in MAIN)
+      "1.9.1" not in MAIN and "1.9.0" not in MAIN and "1.8.9" not in MAIN)
 check("index.html pins ?v=195 on both assets",
-      "app.css?v=195" in HTML and "app.js?v=195" in HTML)
-check("no older ?v= is left behind", "?v=194" not in HTML and "?v=193" not in HTML)
+      "app.css?v=196" in HTML and "app.js?v=196" in HTML)
+check("no older ?v= is left behind", "?v=195" not in HTML and "?v=194" not in HTML)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
