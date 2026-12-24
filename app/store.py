@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS audit (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
     ts      INTEGER NOT NULL,
     actor   TEXT,
+    key_id  TEXT,                          -- api_keys.id; NOT part of the hash chain
     scope   TEXT,
     ip      TEXT,
     req     TEXT,                          -- X-Request-Id, joins logs to audit
@@ -224,6 +225,11 @@ class Store:
         audit_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(audit)")}
         if "req" not in audit_columns:
             self._conn.execute("ALTER TABLE audit ADD COLUMN req TEXT")
+        if "key_id" not in audit_columns:
+            # Additive: rows written before 1.6.8 keep NULL and are attributed by
+            # their actor label instead. The hash chain does not cover this
+            # column (see `_flush_audit_locked`), so old rows still verify.
+            self._conn.execute("ALTER TABLE audit ADD COLUMN key_id TEXT")
         for column in ("prev", "hash"):
             if column not in audit_columns:
                 self._conn.execute(f"ALTER TABLE audit ADD COLUMN {column} TEXT")
@@ -658,17 +664,24 @@ class Store:
         buf = getattr(self, "_audit_buf", [])
         if not buf:
             return
+        # `core` is exactly what the hash chain covers, and it must stay the same
+        # 9 fields forever: the verifier rebuilds the digest from these values,
+        # so appending a column here would invalidate every row already written.
+        # `key_id` therefore travels beside `core`, not inside it.
         rows = [
             (
-                int(r["ts"]),
-                r.get("actor"),
-                r.get("scope"),
-                r.get("ip"),
-                r.get("req"),
-                r.get("method"),
-                r.get("path"),
-                int(r.get("status") or 0),
-                int(r.get("ms") or 0),
+                (
+                    int(r["ts"]),
+                    r.get("actor"),
+                    r.get("scope"),
+                    r.get("ip"),
+                    r.get("req"),
+                    r.get("method"),
+                    r.get("path"),
+                    int(r.get("status") or 0),
+                    int(r.get("ms") or 0),
+                ),
+                r.get("key_id"),
             )
             for r in buf
         ]
@@ -676,14 +689,14 @@ class Store:
         self._audit_buf_since = 0.0
         head = getattr(self, "_audit_head", "genesis") or "genesis"
         chained = []
-        for row in rows:
-            digest = self._audit_hash(head, row)
-            chained.append((*row, head, digest))
+        for core, key_id in rows:
+            digest = self._audit_hash(head, core)
+            chained.append((*core, key_id, head, digest))
             head = digest
         self._audit_head = head
         self._conn.executemany(
-            "INSERT INTO audit (ts, actor, scope, ip, req, method, path, status, ms, prev, hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO audit (ts, actor, scope, ip, req, method, path, status, ms, key_id, "
+            "prev, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             chained,
         )
         # Keep the table bounded; it is an operations log, not a warehouse.
@@ -790,6 +803,82 @@ class Store:
         with self._lock:
             rows = self._conn.execute(query, args).fetchall()
         return [dict(r) for r in rows]
+
+    def usage_by_key(self, since: Optional[int] = None,
+                     until: Optional[int] = None) -> dict:
+        """Calls, errors and latency per key over the retained audit window.
+
+        Attribution is `key_id` (the uuid in `api_keys`), which survives a
+        rename and never collides when two keys share a label. Rows written
+        before 1.6.8, the bootstrap principal and OIDC sessions have no key row,
+        so they are attributed by actor label and reported with `source`
+        `"actor"` — the console shows them under their label instead of hiding
+        them, because "no key" traffic is exactly what an operator wants to see.
+
+        Everything is one GROUP BY per question: the audit table is capped by
+        `AUDIT_LIMIT`, so this stays a small scan even on a busy box.
+        """
+        self.flush_audit()
+        where = ""
+        args: list = []
+        if since is not None:
+            where += " AND ts >= ?"
+            args.append(int(since))
+        if until is not None:
+            where += " AND ts <= ?"
+            args.append(int(until))
+        with self._lock:
+            groups = self._conn.execute(
+                "SELECT COALESCE(key_id, '') AS key_id, actor, COUNT(*) AS calls, "
+                "SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors, "
+                "AVG(ms) AS avg_ms, MAX(ms) AS max_ms, MAX(ts) AS last_ts "
+                "FROM audit WHERE 1=1" + where +
+                " GROUP BY key_id, actor ORDER BY calls DESC, actor ASC",
+                tuple(args),
+            ).fetchall()
+            known = {
+                row["id"]: dict(row)
+                for row in self._conn.execute(
+                    "SELECT id, label, prefix, scope, revoked_at FROM api_keys"
+                ).fetchall()
+            }
+            days = self._conn.execute(
+                "SELECT (ts / 86400) * 86400 AS day, COUNT(*) AS calls, "
+                "SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors "
+                "FROM audit WHERE 1=1" + where +
+                " GROUP BY day ORDER BY day ASC",
+                tuple(args),
+            ).fetchall()
+        items: list[dict] = []
+        for row in groups:
+            key_id = row["key_id"]
+            key = known.get(key_id) if key_id else None
+            items.append({
+                "key_id": key_id or None,
+                "label": (key or {}).get("label") or row["actor"] or "anonymous",
+                "prefix": (key or {}).get("prefix") or "",
+                "scope": (key or {}).get("scope") or "",
+                "revoked": bool((key or {}).get("revoked_at")),
+                "source": "key" if key else "actor",
+                "calls": row["calls"],
+                "errors": row["errors"] or 0,
+                "avg_ms": round(float(row["avg_ms"] or 0.0), 1),
+                "max_ms": int(row["max_ms"] or 0),
+                "last_ts": int(row["last_ts"] or 0),
+            })
+        return {
+            "items": items,
+            "days": [{"ts": int(r["day"]), "calls": r["calls"],
+                      "errors": r["errors"] or 0} for r in days],
+            "totals": {
+                "calls": sum(item["calls"] for item in items),
+                "errors": sum(item["errors"] for item in items),
+                "keys": sum(1 for item in items if item["source"] == "key"),
+                "actors": sum(1 for item in items if item["source"] == "actor"),
+            },
+            "since": int(since) if since is not None else None,
+            "until": int(until) if until is not None else None,
+        }
 
     def audit_range(
         self,

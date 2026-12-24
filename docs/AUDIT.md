@@ -6,7 +6,7 @@
 审计范围：`app/`（FastAPI 后端）、`app/static/`（原生前端）、`scripts/sandboxctl.py`、`tests/`、
 `docker-compose.yml` / `compose.dockge.yaml` / `app/compose.template.yaml`。
 
-最近一次审计：1.6.7（第十二批）。工作方式：逐文件读实现 + 对每条假设写一个能失败的用例，
+最近一次审计：1.6.8（第十四批）。工作方式：逐文件读实现 + 对每条假设写一个能失败的用例，
 而不是只看 lint 输出。
 
 ---
@@ -99,11 +99,20 @@ docker exec -u sandbox <容器名> rm /workspace/out
 | A-01 | 中 | 已确认安全 | 作用域是粗粒度三级，`write` 不隐含 `admin` |
 | A-02 | 中 | 已确认安全 | 会话 cookie 是 HttpOnly + 12h TTL，退出即删 |
 | A-03 | 低 | 开放 | 分享链接一旦泄漏只能等过期，没有按链接撤销 |
+| A-04 | 低 | 已确认安全 | `/api/usage` 按 `key_id` 聚合，`key_id` 不在哈希链覆盖范围内 |
 
 `scope_allows()` 用 rank 表（`read`=1、`write`=2、`admin`=3，未知作用域 rank 0 直接拒绝），
 `PATCH /api/sandboxes/{sid}` 落在 `require_write`，删除 / 发 key / 升级落在 `require_admin`。
 分享链接的 token 只走 `/api/share/*` 与 `/p/{id}/{port}/` 那一组依赖，**不能**用来调管理端点——
 这条在 `tests/test_e2e.py` 里有对应用例（分享 token 打 `/api/keys` 期望 401/403）。
+
+A-04 的具体内容：1.6.8 给审计表加了 `key_id` 列（每 key 用量面板按它分组），它**不参与哈希链**——
+链的 9 个字段（`ts`/`actor`/`scope`/`ip`/`req`/`method`/`path`/`status`/`ms`）一个都没动，
+所以 1.6.7 及更早的行照旧校验通过。代价是：能改库的人可以单独改 `key_id` 而不破坏链，
+从而把用量记到别的 key 头上。评估为「低」的理由是 `actor`（key 的可读名字）仍然被链覆盖，
+两个字段对不上就是一条肉眼可见的线索，而且用量面板只是账本，不是授权依据——它不参与任何
+准入判断。复核：`GET /api/audit/verify` 仍 `ok`，且同一个 key 的 `actor` 与 `key_id` 在
+`GET /api/audit?actor=` 里始终成对出现。
 
 A-03 是设计取舍：分享链接当前是「签名 token + 过期时间」，无状态、不需要查库，
 好处是重启不失联，坏处是不能单独撤销某一个。真要做撤销表，代价是每次分享请求多一次查询，

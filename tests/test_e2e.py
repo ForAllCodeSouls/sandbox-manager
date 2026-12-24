@@ -416,6 +416,49 @@ def main() -> None:
     check("audit records calls with actors",
           r.status_code == 200 and any(item["path"] == "/api/sandboxes" for item in r.json()["items"]), r.text)
     check("audit is admin only", api.get("/api/audit", headers={"Authorization": "Bearer nope"}).status_code == 401)
+
+    # 11b. per-key usage (the console's "按 key 汇总" view) -------------------
+    r = api.post("/api/keys", headers=AUTH, json={"label": "usage-probe", "scope": "read"})
+    check("mint a key for the usage view", r.status_code == 201, r.text[:120])
+    probe_key = r.json()["key"]
+    probe_id = r.json()["id"]
+    probe_auth = {"Authorization": f"Bearer {probe_key}"}
+    for _ in range(3):
+        api.get("/api/sandboxes", headers=probe_auth)
+    api.get("/api/sandboxes/does-not-exist", headers=probe_auth)  # 404, must count as an error
+
+    r = api.get("/api/usage", headers=AUTH)
+    items = r.json()["items"]
+    mine = [item for item in items if item["key_id"] == probe_id]
+    check("usage counts the calls made with that key", mine and mine[0]["calls"] >= 4, str(items)[:240])
+    check("usage counts the failed call separately", mine and mine[0]["errors"] >= 1, str(mine)[:200])
+    check("usage shows the key label and scope",
+          bool(mine) and mine[0]["label"] == "usage-probe" and mine[0]["scope"] == "read", str(mine)[:200])
+    check("usage marks a live key as not revoked", bool(mine) and mine[0]["revoked"] is False)
+    check("usage keeps keyless traffic under its actor label",
+          any(item["source"] == "actor" and "bootstrap" in item["label"] for item in items), str(items)[:240])
+    check("usage totals equal the sum of the rows",
+          r.json()["totals"]["calls"] == sum(item["calls"] for item in items),
+          str(r.json()["totals"]))
+    check("usage carries a daily series",
+          len(r.json()["days"]) >= 1 and r.json()["days"][0]["calls"] >= 1, str(r.json()["days"])[:160])
+    check("usage is not cacheable (every call appends an audit row)",
+          r.headers.get("cache-control") == "no-store" and not r.headers.get("etag"),
+          str(dict(r.headers))[:200])
+    check("usage rejects a backwards window",
+          api.get("/api/usage?since=200&until=100", headers=AUTH).status_code == 400)
+    check("a future window is empty",
+          api.get("/api/usage?since=9999999999", headers=AUTH).json()["items"] == [],
+          api.get("/api/usage?since=9999999999", headers=AUTH).text[:160])
+    check("usage is admin only",
+          api.get("/api/usage", headers={"Authorization": "Bearer nope"}).status_code == 401)
+    check("a read key cannot read usage", api.get("/api/usage", headers=probe_auth).status_code == 403)
+
+    check("revoke the usage probe", api.delete(f"/api/keys/{probe_id}", headers=AUTH).status_code == 204)
+    r = api.get("/api/usage", headers=AUTH)
+    mine = [item for item in r.json()["items"] if item["key_id"] == probe_id]
+    check("a revoked key keeps its history", bool(mine) and mine[0]["calls"] >= 4, str(mine)[:200])
+    check("a revoked key is flagged instead of dropped", bool(mine) and mine[0]["revoked"] is True)
     etag = api.get("/api/sandboxes", headers=AUTH).headers.get("etag")
     check("sandbox list carries an etag", bool(etag), str(etag))
     r304 = api.get("/api/sandboxes", headers=dict(AUTH, **{"If-None-Match": etag}))
