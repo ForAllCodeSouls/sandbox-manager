@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=219" />
+<link rel="stylesheet" href="/static/app.css?v=220" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -600,25 +600,16 @@
   <div class="modal" style="width:min(520px,100%)">
     <div class="modal-head"><h2>键盘快捷键</h2><span class="sub">不用离开键盘</span><button class="close" data-close>×</button></div>
     <div class="modal-body">
-      <div class="keys-grid">
-        <div><kbd>n</kbd> <b>新建沙箱</b></div>
-        <div><kbd>r</kbd> <b>刷新列表</b></div>
-        <div><kbd>/</kbd> <b>命令面板</b></div>
-        <div><kbd>Ctrl</kbd>+<kbd>K</kbd> <b>命令面板</b></div>
-        <div><kbd>t</kbd> <b>切换主题</b></div>
-        <div><kbd>j</kbd> <b>后台任务</b></div>
-        <div><kbd>u</kbd> <b>审计</b></div>
-        <div><kbd>y</kbd> <b>用量</b></div>
-        <div><kbd>?</kbd> <b>这份帮助</b></div>
-        <div><kbd>Esc</kbd> <b>关闭弹窗</b></div>
-      </div>
+      <!-- Filled from SHORTCUTS in app.js: the sheet and the handler read one
+           list, so a key can no longer exist in one and not the other. -->
+      <div class="keys-grid" id="helpKeys"></div>
       <div class="hint" style="margin-top:14px">输入框里打字时快捷键不生效；命令面板里 <kbd>↑</kbd><kbd>↓</kbd> 选择、<kbd>Enter</kbd> 执行。</div>
       <div class="hint" style="margin-top:8px">「命令」小窗里 <kbd>↑</kbd><kbd>↓</kbd> 翻历史（保留最近 100 条）、<kbd>Ctrl</kbd>+<kbd>L</kbd> 清屏。</div>
     </div>
   </div>
 </div>
 
-<script defer src="/static/app.js?v=219"></script>
+<script defer src="/static/app.js?v=220"></script>
 </body>
 </html>
 

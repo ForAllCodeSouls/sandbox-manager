@@ -2782,18 +2782,26 @@
   const palette = { items: [], index: 0 };
 
   function paletteCommands() {
+    // 文件 is the one sandbox command a share link keeps, and its entry is built
+    // from /api/share/<token>: a missing name would print "文件 · undefined".
+    const boxLabel = (item) => item.name || item.id || "沙箱";
     const cmds = [
-      { label: "新建沙箱", kind: "act", hint: "n", aliases: ["create", "new"], run: () => $("btnNew").click() },
+      { label: "新建沙箱", kind: "act", hint: "n", admin: true, aliases: ["create", "new"], run: () => $("btnNew").click() },
       { label: "刷新沙箱列表", kind: "act", hint: "r", aliases: ["refresh", "reload"], run: () => loadList() },
-      { label: "查看后台任务", kind: "view", hint: "j", aliases: ["jobs", "queue"], run: () => $("btnJobs").click() },
-      { label: "打开资源监控", kind: "view", aliases: ["stats", "cpu", "监控"], run: () => $("btnStats").click() },
-      { label: "管理 API Key", kind: "view", aliases: ["keys", "密钥"], run: () => $("btnKeys").click() },
-      { label: "维护：磁盘 / 清理 / compose", kind: "view", aliases: ["maintenance", "prune"], run: () => $("btnMaint").click() },
-      { label: "终端录像", kind: "view", aliases: ["recordings", "cast"], run: () => $("btnRec").click() },
-      { label: "检查更新", kind: "view", aliases: ["update", "upgrade"], run: () => $("btnUpdate").click() },
-      { label: "查看运行日志", kind: "view", aliases: ["logs"], run: () => $("btnLogs").click() },
-      { label: "审计：谁调了什么", kind: "view", hint: "u", aliases: ["audit", "审计", "trail"], run: () => $("btnAudit").click() },
-      { label: "用量：每个 key 调了多少", kind: "view", hint: "y", aliases: ["usage", "用量", "quota", "计费"], run: () => { $("btnAudit").click(); setTimeout(() => setAuditMode("usage"), 0); } },
+      { label: "搜索沙箱", kind: "act", hint: "f", aliases: ["filter", "find", "搜索", "筛选"], run: () => {
+        const box = $("filterInput");
+        if (box && box.offsetParent !== null) { box.focus(); box.select(); }
+      } },
+      { label: "关闭当前面板", kind: "act", hint: "Esc", aliases: ["close", "dismiss", "关闭"], run: () => closeTopOverlay() },
+      { label: "查看后台任务", kind: "view", hint: "j", admin: true, aliases: ["jobs", "queue"], run: () => $("btnJobs").click() },
+      { label: "打开资源监控", kind: "view", admin: true, aliases: ["stats", "cpu", "监控"], run: () => $("btnStats").click() },
+      { label: "管理 API Key", kind: "view", admin: true, aliases: ["keys", "密钥"], run: () => $("btnKeys").click() },
+      { label: "维护：磁盘 / 清理 / compose", kind: "view", admin: true, aliases: ["maintenance", "prune"], run: () => $("btnMaint").click() },
+      { label: "终端录像", kind: "view", admin: true, aliases: ["recordings", "cast"], run: () => $("btnRec").click() },
+      { label: "检查更新", kind: "view", admin: true, aliases: ["update", "upgrade"], run: () => $("btnUpdate").click() },
+      { label: "查看运行日志", kind: "view", admin: true, aliases: ["logs"], run: () => $("btnLogs").click() },
+      { label: "审计：谁调了什么", kind: "view", hint: "u", admin: true, aliases: ["audit", "审计", "trail"], run: () => $("btnAudit").click() },
+      { label: "用量：每个 key 调了多少", kind: "view", hint: "y", admin: true, aliases: ["usage", "用量", "quota", "计费"], run: () => { $("btnAudit").click(); setTimeout(() => setAuditMode("usage"), 0); } },
       { label: "切换主题（暗 / 亮 / 自动）", kind: "act", hint: "t", aliases: ["theme", "dark", "light"], run: () => cycleTheme() },
       { label: "键盘快捷键帮助", kind: "help", hint: "?", aliases: ["help", "keys"], run: () => open("ovHelp") },
     ];
@@ -2801,17 +2809,19 @@
       cmds.push({
         label: "终端 · " + item.name,
         kind: "sandbox",
+        admin: true,
         aliases: [item.id, "tty", "terminal"],
         run: () => openTty(item),
       });
       cmds.push({
         label: "快照 · " + item.name,
         kind: "sandbox",
+        admin: true,
         aliases: [item.id, "snapshot"],
         run: () => openSnaps(item),
       });
       cmds.push({
-        label: "文件 · " + item.name,
+        label: "文件 · " + boxLabel(item),
         kind: "sandbox",
         aliases: [item.id, "files"],
         run: () => openFiles(item),
@@ -2825,7 +2835,9 @@
         });
       }
     });
-    return cmds;
+    // A read-only share link keeps files, refresh, theme and help; everything
+    // else either 403s or opens a panel whose buttons are already hidden.
+    return SHARE_MODE ? cmds.filter((cmd) => !cmd.admin) : cmds;
   }
 
   // Substring hits outrank subsequence hits; a subsequence hit is scored by how
@@ -2868,7 +2880,11 @@
       .map((cmd) => ({ cmd: cmd, score: scoreCommand(query, cmd) }))
       .filter((row) => row.score > 0)
       .sort((a, b) => b.score - a.score)
-      .slice(0, 9)
+      // Nine is the right cap for a *query*: past that the hits are noise. An
+      // empty query is the index itself, and capping it at nine silently hid the
+      // tail of the table -- 主题 / 帮助 / 审计 sat behind nine rows nobody could
+      // scroll to. The list already scrolls (max-height 52vh).
+      .slice(0, query ? 9 : 40)
       .map((row) => row.cmd);
     palette.items = matched;
     if (palette.index >= matched.length) palette.index = 0;
@@ -3550,13 +3566,64 @@
   }
 
   function closeTopOverlay() {
-    const ov = openOverlay();
+    // querySelector returns document order, not open order: with two overlays up
+    // the first one in the DOM is the one *behind* the panel the user is looking
+    // at, so Escape closed the wrong thing. The last match is the top one.
+    const all = document.querySelectorAll(".overlay.open");
+    const ov = all.length ? all[all.length - 1] : null;
     if (!ov) return false;
     if (ov.id === "ovTty") closeTty();
     if (ov.id === "ovStats" && statsTimer) { clearInterval(statsTimer); statsTimer = null; }
     if (ov.id === "ovJobs") stopJobsTimer();
     ov.classList.remove("open");
     return true;
+  }
+
+  // One table, two readers: this handler and the help sheet (renderHelp). The
+  // help used to be hand-written HTML, which is how `f` came to work for months
+  // without appearing in it. `admin: true` marks a key a share visitor must not
+  // get: the buttons for those panels are `hidden` on /s/<token>, but a keydown
+  // does not care about `hidden` -- `j` opened the jobs panel and its 403 for
+  // anyone holding a read-only link.
+  const SHORTCUTS = [
+    { key: "n", label: "新建沙箱", admin: true,
+      run: () => { open("ovNew"); setTimeout(() => $("fName").focus(), 40); } },
+    { key: "r", label: "刷新列表", run: () => loadList() },
+    { key: "/", label: "命令面板", run: () => openPalette() },
+    { key: "Ctrl K", combo: true, label: "命令面板", run: () => openPalette() },
+    { key: "t", label: "切换主题", run: () => cycleTheme() },
+    { key: "j", label: "后台任务", admin: true, run: () => openAudit && $("btnJobs").click() },
+    { key: "u", label: "审计", admin: true, run: () => openAudit() },
+    { key: "y", label: "用量", admin: true, run: () => { openAudit(); setAuditMode("usage"); } },
+    { key: "f", label: "搜索沙箱", run: () => {
+      const box = $("filterInput");
+      // The search row is hidden while the list is empty; focusing an invisible
+      // input just eats the keystroke.
+      if (!box || box.offsetParent === null) return;
+      box.focus();
+      box.select();
+    } },
+    { key: "?", label: "这份帮助", run: () => open("ovHelp") },
+    { key: "Escape", label: "关闭弹窗", esc: true },
+  ];
+
+  // The help grid is built from SHORTCUTS, so the sheet cannot claim a key that
+  // does not exist or hide one that does.
+  function renderHelp() {
+    const box = $("helpKeys");
+    if (!box) return;
+    box.innerHTML = "";
+    SHORTCUTS.forEach((s) => {
+      if (SHARE_MODE && s.admin) return;
+      const cell = el("div");
+      String(s.key).split(" ").forEach((part, i) => {
+        if (i) cell.appendChild(document.createTextNode("+"));
+        cell.appendChild(el("kbd", "", part));
+      });
+      cell.appendChild(document.createTextNode(" "));
+      cell.appendChild(el("b", "", s.label));
+      box.appendChild(cell);
+    });
   }
 
   document.addEventListener("keydown", (e) => {
@@ -3575,18 +3642,11 @@
     }
     if (typingInField(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
     if (openOverlay()) return;
-    switch (e.key) {
-      case "n": e.preventDefault(); open("ovNew"); setTimeout(() => $("fName").focus(), 40); break;
-      case "r": e.preventDefault(); loadList(); break;
-      case "/": e.preventDefault(); openPalette(); break;
-      case "?": e.preventDefault(); open("ovHelp"); break;
-      case "t": e.preventDefault(); cycleTheme(); break;
-      case "j": e.preventDefault(); $("btnJobs").click(); break;
-      case "u": e.preventDefault(); $("btnAudit").click(); break;
-      case "y": e.preventDefault(); $("btnAudit").click(); setAuditMode("usage"); break;
-      case "f": e.preventDefault(); $("filterInput").focus(); $("filterInput").select(); break;
-      default: break;
-    }
+    const hit = SHORTCUTS.find((s) => !s.combo && !s.esc && s.key === e.key);
+    if (!hit) return;
+    if (SHARE_MODE && hit.admin) return;
+    e.preventDefault();
+    hit.run();
   });
 
   $("filterInput").addEventListener("input", debounce((e) => {
@@ -3769,6 +3829,7 @@
   };
 
   /* ------------------------------------------------------------ boot */
+  renderHelp();
   applyTheme(themeMode(), false);
   if (window.matchMedia) {
     const query = window.matchMedia("(prefers-color-scheme: light)");
