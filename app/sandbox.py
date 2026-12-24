@@ -2298,6 +2298,10 @@ class SandboxManager:
                 rows=rows,
                 max_bytes=config.RECORD_MAX_BYTES,
             )
+        # The terminal needs the *low-level* client: it creates a tty exec,
+        # hijacks the start request into a raw socket and resizes it. Both
+        # clients expose that triple, so `.api` picks the right one for the
+        # mode in play (SDK APIClient in `sdk`, our DockerAPI in `api`).
         session = terminal.PtySession(
             self.client.api,
             record["container_id"],

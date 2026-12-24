@@ -230,7 +230,7 @@ curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok,
 | 值 | 行为 |
 | --- | --- |
 | `sdk`（默认） | 全部走 `docker` 包，与 1.8.0 之前完全一致 |
-| `api` | **建/启/停/删 + exec + 文件归档 + 卷/网络/镜像拉取 + 快照编排 + 更新检查**全部走自研客户端；仍未迁移的只剩交互式终端，一旦被调用会抛 `… is not migrated to the api client yet`（501）而不是静默失败 |
+| `api` | **全部功能**走自研客户端：建/启/停/删、exec、文件归档、卷/网络/镜像、快照编排、更新检查、**浏览器终端（升级劫持）**。已没有未迁移的调用；不支持的参数仍会抛 `… is not migrated to the api client yet`（501），绝不静默返回半截结果 |
 
 1.8.2 起 `api` 档已经覆盖**命令执行与文件读写**：`exec_create` / `exec_start`（含 `demux` 帧解复用）/
 `exec_inspect` 与 `put_archive` / `get_archive` 都由 `app/dockerapi.py` 直接说 docker 协议，归档是流式读写的，
@@ -260,11 +260,34 @@ curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok,
 - `container.logs()` 的默认 `tail` 改回「全部」（`tail=all`），与 `docker-py` 的默认一致——
   快照失败时要把助手容器的完整日志取回来看，截断会漏掉出错原因。
 
-仍未迁移：**交互式终端（`exec_start(socket=True)`）**。
-它要绕过 `http.client` 拿回被劫持的 socket，现在会明确抛 501 而不是给半截功能。
+1.8.5 起**浏览器终端**也不再需要 SDK。`docker exec -it` 的本质是一次 HTTP 升级：
 
-换句话说：`api` 现在是「试运行档」，用来在真机上验证同一个引擎、两条路径给出的结果是否一致；等终端迁完、
-全部 e2e 在两种模式下都绿了，默认值才会翻过来。
+```
+POST /exec/<id>/start HTTP/1.1
+Host: docker
+Connection: Upgrade
+Upgrade: tcp
+Content-Length: <n>
+
+{"Detach": false, "Tty": true}
+```
+
+引擎回 `101 UPGRADED` 之后，这条连接**就不再是 HTTP**，而是一根双向字节管道。`http.client`
+把升级后的 socket 藏在响应对象内部、没有受支持的取回方式，所以 `app/dockerapi.py` 里这一段是手写的：
+自己建 AF_UNIX socket、自己拼请求头、自己读到 `\r\n\r\n` 为止、自己解析状态行。
+
+三个容易踩的点，注释里都写了：
+
+- **升级头后面可能已经跟着数据。** dockerd 有时把终端第一帧和 101 头塞进同一个包，一次 `recv(4096)`
+  就会连头带数据一起读进来。`HijackedSocket` 把多出来的字节存成待吐缓冲，`recv()` 先还这个缓冲；
+  丢了它，终端开头几个字符会凭空消失。
+- **底层句柄叫 `_raw`，不叫 `_sock`。** `terminal.py` 里那句 `getattr(sock, "_sock", sock)` 是给 SDK 的
+  `socket.SocketIO` 准备的解包。我们的对象**故意不提供** `_sock`，解包结果还是它自己，缓冲层不会被绕过。
+- **读超时改成 1 秒。** 终端靠 `recv` 超时判断"没新输出但会话还在"，默认 30 秒会让光标卡半分钟。
+
+另外 `exec_create` 必须带 `AttachStdin`（1.8.5 补上）：不带它往 stdin 写字节，引擎会拒绝。
+
+换句话说：`api` 现在是「功能齐了、默认还没翻」的状态。默认值仍留在 `sdk`，是因为这套东西还没在**有真 docker daemon 的机器**上跑过全量 e2e（云主机没有 daemon，Windows 没有 AF_UNIX）。翻默认值的顺序写在 `docs/ROADMAP.md` 的 P2-6 尾巴。
 
 如果只想验证 exec 这条路：把 `SANDBOX_DOCKER_CLIENT=api` 打上，然后跑一次控制台里的命令（比如 `uname -a`）
 和一次文件上传/下载，看返回与 `sdk` 档是否一致；不一致时把 `SANDBOX_DOCKER_CLIENT=sdk` 改回来即可，数据不受影响。
