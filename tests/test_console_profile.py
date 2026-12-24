@@ -192,13 +192,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.15", 'version="1.9.15"' in MAIN and '"version": "1.9.15"' in MAIN)
-# Substring checks cannot be used here any more: "1.9.10" *contains* "1.9.1", so
-# a `v not in MAIN` loop would fail the build on a perfectly correct bump. Parse
-# the two places the version lives and compare the whole value instead.
+check("main.py reports 1.9.16", 'version="1.9.16"' in MAIN and '"version": "1.9.16"' in MAIN)
+# 1.9.16 touched no static file, so ?v= stays at 201 on purpose: bumping it
+# would only make every client re-download an unchanged bundle.
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.15"}, str(sorted(_versions)))
+check("no older version string is left in main.py", _versions <= {"1.9.16"}, str(sorted(_versions)))
 check("index.html pins ?v=201 on both assets",
       "app.css?v=201" in HTML and "app.js?v=201" in HTML)
 check("no older ?v= is left behind",
