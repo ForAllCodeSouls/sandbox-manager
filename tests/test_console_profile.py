@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.38", 'version="1.9.38"' in MAIN and '"version": "1.9.38"' in MAIN)
+check("main.py reports 1.9.39", 'version="1.9.39"' in MAIN and '"version": "1.9.39"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.38"}, str(sorted(_versions)))
-check("index.html pins ?v=219 on both assets",
-      "app.css?v=219" in HTML and "app.js?v=219" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.39"}, str(sorted(_versions)))
+check("index.html pins ?v=220 on both assets",
+      "app.css?v=220" in HTML and "app.js?v=220" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -404,6 +404,37 @@ check("the toolbar wraps as a group, not as a stray primary button",
       '<div class="tb-actions">' in HTML
       and "flex-wrap: wrap" in CSS.split(".tb-actions {")[1].split("}")[0]
       and ".topbar {" in CSS and "flex-wrap: wrap" in CSS.split(".topbar {")[1].split("}")[0])
+# 1.9.39: the keymap and the help sheet are one list. The sheet was hand-written
+# HTML, so `f` worked for months and never appeared in it; and a share link, whose
+# admin buttons are `hidden`, still answered `j`/`u`/`y` with a panel full of 403s.
+check("the help sheet is built from the keymap, not hand-written HTML",
+      'id="helpKeys"' in HTML and "function renderHelp()" in JS
+      and "renderHelp();" in JS
+      and "<kbd>n</kbd> <b>新建沙箱</b>" not in HTML)
+check("one SHORTCUTS table feeds both the handler and the sheet",
+      "const SHORTCUTS = [" in JS
+      and 'const hit = SHORTCUTS.find((s) => !s.combo && !s.esc && s.key === e.key);' in JS)
+check("`f` is documented as well as implemented",
+      '{ key: "f", label: "搜索沙箱"' in JS
+      and 'case "f": e.preventDefault();' not in JS)
+check("a share link does not get an admin key",
+      'if (SHARE_MODE && hit.admin) return;' in JS
+      and 'if (SHARE_MODE && s.admin) return;' in JS)
+check("...nor an admin row in the palette",
+      "return SHARE_MODE ? cmds.filter((cmd) => !cmd.admin) : cmds;" in JS
+      and '{ label: "新建沙箱", kind: "act", hint: "n", admin: true,' in JS)
+check("the palette carries the two keys that were keyboard-only",
+      'label: "搜索沙箱", kind: "act", hint: "f"' in JS
+      and 'label: "关闭当前面板", kind: "act", hint: "Esc"' in JS)
+check("Escape closes the overlay on top, not the first in the DOM",
+      'const all = document.querySelectorAll(".overlay.open");' in JS
+      and "const ov = openQuerySelector" not in JS)
+check("an empty palette is the whole index, not the first nine",
+      ".slice(0, query ? 9 : 40)" in JS
+      and ".palette-list { max-height:" in CSS)
+check("a sandbox with no name does not print undefined",
+      "const boxLabel = (item) => item.name || item.id" in JS
+      and '"文件 · " + item.name' not in JS)
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)
 
