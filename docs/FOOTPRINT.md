@@ -3,7 +3,67 @@
 这个服务常驻在一台跑着 docker 的小机器上，旁边还挤着别的容器，所以「镜像多大、常驻多少内存」是
 硬指标，不是优化项。下面每个数字都是实测，脚本是 `scripts/footprint.py`（标准库，自研，无第三方）。
 
-## 一句话结论（1.6.7）
+## 现状（1.9.7，2026-12-24 实测）
+
+功能从 1.6.7 加到 1.9.7（资源建议、健康巡检、契约测试……），体积和内存没有变胖：
+
+| 指标 | 1.6.7 | 1.9.7（本次实测） | 说明 |
+| --- | --- | --- | --- |
+| 镜像压缩后总量（amd64，11 层 + config 11,233 B） | 71.9 MB | **71.16 MiB** | GHCR manifest 逐层相加 |
+| 镜像压缩后总量（arm64） | — | **71.35 MiB** | 同一个 manifest list 的另一架构 |
+| 镜像里的 site-packages（= `requirements.lock`，无 pip / setuptools / wheel / pyyaml） | 34.2 MB | **35.6 MiB 磁盘 / 34.1 MiB wheels** | `du -sb` 与脚本两个口径 |
+| `import app.main` | 238 ms（当年那台机） | **368–417 ms，中位 374 ms** | 换机器了，只能同机对比，见下 |
+| 启动峰值 RSS | 33.4 MB | **32.7 MB**（五次 32.7–32.8，取中位） | `/proc` 峰值 |
+| 启动加载模块数 | 495（1.8.6） | **497** | +2 就是我们自己的 `health` / `profile` |
+
+两点必须说清楚，否则这张表会被误读：
+
+1. **import 那行的 374 ms 不能跟 238 ms 比大小**。238 ms 是 1.6.7 那台机器上的数，这次是另一台 2 核云主机
+   （Xeon 8457C / 4 GB / Python 3.12.11），CPU 慢一截；同一台机器上换个 venv 都能差 30 ms 以上
+   （装了 pip 与 pyyaml 的 `venv-nodeck` 是 700 ms 上下）。要判回归，必须**同机、同 venv 形状**做 A/B。
+2. **镜像大小读的是 GHCR 上真推上去的那一份**，不是换算：manifest list → amd64 manifest → `layers[].size` 相加。
+   这次读到的 config 里 `revision` 是 `7948812…`（1.9.6 的构建）；1.9.7 只改 Python，层大小在同一量级。
+
+### 怎么复现（都不需要 docker daemon）
+
+```bash
+# 1) 镜像：匿名 token + manifest list + 逐层相加
+T=$(curl -s "https://ghcr.io/token?scope=repository:forallcodesouls/sandbox-manager:pull&service=ghcr.io" \
+    | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+curl -s -H "Authorization: Bearer $T" \
+     -H "Accept: application/vnd.oci.image.index.v1+json" \
+     https://ghcr.io/v2/forallcodesouls/sandbox-manager/manifests/latest \
+  | python3 -c "import json,sys;[print(m['platform'].get('architecture'),m['digest']) for m in json.load(sys.stdin)['manifests']]"
+# 再取其中一个 digest 的 manifest（Accept: application/vnd.oci.image.manifest.v1+json），
+# 把 layers[].size 加起来；config blob 里能看到 revision 和基础镜像的 PYTHON_VERSION。
+
+# 2) 镜像里那份 site-packages：建一个只装 lock 的干净 venv
+python3 -m venv --without-pip /tmp/vimg
+./.venv/bin/python -m pip --python /tmp/vimg/bin/python install -q -r requirements.lock
+du -sb /tmp/vimg/lib/python3.12/site-packages
+
+# 3) import 耗时与启动 RSS（跑五次取中位）
+for i in 1 2 3 4 5; do
+  SANDBOX_API_KEY=x /tmp/vimg/bin/python scripts/footprint.py --json \
+    | python3 -c "import json,sys;d=json.load(sys.stdin);print(round(d['import_seconds']*1000),d['startup_peak_rss_mb'],d['modules_loaded'])"
+done
+```
+
+### 顺手否掉的一个「优化」
+
+镜像里有 `PYTHONDONTWRITEBYTECODE=1` 且构建时不预编译，第一反应是「每次启动都要现编译，预编译 `app/` 能省时间」。
+实测（同一台机、同一个 venv，各跑三次）：
+
+| 形态 | `import app.main` |
+| --- | --- |
+| 没有 `.pyc`（今天的镜像） | 376 / 377 / 385 ms |
+| `python -m compileall app` 之后 | 379 / 381 / 382 ms |
+
+**没有差别**：时间花在 pydantic / cryptography 这些第三方包上，它们的 `.pyc` 早就在 wheel 里；
+`app/` 自己那 22 个模块的编译落在噪声里。预编译只会多出 1.7 MB 的 `__pycache__`，所以**不改**。
+这条留在这里，免得下一个人再花半天重做同一份测量。
+
+## 一句话结论（1.6.7，历史基线）
 
 | 指标 | 改之前（1.6.6） | 改之后（1.6.7） | 变化 |
 | --- | --- | --- | --- |
@@ -15,7 +75,8 @@
 | 启动时加载的模块数 | 599 | 599 | 不变（功能没少） |
 
 镜像那两行是 GHCR 上 `latest`（合并后的 1.6.7）manifest 的实测值，用 registry 的 manifest 接口直接读
-层大小，不是估算；`docker images` 看到的解压后大小会比 71.9 MB 大（压缩率约 2 倍）。
+层大小，不是估算；`docker images` 看到的解压后大小会比 71.9 MB 大（压缩率约 2 倍）。**当前数字见文首
+「现状（1.9.7）」那节**，本节及以下保留当年口径，用来对比「改之前 / 改之后」。
 
 ## 1.8.6：删掉 `docker` SDK 的实测交账
 
