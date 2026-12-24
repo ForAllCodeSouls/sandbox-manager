@@ -119,6 +119,12 @@ jobs:
       - name: idle-busy
         run: python3 tests/test_idle_busy.py
 
+      - name: gc respects busy
+        run: python3 tests/test_gc_busy.py
+
+      - name: gc respects busy
+        run: python3 tests/test_gc_busy.py
+
       - name: Console wiring (static sheet, prefill, version anchors)
         run: python3 tests/test_console_profile.py
 
