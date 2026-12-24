@@ -154,6 +154,22 @@
     schedule();
   }
 
+  // ---------------------------------------------------------------- loading
+  // 1.9.31: a panel that shows nothing while it waits reads as "没有数据" for as
+  // long as docker takes -- and docker df takes seconds by design. Say it is
+  // loading instead, in the same card language as the empty state, but only when
+  // there is nothing on screen to keep: a refresh must not blink the table it
+  // already has (that flicker is what makes a live panel feel broken).
+  function loadingBox(label) {
+    const box = el("div", "empty-box loading");
+    box.appendChild(el("p", "", label || "正在读"));
+    return box;
+  }
+
+  function beginLoad(container, label) {
+    if (!container.firstElementChild) container.replaceChildren(loadingBox(label));
+  }
+
   // ---------------------------------------------------------------- empty state
   // "Nothing here" and "this failed" used to be written out fifteen times, each
   // copy a hint div with its own inline padding and colour, so every panel's
@@ -818,7 +834,7 @@
 
   async function loadSnaps() {
     const table = $("snapTable");
-    table.innerHTML = "";
+    beginLoad(table, "正在读快照");
     try {
       const res = await api("/api/sandboxes/" + snaps.item.id + "/snapshots");
       const rows = res.items || [];
@@ -1079,7 +1095,9 @@
 
   async function loadMaint() {
     const table = $("maintTable");
-    table.textContent = "加载中（docker df 需要几秒）…";
+    // beginLoad, not replaceChildren: this runs again after every prune/repair,
+    // and rebuilding the rows it already has would blink the panel each time.
+    beginLoad(table, "正在读宿主状态（docker df 要几秒）");
     try {
       const res = await api("/api/maintenance");
       const d = res.disk || {};
@@ -1142,6 +1160,7 @@
 
   async function loadBackups() {
     const table = $("backupTable");
+    beginLoad(table, "正在读备份");
     try {
       const res = await api("/api/maintenance/backups");
       table.innerHTML = "";
@@ -1177,6 +1196,7 @@
 
   async function loadRecordings() {
     const table = $("recTable");
+    beginLoad(table, "正在读录像");
     try {
       const res = await api("/api/recordings");
       table.innerHTML = "";
@@ -1574,6 +1594,7 @@
   /* ------------------------------------------------------------ keys */
   async function loadKeys() {
     const table = $("keyTable");
+    beginLoad(table, "正在读 API key");
     try {
       const res = await api("/api/keys");
       table.innerHTML = "";
@@ -2773,6 +2794,7 @@
 
   async function loadJobs() {
     const table = $("jobsTable");
+    beginLoad(table, "正在读任务");
     try {
       const res = await api("/api/jobs", { etag: true });
       if (res === NOT_MODIFIED) return;  // nothing moved since the last poll
@@ -2916,6 +2938,7 @@
 
   async function loadAudit() {
     const table = $("auditTable");
+    beginLoad(table, "正在读审计记录");
     try {
       const res = await api("/api/audit?" + auditQuery());
       const rows = res.items || [];
@@ -3167,6 +3190,7 @@
 
   async function loadUsage() {
     const table = $("usageTable");
+    beginLoad(table, "正在读用量");
     try {
       const res = await api("/api/usage" + usageWindow());
       const rows = res.items || [];
