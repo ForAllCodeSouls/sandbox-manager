@@ -8,7 +8,7 @@
 
 成本口径：**S** ≤ 半天，**M** 1–2 天，**L** 3 天以上（含文档与用例）。
 
-最后更新：1.8.8（删沙箱的失败路径；1.8.7 清理路径；1.8.6 删 docker SDK）。
+最后更新：1.8.9（P2-3 资源画像落地；1.8.8 删沙箱失败路径；1.8.7 清理路径；1.8.6 删 docker SDK）。
 
 ---
 
@@ -21,7 +21,7 @@
 | 文件 API 符号链接越界 | 容器内 `ln -s /etc /workspace/out` 可读容器任意文件、可越界写。已加容器内 `realpath` 守卫 + 20 checks 单测 + e2e 用例 | S | 已修（1.6.7） |
 | `prune` 会 untag 正在用的镜像 | 「过期运行时标签」只按时间排序，`sandbox-runtime:latest` 被新构建压在后面时会被删掉标签：老容器活着，**新沙箱建不出来**。1.8.7 起默认镜像 / 模板镜像 / 任意沙箱正在用的 ref 全部受保护，且不占 `KEEP_IMAGES` 配额 | S | 已修（1.8.7） |
 
-**上线提醒**：`156.233.226.94:55221` 还停在 1.6.4，1.6.5→1.8.8 全部改动（含这条安全修复）
+**上线提醒**：`156.233.226.94:55221` 还停在 1.6.4，1.6.5→1.8.9 全部改动（含这条安全修复）
 都只落在 main 上，没有真正跑到那台机器。判定上线唯一依据是 `GET /api/info` 的 `version`。
 没上线之前，P0 这条在线上仍然是敞开的。
 
@@ -57,7 +57,7 @@ P1-1 的落地说明（1.6.8）：`GET /api/usage` 一次 `GROUP BY key_id` 出�
 | --- | --- | --- | --- | --- |
 | P2-1 沙箱「配方即代码」 | 把一次成功的手工搭建过程反过来固化成 `Dockerfile` / 启动脚本片段，下次一键复现 | 从「临时环境」变成「可复制环境」，是这个产品最自然的下一步 | L | 需要记录 exec 历史并做去噪（`install` 之后的重试、临时文件），否则产出的配方不可用；先做只读的「建议」而不是自动生成 |
 | P2-2 沙箱间受控互通 | 现在每个沙箱一个 network，完全隔离；有时确实想让 A 访问 B 的 8080 | 补上「编排」场景，不用把两个服务塞进一个容器 | M | 风险高：要设计「谁可以连谁」的显式白名单，默认仍然断开。没有白名单就不做 |
-| P2-3 资源画像与推荐 TTL | 根据历史 CPU/内存/存活时长，给新沙箱推荐 `mem_limit` 与 TTL | 减少「开太大浪费、开太小 OOM」 | M | 需要采集 stats，当前只有 docker stats 的即时值；冷启动无数据要能优雅退化为默认值 |
+| P2-3 资源画像与推荐 TTL | 根据历史 CPU/内存/存活时长，给新沙箱推荐 `cpus` / `memory` / TTL | 少开一半的机器不浪费；OOM 过的沙箱下次自动给够 | M | 需要采集 stats，当前只有 docker stats 的即时值；冷启动无数据要能优雅退化为默认值 | **已完成（1.8.9）**：`app/profile.py` 内存峰值表（上限 256 条 ≈ 50 KB，按最后观测淘汰）+ 纯函数 `recommend()`（内存峰值 ×1.5 取 docker 档、CPU 峰值 ×1.25 取 0.5/1/2/3/4 档、TTL 按观测窗口 ×1.5 取 15 分钟网格并夹在 `[900, MAX_TTL]`）+ `GET /api/sandboxes/{id}/profile` + `sandboxctl.py profile <id>`；采样只多花**每 interval 一次** `docker stats`（轮询一个最久没看的沙箱），不看控制台也会自己攒；`tests/test_profile.py` 51 checks 进 CI |
 | P2-4 审计链外部锚定 | 把哈希链的头定期写到只追加的外部位置（文件 / 对象存储） | 本机被改也能发现「从哪里开始不一致」 | M | 与自托管单机定位有张力：外部依赖要可关、要能离线 |
 | P2-5 多节点 | 一台管理器管多台 docker 主机 | 突破单机上限 | L | 这是架构级改动（调度、镜像分发、网络、对账全部要重写），当前不做；真要做等于换一个产品 |
 | P2-6 自研 docker 客户端 | 用标准库 unix socket 直接调 docker API，替掉 docker SDK + requests | 体积 −5 MB、RSS −6~10 MB，且不再受 SDK 版本约束 | L | 要重写 `app/sandbox.py` 里全部调用点（容器/exec/镜像/网络/卷/归档），每一条都要配对应用例；收益真实但不是当前瓶颈，见 `docs/FOOTPRINT.md` | **进行中（1.8.0 阶段一已完成）**：`app/dockerapi.py`（`http.client` + `AF_UNIX`，零依赖）+ `GET /api/maintenance/docker` + `sandboxctl.py docker`，`tests/test_dockerapi.py` 28 条（含真 UDS 服务端、帧解复用、404/500/超时/权限错误）。**1.8.1 阶段二第一刀**：`app/dockercompat.py` 只读门面（`containers.list/get` 与 images/volumes/networks/df/info/ping），`SANDBOX_DOCKER_CLIENT=api` 可切；未迁移的调用抛 501 而非返回 None；同一套 UDS 假引擎上 43 条契约测试。剩余：写路径迁移 → 两模式全绿 → 翻默认值 → 删 SDK。**1.8.2 阶段二第二刀**：exec 与文件归档迁完（`exec_create/exec_start/exec_inspect` + 帧流增量解复用、`put_archive/get_archive` 流式、put 用已知 Content-Length 绕开 chunked），契约测试 43 → 61 条；`except` 面统一到 `NOT_FOUND_ERRORS`/`ENGINE_ERRORS` 两族别名，两种客户端下错误都收敛成同一种 SandboxError。**1.8.3 阶段二第三刀**：容器生命周期与镜像迁完（`containers.create/run` 的 docker-py 参数 → `HostConfig` 显式翻译、`start/stop/kill/remove/wait/reload`、`volumes.*`、`networks.*`、`images.pull/remove`），契约测试 61 → 92 条。`images.pull` 的失败藏在进度流里、`wait` 会挂住 HTTP 请求，这两点都由用例钉住。**1.8.4 阶段二第四刀**：`snapshots.py` 与 `update.py` 不再 import `docker` —— 快照助手容器（`volumes_from` → `HostConfig.VolumesFrom`、`run(remove=True)` → `AutoRemove`）和更新检查（`GET /distribution/<ref>/json` 直接读 registry 摘要，约 1 KB 换掉一次 layer 下载）都走门面；`images.get` 现在返回带 `.attrs`（`RepoDigests`/`Id`）的对象，`get_registry_data().id` 就是摘要；两族异常别名收敛到 `dockercompat.ENGINE_ERRORS` / `NOT_FOUND_ERRORS`，`sandbox.py` 不再自己定义。契约测试 92 → 104 条。**1.8.5 阶段二第五刀（收尾）**：交互式终端也迁完了——`exec_create(stdin=True)` 补上 `AttachStdin`，`exec_attach()` 自己手写 HTTP 升级握手（`POST /exec/<id>/start` + `Connection: Upgrade` / `Upgrade: tcp`，读到 `101` 后直接接管 AF_UNIX socket），绕过 `http.client` 拿回裸流；`HijackedSocket` 先把和 101 头同一个包里的字节吐出来再往下读，底层句柄故意叫 `_raw` 而不是 `_sock`，这样 `terminal.py` 那句 `getattr(sock, "_sock", sock)` 不会把我们的缓冲层绕过去；`exec_resize(h/w)` 让 vim/htop 跟着窗口大小走。到这一步 `api` 档覆盖**全部**功能，契约测试 104 → 112 条。**1.8.6 收尾（已完成）**：`DOCKER_CLIENT` 默认翻成 `api`，`sandbox.py` / `dockercompat.py` / `tests/` 里再没有一个 `import docker`，`requirements.txt` 与 `requirements.lock` 删掉 `docker`+`requests`+`urllib3`+`charset-normalizer`；在一个**没装 docker** 的 venv 里跑绿全部用例（e2e 459 / 契约 125 / CLI 42 / job_resume 16 / path_guard 20），证明绿不是 SDK 兜的。翻默认值当轮抓到四个只在 `api` 档暴露的洞（端口反代的 `network.connect` 缺失、`networks.list(names=)` 501、三个 `list()` 返回裸 dict、`images.prune` 缺失），都配了契约用例；另修掉一个 1.8.3 就存在但被 `sdk` 档掩盖的 `log_config` 大小写键 bug（`max-size`/`max-file` 其实一直没传给 daemon）。交账：**SDK 那四坨 3.41 MiB、`import app.main` 的 RSS 40 → 35 MB**，方法与原始数据在 `docs/FOOTPRINT.md`。镜像实际大小待 1.8.6 镜像进 GHCR 后读 manifest 补 |

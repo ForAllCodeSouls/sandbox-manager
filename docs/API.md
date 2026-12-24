@@ -56,11 +56,49 @@ histogram_quantile(0.95, sum by (le) (rate(sandbox_manager_request_seconds_bucke
 | GET | `/api/sandboxes/{id}` | read | 单个沙箱详情 |
 | PATCH | `/api/sandboxes/{id}` | write | 改名 / 备注 / 标签，见 2.1 |
 | GET | `/api/sandboxes/{id}/stats` | read | 实时 CPU / 内存 / pids / 磁盘 |
+| GET | `/api/sandboxes/{id}/profile` | read | 这个沙箱的**实测峰值**和「重建时该要多少」的建议（1.8.9） |
 | POST | `/api/sandboxes/{id}/renew` | write | 续期，`{"ttl_seconds": 3600}` |
 | POST | `/api/sandboxes/{id}/freeze` | write | `docker pause`：CPU 停、内存保留、TTL 冻结 |
 | POST | `/api/sandboxes/{id}/thaw` | write | 解冻，并把冻结期间的时间还回去 |
 | GET | `/api/sandboxes/{id}/logs` | read | 容器 stdout/stderr，`?tail=200` 或 `?since=` |
 | DELETE | `/api/sandboxes/{id}` | admin | 销毁：容器 + 两个卷 + 网络一起删 |
+
+### 2.0 资源画像与建议配额（1.8.9）
+
+```bash
+curl -s -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes/$SID/profile | python3 -m json.tool
+```
+
+```json
+{
+  "sandbox": "sbx-1a2b3c",
+  "name": "demo",
+  "source": "measured",
+  "confidence": "high",
+  "sample_count": 30,
+  "span_seconds": 1200,
+  "recommended": {"cpus": 3.0, "memory": "1536m", "ttl": 1800},
+  "peaks": {"cpu_percent": 210.0, "cpus": 2.1, "memory_bytes": 734003200,
+            "memory_mib": 700.0, "pids": 30},
+  "notes": ["比现在开的 4 核松，可以缩；要不要缩自己定"]
+}
+```
+
+规则（都在 `app/profile.py`，纯函数 `recommend()` 可单测）：
+
+- **峰值只升不降**：`cpu_percent` / `memory_bytes` / `pids` 记的是最大值，安静的一分钟不会抹掉造成 OOM 的那次尖峰；
+  `cpus_requested` / `memory_requested` 跟最新一次观测，因为它们描述"现在"。
+- **内存**：峰值 × 1.5，向上取到 docker 友好档（256/384/512/768/1024/1536/2048/3072/4096/6144/8192 MiB），
+  输出 `512m` / `1g` 这种 docker 拼写，能原样喂回 `POST /api/sandboxes`。
+- **CPU**：峰值（100% = 1 核）× 1.25，向上取到 0.5/1/2/3/4 核 —— 与创建对话框的档位一致，建议值一定能填回去。
+- **TTL**：观测窗口 × 1.5，按 15 分钟取整、夹在 `[900, SANDBOX_MAX_TTL]`；窗口不足 5 分钟就退回默认 TTL 并在 `notes` 里说明。
+- **置信度**：`high` = ≥20 个样本且窗口 ≥10 分钟；`medium` = ≥8 个样本；不足 3 个样本直接 `source: "default"`。
+- **`source`**：`measured` 表示按实测给；`default` 表示没有足够样本（沙箱刚建、或从没被采样过），此时
+  `recommended` 等于你建它时用的配额，`notes` 说明原因。服务重启后表是空的，回答 `default` 是正常的。
+
+数据从哪来：每次 `GET /api/sandboxes/{id}/stats`（控制台轮询）记一次；后台采样线程每个
+`SANDBOX_HISTORY_INTERVAL`（默认 20 秒）挑**一个**最久没观测的运行中沙箱记一次（轮询；10 个沙箱每个约 200 秒轮到一次）。
+代价是每次一条 `docker stats`，与沙箱数量无关。表在内存里、上限 256 条（约 50 KB），沙箱删除或不再存在时条目被丢弃。
 
 创建参数（都可省略）：
 

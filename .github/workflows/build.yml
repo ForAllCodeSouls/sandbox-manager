@@ -86,6 +86,11 @@ jobs:
       - name: Deleting a sandbox survives a hostile engine
         run: python3 tests/test_teardown.py
 
+      # 1.8.9: the sizing hint. Peaks must only grow, the table must stay
+      # bounded, and recommend() must be pure and honest about low confidence.
+      - name: Sizing hint (peaks, bounds, pure recommendations)
+        run: python3 tests/test_profile.py
+
       # Not a gate, a receipt: the numbers printed here go into docs/FOOTPRINT.md.
       - name: Footprint (wheels, import time, startup RSS)
         env:

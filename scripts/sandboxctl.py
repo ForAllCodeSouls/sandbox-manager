@@ -10,6 +10,7 @@ Usage:
     python3 scripts/sandboxctl.py exec <id> -- bash -lc "python3 -V"
     python3 scripts/sandboxctl.py put  <id> ./local.py main.py
     python3 scripts/sandboxctl.py get  <id> main.py ./out.py
+    python3 scripts/sandboxctl.py profile <id>   # what it used, what we suggest
     python3 scripts/sandboxctl.py ssh  <id>
     python3 scripts/sandboxctl.py rm   <id>
 
@@ -157,6 +158,25 @@ def cmd_label(args) -> None:
 def cmd_info(args) -> None:
     info = _request("GET", f"/api/sandboxes/{args.sid}")
     print(json.dumps(info, indent=2, ensure_ascii=False))
+
+
+def cmd_profile(args) -> None:
+    """Show peaks and the create-shaped suggestion for one sandbox."""
+    data = _request("GET", f"/api/sandboxes/{args.sid}/profile")
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+        return
+    rec = data.get("recommended") or {}
+    peaks = data.get("peaks") or {}
+    print(f"{args.sid}  ({data.get('name') or 'unnamed'})")
+    print(f"  source     : {data.get('source')}  confidence={data.get('confidence')}"
+          f"  samples={data.get('sample_count')}  window={data.get('span_seconds')}s")
+    if peaks:
+        print(f"  peak       : {peaks.get('cpu_percent')}% cpu  "
+              f"{peaks.get('memory_mib')} MiB  {peaks.get('pids')} pids")
+    print(f"  suggested  : {rec.get('cpus')} cpu  {rec.get('memory')}  ttl={rec.get('ttl')}s")
+    for note in data.get("notes") or []:
+        print(f"  note       : {note}")
 
 
 def cmd_exec(args) -> None:
@@ -511,6 +531,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("info", help="inspect one sandbox")
     p.add_argument("sid")
     p.set_defaults(func=cmd_info)
+
+    p = sub.add_parser("profile", help="what this sandbox used, and what we would ask for next time")
+    p.add_argument("sid")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_profile)
 
     p = sub.add_parser("exec", help="run a command")
     p.add_argument("sid")

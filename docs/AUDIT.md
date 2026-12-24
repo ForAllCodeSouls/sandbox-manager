@@ -160,6 +160,7 @@ I-01 复核方式：`_safe()` 在 `csv.DictWriter.writerow` 之前逐字段过�
 | C-02 | 中 | 已确认安全 | GC 循环里的漂移扫描走 `asyncio.to_thread` |
 | C-03 | 低 | 已确认安全 | 审计导出是 `StreamingResponse`，逐行 yield，不攒 5 万行在内存 |
 | C-04 | 低 | 接受 | 上传/下载单文件上限 `MAX_TRANSFER_BYTES`，超过 413 |
+| C-06 | 低 | 接受 | 1.8.9 的资源画像表常驻内存（上限 256 条 × 8 个数字 ≈ 50 KB），不落库、重启即空；`recommend()` 只读不写，不会因为建议而改动任何运行中的沙箱 |
 | C-05 | 高 | 已修（1.8.8） | `DELETE` 曾经是「两个都失败才算失败」：容器强制删掉之后，卷/网络只要回一个非 404（409 表示还被快照/克隆助手挂着、500 表示 daemon 卡住），异常就冒出去变成 500，而 `store.delete` 在它后面 —— 于是**记录活过了自己的容器**：`drift` 永远报它，重试 `DELETE` 每次都撞同一个卷，只能改库 |
 
 C-01 复核：`def maintenance_reconcile(...)` / `def maintenance_drift(...)` 都没有 `async`，
