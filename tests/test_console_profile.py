@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.45", 'version="1.9.45"' in MAIN and '"version": "1.9.45"' in MAIN)
+check("main.py reports 1.9.46", 'version="1.9.46"' in MAIN and '"version": "1.9.46"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.45"}, str(sorted(_versions)))
-check("index.html pins ?v=226 on both assets",
-      "app.css?v=226" in HTML and "app.js?v=226" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.46"}, str(sorted(_versions)))
+check("index.html pins ?v=227 on both assets",
+      "app.css?v=227" in HTML and "app.js?v=227" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -501,6 +501,16 @@ check("...while still preferring a fresher name from the list",
 check("the jobs API labels its rows the way the audit trail does",
       "_label_job_sandboxes(jobs.listing(kind, state))" in MAIN
       and "_label_job_sandboxes([job])[0]" in MAIN)
+# 1.9.46: the status column was the last one you could read but not narrow by --
+# the select knew classes only, though the server has always taken exact codes.
+check("the status chip is a door",
+      'el("button", "state-tag audit-status " + auditTone(row.status), code)' in JS)
+check("...that pins the exact code into the only status control",
+      "function pinAuditCode(code)" in JS and 'sel.querySelector("option[data-pinned]")' in JS)
+check("...and lets go when a class is picked instead",
+      'pinAuditCode("");' in JS and 'auditView.status = next;' in JS)
+check("the chip reads as a chip, not a link",
+      "button.state-tag.audit-status { cursor: pointer;" in CSS)
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)
 

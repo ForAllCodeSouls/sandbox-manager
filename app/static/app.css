@@ -676,6 +676,11 @@
   .state-tag.done { color: var(--green); border-color: rgba(52,211,153,0.35); }
   .state-tag.failed { color: var(--red); border-color: rgba(248,113,113,0.4); }
   .state-tag.cancelled { color: var(--dim); text-decoration: line-through; }
+  /* 1.9.46: the same chip is a button in the audit table. No underline, no
+     lift -- just a slightly brighter fill and a ring while it is in force. */
+  button.state-tag.audit-status { cursor: pointer; transition: filter .15s ease; }
+  button.state-tag.audit-status:hover { filter: brightness(1.25); }
+  button.state-tag.audit-status[aria-pressed="true"] { box-shadow: 0 0 0 1px currentColor inset; }
   /* "续跑": picked back up after a manager restart, not a first attempt. */
   .state-tag.resumed {
     color: var(--violet, #a78bfa); border-color: rgba(167,139,250,0.35);

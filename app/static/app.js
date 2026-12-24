@@ -3226,6 +3226,8 @@
   // compares always cover the same span.
   // 1.9.35: `limit` is the page size now and `offset` walks older rows. Neither
   // is part of the export: see auditFilterQuery().
+  // `status` holds a class (4xx) or an exact code (404): the server accepts both
+  // through status_bounds(), and 1.9.46 lets the status chip set the latter.
   const auditView = { actor: "", status: "", req: "", method: "", since: null, limit: 100,
                       offset: 0, mode: "rows" };
 
@@ -3248,6 +3250,25 @@
     const filters = auditFilterQuery();
     if (filters) parts.push(filters);
     return parts.join("&");
+  }
+
+  function pinAuditCode(code) {
+    // 1.9.46: the select only lists classes. Pin an exact code as a temporary
+    // option so what the panel shows and what it filters stay the same thing.
+    const sel = $("auditStatus");
+    const pinned = sel.querySelector("option[data-pinned]");
+    if (!code) {
+      if (pinned) pinned.remove();
+      return;
+    }
+    const opt = pinned || document.createElement("option");
+    if (!pinned) {
+      opt.dataset.pinned = "1";
+      sel.appendChild(opt);
+    }
+    opt.value = code;
+    opt.textContent = "只看 " + code;
+    sel.value = code;
   }
 
   function readAuditFilters() {
@@ -3385,8 +3406,28 @@
         line.appendChild(longText(row.path || "—", 44, "全路径"));
         path.appendChild(line);
         tr.appendChild(path);
+        // 1.9.46: the chip is the filter, not a label. Clicking 404 shows only
+        // 404s; clicking it again lets go.
         const status = el("td", "num");
-        status.appendChild(el("span", "state-tag " + auditTone(row.status), String(row.status)));
+        if (row.status) {
+          const code = String(row.status);
+          const chip = el("button", "state-tag audit-status " + auditTone(row.status), code);
+          const on = auditView.status === code;
+          chip.title = on ? "取消只看 " + code : "只看 " + code;
+          chip.setAttribute("aria-pressed", on ? "true" : "false");
+          chip.onclick = () => {
+            const next = auditView.status === code ? "" : code;
+            auditView.status = next;
+            pinAuditCode(next);
+            auditView.offset = 0;
+            toast(next ? "只看 " + next + " 的调用" : "已取消按状态码筛选",
+                  next ? "ok" : "warn");
+            loadAudit();
+          };
+          status.appendChild(chip);
+        } else {
+          status.textContent = "—";
+        }
         tr.appendChild(status);
         tr.appendChild(el("td", "num", row.ms == null ? "—" : row.ms + "ms"));
         const req = el("td", "num mono", row.req ? row.req.slice(0, 8) : "—");
@@ -3680,9 +3721,13 @@
       if (ev.key === "Enter") reloadAuditView();
     });
   });
-  ["auditStatus", "auditWindow"].forEach((id) => {
-    $(id).addEventListener("change", reloadAuditView);
+  // 1.9.46: picking a class (or 全部状态) lets the pinned code go, so the select
+  // stays the only authority on which statuses this panel shows.
+  $("auditStatus").addEventListener("change", () => {
+    pinAuditCode("");
+    reloadAuditView();
   });
+  $("auditWindow").addEventListener("change", reloadAuditView);
   $("btnTheme").onclick = () => cycleTheme();
 
   /* ------------------------------------------------------------ shortcuts */
