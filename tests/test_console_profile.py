@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.35", 'version="1.9.35"' in MAIN and '"version": "1.9.35"' in MAIN)
+check("main.py reports 1.9.36", 'version="1.9.36"' in MAIN and '"version": "1.9.36"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.35"}, str(sorted(_versions)))
-check("index.html pins ?v=216 on both assets",
-      "app.css?v=216" in HTML and "app.js?v=216" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.36"}, str(sorted(_versions)))
+check("index.html pins ?v=217 on both assets",
+      "app.css?v=217" in HTML and "app.js?v=217" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -336,6 +336,21 @@ check("the pager wraps instead of overflowing on a phone",
       and re.search(r"@media \(max-width: 420px\) \{\s*\.pager", CSS) is not None)
 check("a paging control that cannot be used looks disabled",
       ".pager button:disabled { opacity: .45; cursor: not-allowed; }" in CSS)
+
+# 1.9.36: one time format, and it has to say which day. A bare "14:22:31" on the
+# audit panel made yesterday and today read the same, in the one panel whose
+# filter is a time window.
+check("one time helper, not a bare clock in every cell",
+      "function whenText(" in JS and "function clockTime(" not in JS
+      and JS.count("whenCellTag(") >= 3)
+check("...that names today, yesterday and older",
+      '"昨天 " + hm' in JS and "d.getFullYear() === now.getFullYear()" in JS)
+check("...with the exact stamp and the relative time on hover",
+      "function fullStamp(" in JS and "fullStamp(seconds) + \" · \" + agoLabel(delta)" in JS)
+check("...and a column can keep its own hint in that tooltip",
+      'whenCellTag(el("td", "num"), row.ts, "点击复制请求号")' in JS)
+check("sizes switch units instead of saying 1200 KB",
+      "function kbLabel(" not in JS and "fmtBytes(blob.size)" in JS)
 
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)
