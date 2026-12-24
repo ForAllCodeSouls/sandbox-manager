@@ -136,17 +136,41 @@
     wrap.appendChild(node);
     // A toast that vanishes while the pointer is on it is a toast nobody can
     // read (or click). Hovering holds it, leaving restarts the clock.
+    // 1.9.30: how long a toast stays is about how much there is to do about it.
+    // A red "docker 没响应，这轮没删无主容器" needs reading time; a green "已复制"
+    // only needs a glance. Three seconds for both meant the error was gone before
+    // anyone finished the sentence.
+    const hold = kind === "err" ? 6000 : kind === "warn" ? 4200 : 2600;
     let fade = 0;
     let drop = 0;
     const schedule = () => {
       clearTimeout(fade);
       clearTimeout(drop);
-      fade = setTimeout(() => { node.style.opacity = "0"; node.style.transition = "opacity .3s"; }, 2600);
-      drop = setTimeout(() => node.remove(), 3000);
+      fade = setTimeout(() => { node.style.opacity = "0"; node.style.transition = "opacity .3s"; }, hold - 400);
+      drop = setTimeout(() => node.remove(), hold);
     };
     node.addEventListener("mouseenter", () => { clearTimeout(fade); clearTimeout(drop); });
     node.addEventListener("mouseleave", schedule);
     schedule();
+  }
+
+  // ---------------------------------------------------------------- empty state
+  // "Nothing here" and "this failed" used to be written out fifteen times, each
+  // copy a hint div with its own inline padding and colour, so every panel's
+  // empty state looked slightly different from its neighbour. One builder fixes
+  // that -- and it is a plain block, because these panels are div.stat-table
+  // containers (rows get an anonymous table box), not real <table> elements
+  // (1.9.30).
+  function emptyBox(text, hint, tone) {
+    const box = el("div", "empty-box" + (tone ? " " + tone : ""));
+    box.appendChild(el("p", "", text));
+    if (hint) box.appendChild(el("span", "", hint));
+    return box;
+  }
+
+  function failedBox(err) {
+    return emptyBox("没取到数据：" + ((err && err.message) || err),
+                    "稍后重试一次，或刷新页面", "err");
   }
 
   // Polling a hidden tab is pure waste: the list, the sparklines and the jobs
@@ -798,7 +822,7 @@
     try {
       const res = await api("/api/sandboxes/" + snaps.item.id + "/snapshots");
       const rows = res.items || [];
-      if (!rows.length) { table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有快照。</div>'; return; }
+      if (!rows.length) { table.replaceChildren(emptyBox("还没有快照。", "在沙箱卡片上点「快照」就会出现在这里")); return; }
       const head = el("tr", "jobs-head");
       ["创建时间", "标签", "大小", "摘要", "操作"].forEach((text) => {
         head.appendChild(el("td", text === "大小" || text === "摘要" || text === "操作" ? "num" : "", text));
@@ -855,7 +879,7 @@
         tr.appendChild(ops);
         table.appendChild(tr);
       });
-    } catch (err) { table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>"; }
+    } catch (err) { table.replaceChildren(failedBox(err)); }
   }
 
   $("btnSnapNow").onclick = async () => {
@@ -1102,7 +1126,7 @@
       $("composeOut").textContent = await compose.text();
     } catch (err) {
       console.warn("loadMaint failed", err);
-      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + ((err && err.message) || err) + "</div>";
+      table.replaceChildren(failedBox(err));
     }
   }
 
@@ -1122,7 +1146,7 @@
       const res = await api("/api/maintenance/backups");
       table.innerHTML = "";
       if (!res.items || !res.items.length) {
-        table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有备份</div>';
+        table.replaceChildren(emptyBox("还没有备份", "点上面的「立即备份」，或等每天那次自动备份"));
         return;
       }
       res.items.forEach((row) => {
@@ -1133,7 +1157,7 @@
         table.appendChild(tr);
       });
     } catch (err) {
-      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+      table.replaceChildren(failedBox(err));
     }
   }
 
@@ -1158,7 +1182,7 @@
       table.innerHTML = "";
       $("recSub").textContent = (res.count || 0) + " 份 · " + (res.enabled ? "录制开启" : "录制关闭");
       if (!res.items || !res.items.length) {
-        table.innerHTML = '<div class="hint" style="padding:10px 6px">还没有录像，打开任意沙箱的 Web 终端即可生成</div>';
+        table.replaceChildren(emptyBox("还没有录像", "打开任意沙箱的 Web 终端，录一段就会出现在这里"));
         return;
       }
       res.items.forEach((row) => {
@@ -1184,7 +1208,7 @@
         table.appendChild(tr);
       });
     } catch (err) {
-      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+      table.replaceChildren(failedBox(err));
     }
   }
 
@@ -1215,8 +1239,9 @@
           (res.due_count ? " · " + res.due_count + " 份已到期" : "");
       if (!res.count) {
         const tr = el("tr");
-        const td = el("td", "ftable-empty", "还没有快照");
+        const td = el("td", "ftable-empty");
         td.colSpan = 4;
+        td.appendChild(emptyBox("还没有快照", "在沙箱卡片上点「快照」，或等归档任务跑一次"));
         tr.appendChild(td);
         body.appendChild(tr);
         $("snapRetainOut").textContent = "";
@@ -1265,8 +1290,9 @@
         : (unsigLost ? unsigLost + " 份无校验和的归档不在本地，补算不了" : "所有快照都有校验和");
     } catch (err) {
       const tr = el("tr");
-      const td = el("td", "ftable-empty err", err.message);
+      const td = el("td", "ftable-empty");
       td.colSpan = 4;
+      td.appendChild(failedBox(err));
       tr.appendChild(td);
       body.appendChild(tr);
       $("snapPolicy").textContent = "";
@@ -1335,9 +1361,14 @@
   $("btnPruneDry").onclick = () => runPrune(true);
   $("btnPruneNow").onclick = () => runPrune(false);
   $("btnDriftCheck").onclick = () => runDrift(false);
-  $("btnDriftRepair").onclick = () => {
-    if (!confirm("修复会删掉没有记录对应的容器和卷，卷里的数据不会回来。继续？")) return;
-    runDrift(true);
+  // 1.9.30: this was the last browser-native confirm() in the console -- every
+  // other destructive button asks in the same styled dialog, and a native one
+  // cannot be read on a phone in dark mode, cannot be dismissed with the theme's
+  // buttons, and looks like a different product.
+  $("btnDriftRepair").onclick = async () => {
+    const ok = await askConfirm(
+      "修复会删掉没有记录对应的容器和卷，卷里的数据不会回来。继续？", "修复");
+    if (ok) runDrift(true);
   };
 
   /* ------------------------------------------------------------ stats */
@@ -1359,7 +1390,7 @@
       }
       const table = $("statTable");
       table.innerHTML = "";
-      if (!rows.length) { table.innerHTML = '<div class="hint" style="padding:10px 6px">没有运行中的沙箱。</div>'; return; }
+      if (!rows.length) { table.replaceChildren(emptyBox("没有运行中的沙箱。", "停掉的沙箱不会出现在这里")); return; }
       rows.forEach(([item, s]) => {
         const tr = el("tr");
         tr.appendChild(el("td", "name", item.name));
@@ -1566,7 +1597,7 @@
         table.appendChild(tr);
       });
     } catch (err) {
-      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+      table.replaceChildren(failedBox(err));
     }
   }
 
@@ -2083,8 +2114,11 @@
 
     if (!rows.length) {
       const tr = el("tr");
-      const td = el("td", "ftable-empty", filesView.entries.length ? "没有匹配「" + filesView.filter + "」的条目" : "空目录");
+      const td = el("td", "ftable-empty");
       td.colSpan = 4;
+      td.appendChild(filesView.entries.length
+        ? emptyBox("没有匹配「" + filesView.filter + "」的条目", "清掉上面的筛选，或换个关键词")
+        : emptyBox("空目录", "往里放点东西，它会出现在这里"));
       tr.appendChild(td);
       body.appendChild(tr);
       return;
@@ -2167,8 +2201,10 @@
       filesView.entries = [];
       body.textContent = "";
       const tr = el("tr");
-      const td = el("td", "ftable-empty err", err.message + "（点「刷新」重试，或用上面的路径框换一个目录）");
+      const td = el("td", "ftable-empty");
       td.colSpan = 4;
+      td.appendChild(emptyBox("没取到数据：" + err.message,
+                              "点「刷新」重试，或用上面的路径框换一个目录", "err"));
       tr.appendChild(td);
       body.appendChild(tr);
       $("fileCount").textContent = "";
@@ -2756,13 +2792,11 @@
       $("jobsSub").textContent = bits.join(" · ");
       table.innerHTML = "";
       if (!rows.length) {
-        const hint = document.createElement("div");
-        hint.className = "hint";
-        hint.style.cssText = "padding:10px 6px";
-        hint.textContent = jobsView.filter === "all"
-          ? "还没有后台任务。快照、恢复这类慢活儿会出现在这里。"
-          : "这个状态暂时没有任务。";
-        table.appendChild(hint);
+        table.replaceChildren(emptyBox(
+          jobsView.filter === "all" ? "还没有后台任务。" : "这个状态暂时没有任务。",
+          jobsView.filter === "all"
+            ? "快照、恢复这类慢活儿会出现在这里"
+            : "换一个状态看看，或者切回「全部」"));
         return;
       }
       const head = el("tr", "jobs-head");
@@ -2805,7 +2839,7 @@
         table.appendChild(tr);
       });
     } catch (err) {
-      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+      table.replaceChildren(failedBox(err));
     }
   }
 
@@ -2889,11 +2923,7 @@
       $("auditSub").textContent = rows.length + " 条" + (failed ? " · " + failed + " 条失败" : "");
       table.innerHTML = "";
       if (!rows.length) {
-        const hint = document.createElement("div");
-        hint.className = "hint";
-        hint.style.cssText = "padding:10px 6px";
-        hint.textContent = "这个条件下没有调用记录。";
-        table.appendChild(hint);
+        table.replaceChildren(emptyBox("这个条件下没有调用记录。", "放宽时间范围或去掉筛选项试试"));
         return;
       }
       const head = el("tr", "jobs-head");
@@ -2926,7 +2956,7 @@
         table.appendChild(tr);
       });
     } catch (err) {
-      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+      table.replaceChildren(failedBox(err));
     }
   }
 
@@ -3146,9 +3176,7 @@
       drawUsageBars(res.days || []);
       table.innerHTML = "";
       if (!rows.length) {
-        const hint = el("div", "hint", "这个窗口里没有调用。");
-        hint.style.cssText = "padding:10px 6px";
-        table.appendChild(hint);
+        table.replaceChildren(emptyBox("这个窗口里没有调用。", "换个时间窗口，或先用 API key 调一次接口"));
         return;
       }
       const head = el("tr", "jobs-head");
@@ -3175,7 +3203,7 @@
         table.appendChild(tr);
       });
     } catch (err) {
-      table.innerHTML = '<div class="hint" style="color:var(--red);padding:10px 6px">' + err.message + "</div>";
+      table.replaceChildren(failedBox(err));
     }
   }
 

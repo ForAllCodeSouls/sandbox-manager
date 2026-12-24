@@ -504,6 +504,18 @@
     max-height: 300px; overflow: auto;
   }
   .ftable { width: 100%; border-collapse: collapse; }
+  /* 1.9.30: one empty/error look for every panel -- a dashed card with the
+     situation on the first line and "what to do next" on the second. */
+  .empty-box {
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    padding: 26px 18px; text-align: center;
+    border: 1px dashed var(--line-strong); border-radius: var(--radius);
+    background: var(--glass);
+  }
+  .empty-box p { margin: 0; font-size: 13px; color: var(--muted); }
+  .empty-box span { font-size: 12px; color: var(--dim); max-width: 46ch; line-height: 1.5; }
+  .empty-box.err { border-color: rgba(248,113,113,0.35); }
+  .empty-box.err p { color: #ffc0c0; }
   .ftable thead th {
     position: sticky; top: 0; z-index: 1; background: var(--panel-solid);
     padding: 6px 10px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.05em;
@@ -527,9 +539,11 @@
   .ftable td.fwhen { width: 96px; text-align: right; color: var(--dim); font-size: 11.5px; white-space: nowrap; }
   .ftable td.fact { width: 1%; white-space: nowrap; text-align: right; }
   .ftable td.fact button { padding: 2px 7px; font-size: 11px; margin-left: 4px; }
-  .ftable td.ftable-empty { padding: 18px 12px; color: var(--muted); font-size: 12.5px; text-align: center; }
-  .ftable td.ftable-empty.err { color: #f87171; }
-  html[data-theme="light"] .ftable td.ftable-empty.err { color: #b42318; }
+  /* 1.9.30: an empty row inside a real <table> holds the same .empty-box card as
+     every other panel, so 快照保留 / 文件浏览 no longer look like a second product
+     next to 备份 / 任务 / 审计. "读取中…" keeps the old quiet text: a spinner in a
+     table row reads as a broken layout, not as progress. */
+  .ftable td.ftable-empty { padding: 10px 0 4px; }
   .ftable td.due { color: #f87171; font-weight: 600; }
   html[data-theme="light"] .ftable td.due { color: #b42318; }
   .danger-text { color: #f87171; }
@@ -574,6 +588,11 @@
   }
   .toast.err { border-color: rgba(248,113,113,0.5); color: #ffc0c0; }
   .toast.ok { border-color: rgba(52,211,153,0.45); }
+  /* 1.9.30: warnings had no colour at all, so "磁盘快到警戒线" looked exactly like
+     a neutral note. Amber, the same tone the rest of the console uses. */
+  .toast.warn { border-color: rgba(251,191,36,0.5); color: var(--amber); }
+  /* A docker error can be three lines long; it must be readable, not clipped. */
+  .toast { max-height: 40vh; overflow: auto; }
   @keyframes toastIn { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: none } }
 
   .footnote { margin-top: 34px; color: var(--dim); font-size: 12px; text-align: center; }
