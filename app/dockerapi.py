@@ -12,6 +12,7 @@ compatibility shim. `docs/FOOTPRINT.md` has the measured numbers.
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import socket
@@ -219,6 +220,137 @@ class DockerAPI:
     def df(self) -> dict:
         return self._json("GET", "/system/df") or {}
 
+    # --- exec --------------------------------------------------------------
+    def exec_create(self, container: str, cmd: list[str], stdout: bool = True,
+                    stderr: bool = True, tty: bool = False, user: Optional[str] = None,
+                    workdir: Optional[str] = None,
+                    environment: Optional[dict[str, str]] = None) -> dict:
+        body: dict[str, Any] = {
+            "AttachStdout": stdout, "AttachStderr": stderr, "Tty": tty, "Cmd": cmd,
+        }
+        if user:
+            body["User"] = user
+        if workdir:
+            body["WorkingDir"] = workdir
+        if environment:
+            body["Env"] = [f"{k}={v}" for k, v in environment.items()]
+        data = self._json("POST", f"/containers/{urllib.parse.quote(container)}/exec", body) or {}
+        if not data.get("Id"):
+            raise DockerAPIError("dockerd returned no exec id", 502)
+        return data
+
+    def exec_stream(self, exec_id: str, chunk_size: int = 8192):
+        """Yield `(stdout, stderr)` byte pairs, decoded from docker's frame stream.
+
+        Reads the response incrementally: a command that prints for ten minutes
+        must not be buffered in memory just to be handed back as one blob.
+        """
+        conn = _UnixHTTPConnection(self.socket_path, self.timeout)
+        payload = json.dumps({"Detach": False, "Tty": False}).encode()
+        try:
+            conn.request("POST", f"/exec/{urllib.parse.quote(exec_id)}/start", body=payload,
+                         headers={"Host": "docker", "Content-Type": "application/json"})
+            resp = conn.getresponse()
+            if resp.status >= 400:
+                raise DockerAPIError(
+                    _error_text(resp.read()) or "exec start failed", resp.status)
+            pending = b""
+            while True:
+                block = resp.read(chunk_size)
+                if not block:
+                    break
+                pending += block
+                while len(pending) >= _STREAM_HEADER:
+                    stream_id = pending[0]
+                    size = int.from_bytes(pending[4:8], "big")
+                    if len(pending) < _STREAM_HEADER + size:
+                        break
+                    payload_bytes = pending[_STREAM_HEADER:_STREAM_HEADER + size]
+                    pending = pending[_STREAM_HEADER + size:]
+                    if stream_id == 2:
+                        yield (b"", payload_bytes)
+                    else:
+                        yield (payload_bytes, b"")
+        finally:
+            conn.close()
+
+    def exec_inspect(self, exec_id: str) -> dict:
+        return self._json("GET", f"/exec/{urllib.parse.quote(exec_id)}/json") or {}
+
+    def exec_start(self, exec_id: str, stream: bool = True, demux: bool = True,
+                   socket: bool = False, tty: bool = False):
+        """SDK-shaped `exec_start`.
+
+        `socket=True` (the terminal's hijacked tty session) is not migrated:
+        http.client cannot hand back a raw upgrade socket, so the interactive
+        terminal stays on the SDK until stage 3 replaces it wholesale.
+        """
+        if socket:
+            raise DockerAPIError("exec_start(socket=True) is not migrated to the api "
+                                 "client yet (terminal keeps using the SDK)", 501)
+        if stream:
+            if demux:
+                return _primed(self.exec_stream(exec_id))
+
+            def merged():
+                for out, err in self.exec_stream(exec_id):
+                    if out:
+                        yield out
+                    if err:
+                        yield err
+
+            return _primed(merged())
+        out = bytearray()
+        err = bytearray()
+        for chunk_out, chunk_err in self.exec_stream(exec_id):
+            out += chunk_out
+            err += chunk_err
+        return (bytes(out), bytes(err)) if demux else bytes(out) + bytes(err)
+
+    # --- archives ----------------------------------------------------------
+    def put_archive(self, container: str, path: str, data: bytes) -> bool:
+        """Upload a tar. Content-Length is known up front on purpose: dockerd's
+        handling of chunked request bodies is inconsistent across versions."""
+        query = urllib.parse.urlencode({"path": path})
+        status, raw, _ = self._request(
+            "PUT", f"/containers/{urllib.parse.quote(container)}/archive?{query}",
+            body=data, headers={"Content-Type": "application/x-tar"})
+        if status == 404:
+            raise NotFound(_error_text(raw) or "no such container")
+        if status >= 400:
+            raise DockerAPIError(_error_text(raw) or f"put_archive failed ({status})", status)
+        return True
+
+    def get_archive(self, container: str, path: str, chunk_size: int = 65536):
+        """`(iterator_of_chunks, stat)` — the tar is streamed, never held whole."""
+        query = urllib.parse.urlencode({"path": path})
+        conn = _UnixHTTPConnection(self.socket_path, self.timeout)
+        try:
+            conn.request("GET", f"/containers/{urllib.parse.quote(container)}/archive?{query}",
+                         headers={"Host": "docker", "Accept": "application/x-tar"})
+            resp = conn.getresponse()
+            if resp.status == 404:
+                raise NotFound(_error_text(resp.read()) or "no such path")
+            if resp.status >= 400:
+                raise DockerAPIError(
+                    _error_text(resp.read()) or f"get_archive failed ({resp.status})", resp.status)
+            stat = _path_stat(resp.getheader("X-Docker-Container-Path-Stat") or "")
+
+            def chunks():
+                try:
+                    while True:
+                        block = resp.read(chunk_size)
+                        if not block:
+                            return
+                        yield block
+                finally:
+                    conn.close()
+
+            return chunks(), stat
+        except BaseException:
+            conn.close()
+            raise
+
     # --- one call that answers "can this client replace the SDK here?" ------
     def probe(self) -> dict:
         """A single cheap round trip plus the counts the console shows.
@@ -240,6 +372,40 @@ class DockerAPI:
         except DockerAPIError as exc:
             report.update({"ok": False, "reason": str(exc), "status": exc.status_code})
         return report
+
+
+def _primed(gen):
+    """Pull the first item eagerly so a failing request raises at the call site.
+
+    `docker` raises from exec_start() itself when the daemon refuses; a bare
+    generator would defer that to the first next(), several frames away from the
+    caller that needs to handle it. The first item is kept and replayed.
+    """
+    iterator = iter(gen)
+    try:
+        head = next(iterator)
+    except StopIteration:
+        def empty():
+            return
+            yield  # pragma: no cover - makes this a generator
+
+        return empty()
+
+    def replay():
+        yield head
+        yield from iterator
+
+    return replay()
+
+
+def _path_stat(header: str) -> dict:
+    """Docker sends the archive's stat as base64 JSON in a header, not a body."""
+    if not header:
+        return {}
+    try:
+        return json.loads(base64.b64decode(header))
+    except (ValueError, TypeError):
+        return {}
 
 
 def _error_text(raw: bytes) -> str:

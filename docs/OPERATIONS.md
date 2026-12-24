@@ -230,10 +230,18 @@ curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok,
 | 值 | 行为 |
 | --- | --- |
 | `sdk`（默认） | 全部走 `docker` 包，与 1.8.0 之前完全一致 |
-| `api` | 只读路径（启动对账、列表状态、漂移自检）走自研客户端；**写路径尚未迁移**，一旦被调用会抛 `… is not migrated to the api client yet`（501）而不是静默失败 |
+| `api` | 只读路径 + **exec / 文件归档**走自研客户端；其余写路径（创建/启停/删除/快照）未迁移，一旦被调用会抛 `… is not migrated to the api client yet`（501）而不是静默失败 |
 
-换句话说：`api` 现在是「试运行档」，用来在真机上验证同一个引擎、两条路径给出的结果是否一致；等写路径全部迁完、
+1.8.2 起 `api` 档已经覆盖**命令执行与文件读写**：`exec_create` / `exec_start`（含 `demux` 帧解复用）/
+`exec_inspect` 与 `put_archive` / `get_archive` 都由 `app/dockerapi.py` 直接说 docker 协议，归档是流式读写的，
+不会把整包 tar 读进内存。**交互式终端（`exec_start(socket=True)`）仍走 SDK**：拿回被劫持的 socket 需要绕过
+`http.client`，那一步留到最后整体替换，现在它会明确抛 501 而不是给半截功能。
+
+换句话说：`api` 现在是「试运行档」，用来在真机上验证同一个引擎、两条路径给出的结果是否一致；等剩余写路径迁完、
 458 条 e2e 在两种模式下都绿了，默认值才会翻过来。
+
+如果只想验证 exec 这条路：把 `SANDBOX_DOCKER_CLIENT=api` 打上，然后跑一次控制台里的命令（比如 `uname -a`）
+和一次文件上传/下载，看返回与 `sdk` 档是否一致；不一致时把 `SANDBOX_DOCKER_CLIENT=sdk` 改回来即可，数据不受影响。
 
 控制台「维护」面板里有同样的两个按钮：「自检漂移（只看）」「修复漂移」。
 
