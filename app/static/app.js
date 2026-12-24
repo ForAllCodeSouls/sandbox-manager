@@ -892,7 +892,9 @@
         ["镜像层占用", fmtBytes(d.docker_images_bytes || 0) + " · " + (d.images_count || 0) + " 个镜像"],
         ["卷占用", fmtBytes(d.docker_volumes_bytes || 0) + " · " + (d.volumes_count || 0) + " 个卷"],
         ["空闲停机", res.idle_stop && res.idle_stop.enabled ? "开启 · " + Math.round((res.idle_stop.seconds || 0) / 60) + " 分钟无活动则停" : "关闭"],
-        ["快照保留", res.snapshot_ttl ? Math.round(res.snapshot_ttl / 3600) + " 小时后清理" : "永久保留"],
+        ["快照保留", (res.snapshot_ttl ? Math.round(res.snapshot_ttl / 3600) + " 小时后清理" : "永久保留") +
+          (res.snapshots ? " · 现有 " + res.snapshots.count + " 份 " + fmtBytes(res.snapshots.bytes) : "") +
+          (res.snapshots && res.snapshots.unsigned ? " · " + res.snapshots.unsigned + " 份无校验和" : "")],
         ["审计 JSONL", res.side_channels && res.side_channels.jsonl ? res.side_channels.jsonl + (res.side_channels.sink ? " · 外发中" : " · 仅本地") : "关闭"],
         ["告警 webhook", res.side_channels && res.side_channels.alert_webhook ? "已配置" : "未配置"],
         ["端口反代", (res.proxy && res.proxy.enabled ? "开启" : "关闭") + (res.proxy && res.proxy.websocket ? " · WebSocket 透传" : "") + (res.proxy && res.proxy.rpm ? " · " + res.proxy.rpm + " rpm 限流" : "")],
@@ -1010,7 +1012,81 @@
   $("btnRec").onclick = () => { open("ovRec"); loadRecordings(); };
   $("btnRecRefresh").onclick = () => loadRecordings();
 
-  $("btnMaint").onclick = () => { open("ovMaint"); loadMaint(); loadBackups(); };
+  /* --------------------------------------------------- snapshot retention */
+  // The TTL sweep deletes on `created_at < now - ttl`, so the console can show
+  // every snapshot's exact deadline instead of making people read the env var.
+  function humanLeft(seconds) {
+    if (seconds === null || seconds === undefined) return "永久";
+    if (seconds <= 0) return "已到期";
+    if (seconds < 3600) return Math.max(1, Math.round(seconds / 60)) + " 分钟后";
+    if (seconds < 86400) return Math.round(seconds / 3600) + " 小时后";
+    return Math.round(seconds / 86400) + " 天后";
+  }
+
+  async function loadSnapRetention() {
+    const body = $("snapRetainTable");
+    body.textContent = "";
+    try {
+      const res = await api("/api/maintenance/snapshots");
+      const p = res.policy || {};
+      $("snapPolicy").textContent = p.keep_forever
+        ? "永久保留（SANDBOX_SNAPSHOT_TTL=0）"
+        : (p.ttl_days >= 1 ? p.ttl_days + " 天" : p.ttl_seconds + " 秒") + "后自动清理" +
+          " · 每 " + p.sweep_seconds + " 秒扫一次" +
+          (res.due_count ? " · " + res.due_count + " 份已到期" : "");
+      if (!res.count) {
+        const tr = el("tr");
+        const td = el("td", "ftable-empty", "还没有快照");
+        td.colSpan = 4;
+        tr.appendChild(td);
+        body.appendChild(tr);
+        $("snapRetainOut").textContent = "";
+        return;
+      }
+      res.items.forEach((row) => {
+        const tr = el("tr", "ftrow");
+        let name = row.sandbox_name || (row.sandbox_id || "").slice(0, 8);
+        if (row.label) name += " · " + row.label;
+        if (!row.local_present && !row.remote) name += "（文件已丢失）";
+        else if (!row.local_present && row.remote) name += "（仅远端）";
+        const cell = el("td", "fname", name);
+        cell.title = row.id;
+        tr.appendChild(cell);
+        tr.appendChild(el("td", "fsize", fmtBytes(row.size_bytes || 0)));
+        tr.appendChild(el("td", "fwhen fmade", stamp(row.created_at)));
+        const when = el("td", "fwhen fexp" + (row.due ? " due" : ""), humanLeft(row.expires_in));
+        if (row.expires_at) when.title = stamp(row.expires_at);
+        tr.appendChild(when);
+        body.appendChild(tr);
+      });
+      $("snapRetainOut").textContent = res.count + " 份 · 共 " + fmtBytes(res.total_bytes) +
+        (res.due_count ? " · 到期 " + fmtBytes(res.due_bytes) + " 待清" : "") +
+        (p.snapshot_on_delete ? " · 销毁沙箱时也会自动打一份" : "");
+    } catch (err) {
+      const tr = el("tr");
+      const td = el("td", "ftable-empty err", err.message);
+      td.colSpan = 4;
+      tr.appendChild(td);
+      body.appendChild(tr);
+      $("snapPolicy").textContent = "";
+    }
+  }
+
+  async function sweepSnapshots() {
+    try {
+      const res = await api("/api/maintenance/prune", {
+        method: "POST", json: { images: false, snapshots: true, dry_run: false }, admin: true,
+      });
+      const n = (res.snapshots_removed || []).length;
+      toast(n ? "已清理 " + n + " 份到期快照" : "没有到期的快照", n ? "ok" : "");
+      $("snapRetainOut").textContent = n ? "清理了 " + res.snapshots_removed.join("、") : "没有到期的快照";
+      await loadSnapRetention();
+    } catch (err) { toast("清理失败：" + err.message, "err"); }
+  }
+
+  $("btnMaint").onclick = () => { open("ovMaint"); loadMaint(); loadBackups(); loadSnapRetention(); };
+  $("btnSnapRetain").onclick = () => loadSnapRetention();
+  $("btnSnapSweep").onclick = () => sweepSnapshots();
   $("btnPruneDry").onclick = () => runPrune(true);
   $("btnPruneNow").onclick = () => runPrune(false);
   $("btnDriftCheck").onclick = () => runDrift(false);

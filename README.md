@@ -408,7 +408,7 @@ curl -s -X POST $API/api/sandboxes \
 | 顶栏 | 监控 | 每 2 秒刷一次宿主机和每个沙箱的 CPU / 内存 |
 | 顶栏 | 任务 | 后台任务队列：谁在排队、谁在跑、跑了多久；排队的可以撤回 |
 | 顶栏 | 密钥 | 签发 / 吊销子 key，可选 `read` / `write` / `admin` |
-| 顶栏 | 维护 | 磁盘水位、清理悬空镜像与过期快照、当前渲染出的 compose |
+| 顶栏 | 维护 | 磁盘水位、清理悬空镜像与过期快照、**快照保留计划**（每份的到期时间、已到期标红、只清到期）、当前渲染出的 compose |
 | 顶栏 | 更新 | 比对远端镜像 digest，有新版本才允许拉取并重启自身 |
 | 顶栏 | 日志 | manager 自己的日志（排障用） |
 | 顶栏 | 审计 | 每一次调用：actor / 路径 / 状态 / 耗时 / 请求号，可按状态和时间窗筛，可校验哈希链、导出 CSV |
@@ -569,7 +569,7 @@ curl -s -X POST $API/api/sandboxes \
 |---|---|---|
 | `SANDBOX_SNAPSHOT_DIR` | `/data/snapshots` | 快照目录 |
 | `SANDBOX_SNAPSHOT_VOLUME` | `sandbox-manager-snapshots` | 对应的命名卷（tar helper 必须挂同一个） |
-| `SANDBOX_SNAPSHOT_TTL` | `2592000`（30 天） | 快照保留期，0 = 永久 |
+| `SANDBOX_SNAPSHOT_TTL` | `2592000`（30 天） | 快照保留期，0 = 永久。到期时间可在控制台「维护 → 快照保留」或 `GET /api/maintenance/snapshots` 里逐条看到 |
 | `SANDBOX_SNAPSHOT_MAX_BYTES` | `2147483648` | 单个快照上限，超了删档报错 |
 | `SANDBOX_SNAPSHOT_ON_DELETE` | `false` | `true` = 销毁前自动打 `pre-delete-*` 快照 |
 | `SANDBOX_RECORD_TERMINAL` | `true` | 每个浏览器终端落一个 asciinema `.cast` |

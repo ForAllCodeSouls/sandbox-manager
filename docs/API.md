@@ -376,6 +376,7 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 |---|---|---|---|
 | GET | `/api/maintenance` | admin | 磁盘水位、空闲策略、备份列表、`snapshot_remote`（S3 是否启用/bucket/prefix）、侧通道状态 |
 | POST | `/api/maintenance/prune` | admin | 清悬空镜像 + 过期快照，`dry_run` 可先看 |
+| GET | `/api/maintenance/snapshots` | read | 快照保留计划：`policy`（ttl/keep_forever/sweep_seconds）、`items[*]` 带 `expires_at` / `expires_in`（负数=已到期）/ `due` / `local_present` / `remote` |
 | POST | `/api/maintenance/backup` | admin | `VACUUM INTO` 一份库；`?full=true` 打完整包（库+录制+快照+审计+TLS） |
 | GET | `/api/maintenance/backups` | admin | 备份列表 |
 | GET | `/api/maintenance/backups/{name}` | admin | 下载备份，响应头带 `X-SHA256` |

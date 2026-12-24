@@ -268,6 +268,25 @@ curl -s -X DELETE "$API/api/sandboxes/$SID/share" -H "Authorization: Bearer $KEY
 
 注意：库里只有哈希，所以**撤销之后无法再展示这条链接**——不需要它，也别想 `jq` 出来。要重新给同一个人，就 `POST .../share?...&label=for-alice` 发一条新的。
 
+### 7.1c 快照「没了」，但我没删（1.7.2 起）
+
+快照不是永久物，`SANDBOX_SNAPSHOT_TTL`（默认 30 天）到期后由 GC 线程删掉，
+`SANDBOX_SNAPSHOT_TTL=0` 才是永久。别猜——直接问系统的保留计划：
+
+```bash
+curl -s "$API/api/maintenance/snapshots" -H "Authorization: Bearer $KEY" \
+  | jq '{policy, due_count, rows: [.items[] | {id, sandbox_name, expires_in, due, local_present}]}'
+```
+
+- `expires_in` 是**带符号的秒数**：正数是还剩多久，负数是已经过期待清（下一次 GC 就删）。
+- `local_present: false` 且 `remote: null` 的那一行才是真的没了；有 `remote` 的还能从 S3 回滚。
+- 控制台「维护」弹窗同一份数据，表格里到期时间是红色就是明天就没有了。急着腾空间就点「只清到期快照」，
+  不用等 GC 周期。
+
+想彻底避免这件事：要留证的快照先在 `PATCH /api/sandboxes/{id}` 备注里写清楚，或者把
+`SANDBOX_SNAPSHOT_TTL` 调大；`SANDBOX_SNAPSHOT_ON_DELETE=true` 只是「删沙箱时自动打一份」，
+**不**豁免保留期。
+
 ### 7.2 下载文件报 400「resolves to …, outside /workspace and /home/sandbox」
 
 这是路径守卫在干活，不是 bug。它说明你请求的那个路径在容器里最终指向了根外——通常是沙箱里有人建了链接：

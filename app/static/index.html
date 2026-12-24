@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=182" />
+<link rel="stylesheet" href="/static/app.css?v=183" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -269,6 +269,22 @@
         <button id="btnPruneNow" class="primary">清理悬空镜像 + 过期快照</button>
       </div>
       <div class="hint" style="margin-top:10px" id="pruneOut"></div>
+      <div class="field" style="margin-top:16px">
+        <label>快照保留 <span class="sub" id="snapPolicy"></span></label>
+        <div class="ftable-wrap" id="snapRetainWrap">
+          <table class="ftable">
+            <thead><tr>
+              <th>沙箱</th><th class="fsize">大小</th><th class="fwhen fmade">创建</th><th class="fwhen fexp">到期</th>
+            </tr></thead>
+            <tbody id="snapRetainTable"></tbody>
+          </table>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button id="btnSnapSweep" class="ghost">只清到期快照</button>
+          <button id="btnSnapRetain" class="ghost">刷新</button>
+        </div>
+        <div class="hint" style="margin-top:8px" id="snapRetainOut"></div>
+      </div>
       <div class="row" style="margin-top:10px">
         <button id="btnDriftCheck" class="ghost">自检漂移（只看）</button>
         <button id="btnDriftRepair" class="ghost">修复漂移</button>
@@ -574,7 +590,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=182"></script>
+<script defer src="/static/app.js?v=183"></script>
 </body>
 </html>
 
