@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.44",
+    version="1.9.45",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -627,7 +627,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.44",
+        "version": "1.9.45",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -705,6 +705,35 @@ def _label_audit_sandboxes(rows: list) -> list:
         row["sandbox"] = None
         hit = _AUDIT_SANDBOX.match(str(row.get("path") or ""))
         key = _sandbox_key(unquote(hit.group(1))) if hit else ""
+        marked.append((row, key))
+        if key:
+            wanted.add(key)
+    if not wanted:
+        return rows
+    known = manager.store.sandbox_names()
+    for row, key in marked:
+        if key:
+            row["sandbox"] = known.get(key)
+    return rows
+
+
+def _label_job_sandboxes(rows: list) -> list:
+    """Attach the sandbox a job was about, or None when it is gone.
+
+    1.9.40 taught a job row to name its sandbox, but the console resolved that
+    name against the list *it* had polled -- the same one-beat-behind list that
+    made audit rows lie until 1.9.44. A box created from the CLI a minute ago
+    wore "（已删）" on its own snapshot job; a box deleted a minute ago still
+    offered a door onto nothing. The answer now comes from the database, one
+    extra query per listing, and `None` genuinely means the box is gone.
+    """
+    marked = []
+    wanted = set()
+    for row in rows:
+        row["sandbox"] = None
+        payload = row.get("payload")
+        sid = payload.get("sid") if isinstance(payload, dict) else None
+        key = _sandbox_key(str(sid)) if sid else ""
         marked.append((row, key))
         if key:
             wanted.add(key)
@@ -1309,7 +1338,7 @@ def clone_sandbox(
 @app.get("/api/jobs", dependencies=[Depends(require_read)])
 def list_jobs(request: Request, response: Response, kind: Optional[str] = None,
               state: Optional[str] = None):
-    rows = jobs.listing(kind, state)
+    rows = _label_job_sandboxes(jobs.listing(kind, state))
     # ``count`` keeps its old meaning (rows in this answer); ``summary`` is the
     # new, per-state view the console header reads.
     payload = {"items": rows, "count": len(rows), "summary": jobs.summary()}
@@ -1326,7 +1355,7 @@ def get_job(job_id: str) -> dict:
     job = jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
-    return job
+    return _label_job_sandboxes([job])[0]
 
 
 @app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(require_write)])
