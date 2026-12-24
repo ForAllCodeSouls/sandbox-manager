@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.50", 'version="1.9.50"' in MAIN and '"version": "1.9.50"' in MAIN)
+check("main.py reports 1.9.51", 'version="1.9.51"' in MAIN and '"version": "1.9.51"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.50"}, str(sorted(_versions)))
-check("index.html pins ?v=231 on both assets",
-      "app.css?v=231" in HTML and "app.js?v=231" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.51"}, str(sorted(_versions)))
+check("index.html pins ?v=232 on both assets",
+      "app.css?v=232" in HTML and "app.js?v=232" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -320,8 +320,34 @@ check("...and the pager does not vanish when one page swallows the list",
 check("the jobs table pages instead of truncating",
       "const rows = matched.slice((page - 1) * size, page * size);" in JS
       and "slice(0, 40)" not in JS)
+# 1.9.51 moved the two statements into runJobFilter(), because the empty card
+# changes the filter too and a second copy would forget the page reset.
 check("a filter change goes back to page one",
-      "jobsView.filter = f.key; jobsView.page = 1;" in JS)
+      "jobsView.filter = key;" in JS and "jobsView.page = 1;" in JS
+      and JS.count("jobsView.filter = key;") == 1
+      and "jobsView.filter = f.key;" not in JS)
+# 1.9.51: 1.9.48's lesson, one panel over. On 失败 the subtitle still counted all
+# thirty-two jobs and showed two; and the empty card said "这个状态暂时没有任务"
+# without naming the state or offering the way back (the chip is off-screen at 320).
+check("the jobs subtitle counts what the filter matched",
+      '"只看「" + jobFilterLabel(jobsView.filter) + "」" + matched.length + " 条"' in JS)
+# The subtitle has joined [2, "个任务"] with " · " since 1.9.35, so it read
+# "2 · 个任务 · 平均 2m" on every refresh -- right number, wrong sentence.
+check("the total and its unit are one piece, not two statistics",
+      '((summary && summary.total) || all.length) + " 个任务"' in JS
+      and 'all.length, "个任务"]' not in JS)
+check("the empty jobs card names the state in words",
+      "function jobsEmptyBox()" in JS
+      and '"当前在看：状态 " + jobFilterLabel(jobsView.filter)' in JS)
+check("...and carries the way back out of it",
+      'el("button", "tiny", "看全部任务")' in JS and 'runJobFilter("all");' in JS)
+check("...through the same one filter setter the bar uses",
+      "function runJobFilter(" in JS and "btn.onclick = () => runJobFilter(f.key);" in JS)
+check("'all' still means 'nothing is being filtered'",
+      'if (jobsView.filter === "all") {' in JS
+      and '"还没有后台任务。"' in JS)
+check("the chip bar says which chip is on, not just which is coloured",
+      'btn.setAttribute("aria-pressed", jobsView.filter === f.key ? "true" : "false")' in JS)
 check("the audit panel asks for a page, not just a limit",
       '"offset=" + auditView.offset' in JS and 'offset: int = Query(default=0' in MAIN)
 check("a filter change resets the audit offset", "auditView.offset = 0;" in JS)

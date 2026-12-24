@@ -2989,6 +2989,22 @@
     if (jobsView.timer) { clearInterval(jobsView.timer); jobsView.timer = null; }
   }
 
+  // 1.9.51: one chip label table for the bar, the subtitle and the empty card --
+  // three places that used to spell the same five states three different ways.
+  function jobFilterLabel(key) {
+    const f = JOB_FILTERS.find((x) => x.key === key);
+    return f ? f.label : (JOB_STATES[key] || key);
+  }
+
+  // The bar and the empty card both change the filter, so both go through here;
+  // paging is a property of the filter, not of the chips (page 3 of 失败 is not
+  // page 3 of 全部).
+  function runJobFilter(key) {
+    jobsView.filter = key;
+    jobsView.page = 1;
+    loadJobs();
+  }
+
   function renderJobChips(summary) {
     const box = $("jobsChips");
     if (!box) return;
@@ -2999,7 +3015,8 @@
       if (f.key !== "all" && !count && jobsView.filter !== f.key) return;
       const btn = el("button", "chip-btn" + (jobsView.filter === f.key ? " on" : ""),
         f.label + (count ? " " + count : ""));
-      btn.onclick = () => { jobsView.filter = f.key; jobsView.page = 1; loadJobs(); };
+      btn.setAttribute("aria-pressed", jobsView.filter === f.key ? "true" : "false");
+      btn.onclick = () => runJobFilter(f.key);
       box.appendChild(btn);
     });
   }
@@ -3100,6 +3117,24 @@
     setTimeout(() => openFiles(item), 40);
   }
 
+  // 1.9.51: same lesson as 1.9.48, one panel over. "这个状态暂时没有任务" never
+  // said *which* state, and the way back out was a chip somewhere above the
+  // card -- on a 320px screen, off-screen. Name the filter, hand over the door.
+  function jobsEmptyBox() {
+    if (jobsView.filter === "all") {
+      return emptyBox("还没有后台任务。", "快照、恢复这类慢活儿会出现在这里");
+    }
+    const box = emptyBox("这个状态暂时没有任务。",
+                         "当前在看：状态 " + jobFilterLabel(jobsView.filter));
+    const back = el("button", "tiny", "看全部任务");
+    back.onclick = () => {
+      runJobFilter("all");
+      toast("已切回「全部」任务", "ok");
+    };
+    box.appendChild(back);
+    return box;
+  }
+
   async function loadJobs() {
     const table = $("jobsTable");
     beginLoad(table, "正在读任务");
@@ -3118,7 +3153,10 @@
       jobsView.page = page;
       const rows = matched.slice((page - 1) * size, page * size);
       renderJobChips(summary);
-      const bits = [(summary && summary.total) || all.length, "个任务"];
+      // One entry, not two: `bits.join(" · ")` turned [2, "个任务"] into
+      // "2 · 个任务" on every refresh since 1.9.35 -- the unit read like another
+      // statistic. Nobody reported it because the number was still right.
+      const bits = [((summary && summary.total) || all.length) + " 个任务"];
       if (summary && summary.counts) {
         if (summary.counts.queued) bits.push(summary.counts.queued + " 排队");
         if (summary.counts.running) bits.push(summary.counts.running + " 运行");
@@ -3127,14 +3165,15 @@
         bits.push("平均 " + shortDuration(summary.finished_avg_seconds));
       }
       if (summary && summary.resumed) bits.push(summary.resumed + " 条续跑");
+      // 1.9.51: on a filter the subtitle said "32 个任务" and showed nine rows.
+      // The number that matters is the one the filter matched -- say both.
+      if (jobsView.filter !== "all") {
+        bits.push("只看「" + jobFilterLabel(jobsView.filter) + "」" + matched.length + " 条");
+      }
       $("jobsSub").textContent = bits.join(" · ");
       table.innerHTML = "";
       if (!matched.length) {
-        table.replaceChildren(emptyBox(
-          jobsView.filter === "all" ? "还没有后台任务。" : "这个状态暂时没有任务。",
-          jobsView.filter === "all"
-            ? "快照、恢复这类慢活儿会出现在这里"
-            : "换一个状态看看，或者切回「全部」"));
+        table.replaceChildren(jobsEmptyBox());
         return;
       }
       const head = el("tr", "jobs-head");
