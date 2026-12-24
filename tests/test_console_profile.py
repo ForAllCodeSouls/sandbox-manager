@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.49", 'version="1.9.49"' in MAIN and '"version": "1.9.49"' in MAIN)
+check("main.py reports 1.9.50", 'version="1.9.50"' in MAIN and '"version": "1.9.50"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.49"}, str(sorted(_versions)))
-check("index.html pins ?v=230 on both assets",
-      "app.css?v=230" in HTML and "app.js?v=230" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.50"}, str(sorted(_versions)))
+check("index.html pins ?v=231 on both assets",
+      "app.css?v=231" in HTML and "app.js?v=231" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -467,8 +467,11 @@ check("the door and the path share one child, so the phone grid keeps its label"
 check("the actor in an audit row is a door",
       'el("button", "tiny link audit-actor", row.actor)' in JS)
 check("...that narrows to that key, and lets go on a second click",
-      'const next = auditView.actor === row.actor ? "" : row.actor;' in JS
-      and '$("auditActor").value = next;' in JS)
+      # 1.9.50: the row carries its own key_id, so the door asks for that key
+      # rather than for every key that ever used this label.
+      "auditNarrow(row.actor, row.key_id)" in JS
+      and 'toast("已取消按操作人筛选", "warn")' in JS
+      and 'setAuditKey("", "");' in JS)
 check("a row with no actor does not get a button for nothing",
       'who.textContent = "—";' in JS)
 check("the actor link stays quiet until hovered",
@@ -514,11 +517,13 @@ check("the chip reads as a chip, not a link",
 # 1.9.47: the same question ("what did this key do?") is asked from two places --
 # the key panel and the usage table -- so both doors must open the same one jump,
 # and that jump must fill the panel's own boxes rather than a hidden variable.
-check("there is one jump from a key to its calls", "function auditForActor(label)" in JS)
+check("there is one jump from a key to its calls", "function auditForActor(label, keyId)" in JS)
 check("...opened from the key panel and from the usage table",
-      JS.count("auditForActor(row.label)") == 2)
+      # 1.9.50: both doors hand over the key id they already know.
+      JS.count("auditForActor(row.label, row.id)") == 1
+      and 'auditForActor(row.label, row.key_id)' in JS)
 check("...that leaves the filter visible in the panel",
-      '$("auditActor").value = name;' in JS and 'auditView.actor = name;' in JS)
+      '$("auditActor").value = name;' in JS and "setAuditKey(id, name);" in JS)
 check("...clears the window that could make a key look idle",
       'auditView.since = null;' in JS and '$("auditWindow").value = "";' in JS)
 check("...and drops the status filter it would otherwise inherit",

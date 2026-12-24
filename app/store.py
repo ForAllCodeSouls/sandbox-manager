@@ -455,6 +455,7 @@ class Store:
         status: Optional[str] = None,
         req: Optional[str] = None,
         method: Optional[str] = None,
+        key: Optional[str] = None,
     ):
         """Yield audit rows lazily: a 100k-row CSV must not sit in memory.
 
@@ -463,7 +464,7 @@ class Store:
         """
         self.flush_audit()
         where, args = self._audit_filter(actor, req, since=since, until=until, status=status,
-                                         method=method)
+                                         method=method, key=key)
         yield from self._walk("SELECT * FROM audit WHERE 1=1" + where + " ORDER BY id ASC",
                               tuple(args))
 
@@ -1062,7 +1063,8 @@ class Store:
 
     def _audit_filter(self, actor: Optional[str] = None, req: Optional[str] = None,
                       since: Optional[int] = None, until: Optional[int] = None,
-                      status: Optional[str] = None, method: Optional[str] = None
+                      status: Optional[str] = None, method: Optional[str] = None,
+                      key: Optional[str] = None
                       ) -> tuple[str, list]:
         """The WHERE clause every audit reader shares.
 
@@ -1098,6 +1100,14 @@ class Store:
             # Stored upper-cased by the middleware; accept either case here.
             query += " AND method = ?"
             args.append(str(method).strip().upper())
+        if key:
+            # 1.9.50: a label is not an identity. Two keys may both be called
+            # `ci-bot` (one revoked, one issued last week), and `actor = ?`
+            # then answers for both of them at once. `key_id` is the row in
+            # `api_keys` -- it survives a rename and never collides, which is
+            # why `/api/usage` already groups by it.
+            query += " AND key_id = ?"
+            args.append(str(key).strip())
         return query, args
 
     def sandbox_names(self) -> dict:
@@ -1119,13 +1129,14 @@ class Store:
     def audit_tail(self, limit: int = 200, actor: Optional[str] = None,
                    req: Optional[str] = None, since: Optional[int] = None,
                    until: Optional[int] = None, status: Optional[str] = None,
-                   offset: int = 0, method: Optional[str] = None) -> list[dict]:
+                   offset: int = 0, method: Optional[str] = None,
+                   key: Optional[str] = None) -> list[dict]:
         """Newest first; `offset` walks older through the same filter."""
         if offset < 0:
             raise ValueError("offset must be >= 0")
         self.flush_audit()
         where, args = self._audit_filter(actor, req, since=since, until=until, status=status,
-                                         method=method)
+                                         method=method, key=key)
         query = "SELECT * FROM audit WHERE 1=1" + where + " ORDER BY id DESC LIMIT ? OFFSET ?"
         args.append(int(limit))
         args.append(int(offset))
@@ -1135,7 +1146,8 @@ class Store:
 
     def audit_count(self, actor: Optional[str] = None, req: Optional[str] = None,
                     since: Optional[int] = None, until: Optional[int] = None,
-                    status: Optional[str] = None, method: Optional[str] = None) -> int:
+                    status: Optional[str] = None, method: Optional[str] = None,
+                    key: Optional[str] = None) -> int:
         """Rows the filter matches, for the pager's "第 x / y 页".
 
         Same WHERE clause as `audit_tail`, and cheap for the same reason the
@@ -1143,7 +1155,7 @@ class Store:
         """
         self.flush_audit()
         where, args = self._audit_filter(actor, req, since=since, until=until, status=status,
-                                         method=method)
+                                         method=method, key=key)
         with self._lock:
             row = self._conn.execute(
                 "SELECT COUNT(*) AS n FROM audit WHERE 1=1" + where, args).fetchone()
@@ -1234,11 +1246,12 @@ class Store:
         req: Optional[str] = None,
         status: Optional[str] = None,
         method: Optional[str] = None,
+        key: Optional[str] = None,
     ) -> list[dict]:
         """Ascending slice of the audit table, for the JSON export."""
         self.flush_audit()
         where, args = self._audit_filter(actor, req, since=since, until=until, status=status,
-                                         method=method)
+                                         method=method, key=key)
         query = "SELECT * FROM audit WHERE 1=1" + where + " ORDER BY id LIMIT ?"
         args.append(int(limit))
         return list(self._walk(query, tuple(args)))
