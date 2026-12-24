@@ -189,6 +189,36 @@ def engine_checks(api: TestClient) -> None:
     check("...with no leftover kind/since",
           after.get("busy_kind") is None and after.get("busy_since") is None, str(after))
 
+    # ------------------------------------------- what one sweep costs (1.9.20)
+    # The SSH probe is a real exec inside the container. It used to run for every
+    # sandbox with a port *before* the free age check, so the sweep's own cost
+    # grew with the number of *active* sandboxes — the ones it would never touch.
+    fresh = [create(f"cost-fresh-{i}") for i in range(3)]
+    aged = create("cost-aged")
+    age_out(aged)
+    probes: list[str] = []
+    real_probe = MANAGER._has_ssh_session
+
+    def counting_probe(record: dict) -> bool:
+        probes.append(record["id"])
+        return real_probe(record)
+
+    MANAGER._has_ssh_session = counting_probe  # type: ignore[method-assign]
+    try:
+        stopped = MANAGER._idle_sweep()
+    finally:
+        MANAGER._has_ssh_session = real_probe  # type: ignore[method-assign]
+    if not any(MANAGER._must_get(sid).get("ssh_port") for sid in fresh + [aged]):
+        print("skipped cost assertions: ssh is not enabled here")
+    else:
+        check("a sweep never probes a sandbox it is not about to stop",
+              [p for p in probes if p in fresh] == [], str(probes))
+        check("...but it does probe the one that is already past the threshold",
+              aged in probes, str(probes))
+        check("...and then stops it",
+              MANAGER._must_get(aged).get("idle_stopped_at") is not None, str(stopped))
+        print(f"  probes this sweep: {len(probes)} for {len(fresh) + 1} sandboxes")
+
     # ------------------------------------------------------------- teardown
     MANAGER._busy_mark(slow, 600)
     check("deleting a busy sandbox succeeds",

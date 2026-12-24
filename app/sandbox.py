@@ -715,10 +715,16 @@ class SandboxManager:
                 continue
             if self._is_busy(sid, now):
                 continue
-            if record.get("ssh_port") and self._has_ssh_session(record):
-                continue
             last = int(record.get("last_activity") or record["created_at"] or 0)
             if now - last < config.IDLE_SECONDS:
+                continue
+            # The SSH probe below is a real `exec_run`, i.e. a process inside the
+            # container. It used to run for every sandbox with a port *before*
+            # the free age check, so fifty active sandboxes meant fifty shells
+            # forked every tick just to learn they were all too young to stop.
+            # Ask the clock first; only a box already past the threshold is worth
+            # paying for an answer.
+            if record.get("ssh_port") and self._has_ssh_session(record):
                 continue
             try:
                 container = self.client.containers.get(record["container_id"])
