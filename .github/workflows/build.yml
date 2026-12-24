@@ -62,10 +62,17 @@ jobs:
           SANDBOX_API_KEY: test-key
         run: python3 tests/test_cli.py
 
-      # Serves real HTTP on a real unix socket: this is the safety net for
-      # replacing the docker SDK with app/dockerapi.py.
-      - name: Docker socket client test (no daemon, no SDK)
+      # The only test that speaks real HTTP over a real AF_UNIX socket to a fake
+      # dockerd. e2e injects SDK-shaped fakes, so without this the facade can
+      # regress (`list()` returning rows, a missing `prune`) and stay green.
+      - name: Docker API contract test (real unix socket, fake engine)
         run: python3 tests/test_dockerapi.py
+
+      # 1.8.6 shipped a lock file that still installed the SDK through the S3
+      # extra; nothing failed, the image was just 1.2 MB bigger than it read.
+      # This step makes that class of regression a red build.
+      - name: No docker SDK in code or any lock
+        run: python3 tests/test_no_sdk.py
 
       # Not a gate, a receipt: the numbers printed here go into docs/FOOTPRINT.md.
       - name: Footprint (wheels, import time, startup RSS)
