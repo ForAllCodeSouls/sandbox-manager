@@ -884,6 +884,86 @@ def main() -> None:
     info_eps = api.get("/api/info", headers=AUTH).json().get("endpoints", {})
     check("the endpoint advertises itself",
           any("/api/maintenance/snapshots" in str(k) for k in info_eps), str(list(info_eps))[:160])
+
+    # 1.7.4: the plan can name a snapshot whose local file is gone, so it needs a
+    # matching action. Repair pulls the archive back and verifies the digest,
+    # without stopping a container or rewriting a row.
+    src_for_repair = Path(TMP / "s3-repair.tar.gz")
+    src_for_repair.write_bytes(b"repair-bytes")
+    good_remote = "s3://bkt/snapshots/r/good.tar.gz"
+    live_row = {
+        "id": "snap-repair-0001", "sandbox_id": msid, "label": "repair",
+        "created_at": int(time.time()), "size_bytes": 12,
+        "path": str(Path(config.SNAPSHOT_DIR) / msid / "good.tar.gz"),
+        "remote": good_remote, "sha256": None,
+    }
+    store.add_snapshot(live_row)
+    check("a repaired row starts with its local file missing",
+          not os.path.exists(live_row["path"]), live_row["path"])
+    fake = _FakeS3(str(src_for_repair))
+    old_s3 = snapmod._s3_client
+    snapmod._s3_client = lambda: fake  # type: ignore[assignment]
+    try:
+        dry = api.post("/api/maintenance/snapshots/repair?dry_run=true&id=snap-repair-0001",
+                       headers=AUTH)
+        check("repair --dry-run answers", dry.status_code == 200, dry.text[:200])
+        check("repair --dry-run pulls nothing",
+              dry.json()["would_pull"] == 1 and not os.path.exists(live_row["path"]), dry.text[:200])
+        real = api.post("/api/maintenance/snapshots/repair?id=snap-repair-0001", headers=AUTH)
+        check("repair pulls the archive back", real.status_code == 200, real.text[:200])
+        body = real.json()
+        check("repair reports one fixed row",
+              body["repaired_count"] == 1 and body["repaired"][0]["id"] == "snap-repair-0001",
+              str(body)[:200])
+        check("repair actually put the bytes on disk",
+              Path(live_row["path"]).read_bytes() == b"repair-bytes", live_row["path"])
+        check("repair counts the recovered bytes",
+              body["bytes_recovered"] == len(b"repair-bytes"), str(body)[:160])
+        again = api.post("/api/maintenance/snapshots/repair?id=snap-repair-0001", headers=AUTH).json()
+        check("repair is idempotent: a healthy row is left alone",
+              again["healthy"] == 1 and again["repaired_count"] == 0, str(again)[:200])
+
+        # A checksum we cannot match must never be left on the shelf.
+        os.unlink(live_row["path"])
+        bad_src = Path(TMP / "s3-repair-bad.tar.gz")
+        bad_src.write_bytes(b"tampered")
+        with store._conn as conn:  # noqa: SLF001 - the suite already reaches in
+            conn.execute("UPDATE snapshots SET sha256=? WHERE id=?",
+                         ("0" * 64, "snap-repair-0001"))
+        snapmod._s3_client = lambda: _FakeS3(str(bad_src))  # type: ignore[assignment]
+        bad = api.post("/api/maintenance/snapshots/repair?id=snap-repair-0001", headers=AUTH)
+        check("a tampered pull is refused", bad.status_code == 200, bad.text[:200])
+        check("a tampered pull is reported unrecoverable",
+              bad.json()["unrecoverable_count"] == 1
+              and "checksum" in bad.json()["unrecoverable"][0]["reason"], bad.text[:240])
+        check("a tampered pull leaves no file behind", not os.path.exists(live_row["path"]))
+    finally:
+        snapmod._s3_client = old_s3  # type: ignore[assignment]
+        try:
+            os.unlink(live_row["path"])
+        except OSError:
+            pass
+        store.drop_snapshot("snap-repair-0001")
+    no_remote = {
+        "id": "snap-repair-0002", "sandbox_id": msid, "label": "local-only",
+        "created_at": int(time.time()), "size_bytes": 3,
+        "path": "/tmp/sandbox-repair-missing.tar", "remote": None, "sha256": None,
+    }
+    store.add_snapshot(no_remote)
+    try:
+        gone = api.post("/api/maintenance/snapshots/repair?id=snap-repair-0002", headers=AUTH).json()
+        check("a row with no remote copy is reported, not faked",
+              gone["unrecoverable_count"] == 1 and "remote" in gone["unrecoverable"][0]["reason"],
+              str(gone)[:240])
+    finally:
+        store.drop_snapshot(no_remote["id"])
+    check("repair rejects an unknown snapshot id",
+          api.post("/api/maintenance/snapshots/repair?id=nosuchsnap", headers=AUTH).status_code == 404)
+    check("repair needs a key",
+          api.post("/api/maintenance/snapshots/repair").status_code == 401)
+    check("repair also advertises itself",
+          any("snapshots/repair" in str(k)
+              for k in api.get("/api/info", headers=AUTH).json()["endpoints"]))
     check("maintenance reports the history cadence",
           api.get("/api/maintenance", headers=AUTH).json()["metric_history"]["enabled"] is True)
     maint_hist = api.get("/api/maintenance", headers=AUTH).json()["metric_history"]

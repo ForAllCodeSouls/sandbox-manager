@@ -144,7 +144,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.7.3",
+    version="1.7.4",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -505,6 +505,7 @@ _ENDPOINT_HINTS = {
     "POST /api/maintenance/reconcile": "diff database vs docker engine (?repair=true fixes)",
     "GET /api/maintenance/drift": "last drift reading (counts; ?fresh=true measures now)",
     "GET /api/maintenance/snapshots": "snapshot retention plan: ttl, per-row expiry, what is already due",
+    "POST /api/maintenance/snapshots/repair": "pull missing local snapshot archives back from s3",
     "POST /api/maintenance/backup": "VACUUM INTO a sqlite copy, old ones rotated",
     "GET /api/maintenance/backups": "list the sqlite copies and full bundles",
     "GET /api/maintenance/backups/{name}": "download an archive (X-SHA256 header)",
@@ -570,7 +571,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.7.3",
+        "version": "1.7.4",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1311,6 +1312,19 @@ def maintenance_report() -> dict:
 def maintenance_snapshots() -> dict:
     """Retention plan, not a timeline: every snapshot with a hard expiry date."""
     return manager.snapshot_retention()
+
+
+@app.post("/api/maintenance/snapshots/repair", dependencies=[Depends(require_admin)])
+async def maintenance_snapshots_repair(
+    dry_run: bool = Query(default=False), snap_id: Optional[str] = Query(default=None, alias="id")
+) -> dict:
+    """Pull missing local archives back from S3, one row at a time.
+
+    The plan endpoint can name a snapshot whose local file is gone; this is the
+    matching action. It never touches a container and never rewrites a row, so it
+    is safe to call while sandboxes are busy — and safe to call twice.
+    """
+    return await asyncio.to_thread(manager.snapshot_repair, dry_run, snap_id)
 
 
 @app.post("/api/maintenance/backup", dependencies=[Depends(require_admin)])

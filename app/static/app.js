@@ -1041,14 +1041,17 @@
         tr.appendChild(td);
         body.appendChild(tr);
         $("snapRetainOut").textContent = "";
+        $("btnSnapRepair").disabled = true;
+        $("btnSnapRepair").title = "本地副本都在";
         return;
       }
+      let lost = 0;
       res.items.forEach((row) => {
         const tr = el("tr", "ftrow");
         let name = row.sandbox_name || (row.sandbox_id || "").slice(0, 8);
         if (row.label) name += " · " + row.label;
         if (!row.local_present && !row.remote) name += "（文件已丢失）";
-        else if (!row.local_present && row.remote) name += "（仅远端）";
+        else if (!row.local_present && row.remote) { name += "（仅远端）"; lost += 1; }
         const cell = el("td", "fname", name);
         cell.title = row.id;
         tr.appendChild(cell);
@@ -1061,7 +1064,11 @@
       });
       $("snapRetainOut").textContent = res.count + " 份 · 共 " + fmtBytes(res.total_bytes) +
         (res.due_count ? " · 到期 " + fmtBytes(res.due_bytes) + " 待清" : "") +
+        (lost ? " · " + lost + " 份本地文件不在了（可拉回）" : "") +
         (p.snapshot_on_delete ? " · 销毁沙箱时也会自动打一份" : "");
+      const repair = $("btnSnapRepair");
+      repair.disabled = !lost;
+      repair.title = lost ? lost + " 份的本地归档不在了，远端还有" : "本地副本都在";
     } catch (err) {
       const tr = el("tr");
       const td = el("td", "ftable-empty err", err.message);
@@ -1069,6 +1076,7 @@
       tr.appendChild(td);
       body.appendChild(tr);
       $("snapPolicy").textContent = "";
+      $("btnSnapRepair").disabled = true;
     }
   }
 
@@ -1084,9 +1092,32 @@
     } catch (err) { toast("清理失败：" + err.message, "err"); }
   }
 
+  // Pulling an archive back is a read of S3 and a write of one file: no
+  // container is touched and no row changes, so it needs no confirmation.
+  async function repairSnapshots() {
+    try {
+      const res = await api("/api/maintenance/snapshots/repair", { method: "POST", admin: true });
+      const back = res.repaired_count || 0;
+      const bad = res.unrecoverable_count || 0;
+      const badText = bad
+        ? " · " + bad + " 份无法找回：" +
+          (res.unrecoverable || []).map((u) => u.id + "（" + u.reason + "）").join("；")
+        : "";
+      toast(back ? "拉回 " + back + " 份" : (bad ? "有 " + bad + " 份救不回来" : "本地副本都在"),
+            back ? "ok" : (bad ? "err" : ""));
+      // Reload first: it owns the footer, so the summary has to be appended
+      // afterwards or it would be wiped a tick later.
+      await loadSnapRetention();
+      const out = $("snapRetainOut");
+      out.textContent = (out.textContent ? out.textContent + " · " : "") +
+        "拉回 " + back + (back ? "（" + fmtBytes(res.bytes_recovered || 0) + "）" : "") + badText;
+    } catch (err) { toast("拉回失败：" + err.message, "err"); }
+  }
+
   $("btnMaint").onclick = () => { open("ovMaint"); loadMaint(); loadBackups(); loadSnapRetention(); };
   $("btnSnapRetain").onclick = () => loadSnapRetention();
   $("btnSnapSweep").onclick = () => sweepSnapshots();
+  $("btnSnapRepair").onclick = () => repairSnapshots();
   $("btnPruneDry").onclick = () => runPrune(true);
   $("btnPruneNow").onclick = () => runPrune(false);
   $("btnDriftCheck").onclick = () => runDrift(false);

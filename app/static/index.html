@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=183" />
+<link rel="stylesheet" href="/static/app.css?v=184" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -281,6 +281,7 @@
         </div>
         <div class="row" style="margin-top:10px">
           <button id="btnSnapSweep" class="ghost">只清到期快照</button>
+          <button id="btnSnapRepair" class="ghost" disabled title="本地副本都在">拉回丢失副本</button>
           <button id="btnSnapRetain" class="ghost">刷新</button>
         </div>
         <div class="hint" style="margin-top:8px" id="snapRetainOut"></div>
@@ -590,7 +591,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=183"></script>
+<script defer src="/static/app.js?v=184"></script>
 </body>
 </html>
 

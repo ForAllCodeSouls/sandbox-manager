@@ -2036,6 +2036,73 @@ class SandboxManager:
             "items": items,
         }
 
+    def snapshot_repair(self, dry_run: bool = False, snap_id: Optional[str] = None) -> dict:
+        """Refill local archives that went missing but still exist remotely.
+
+        The retention table can already *name* these rows (`local_present=false`
+        with a `remote`). Until now the only cure was to trigger a restore, which
+        also rolls a live workspace back — far too much action for "the file is
+        not there". This walks the rows, pulls the safe ones, and reports the
+        rest as unrecoverable instead of pretending they were fixed.
+
+        Nothing is written to the database: the row already carries the path, the
+        checksum and the remote URI, so the only thing that was wrong was the
+        file. That also makes a second run a no-op rather than a duplicate.
+        """
+        if snap_id:
+            one = self.store.get_snapshot(snap_id)
+            if one is None:
+                raise SandboxError(f"snapshot {snap_id} not found", 404)
+            rows = [one]
+        else:
+            rows = self.store.snapshots()
+        healthy = 0
+        would_pull = 0
+        repaired: list[dict] = []
+        unrecoverable: list[dict] = []
+        bytes_back = 0
+        for row in rows:
+            path = row.get("path") or ""
+            if path and os.path.exists(path):
+                healthy += 1
+                continue
+            if dry_run:
+                if row.get("remote"):
+                    would_pull += 1
+                else:
+                    unrecoverable.append(
+                        {"id": row["id"], "sandbox_id": row["sandbox_id"],
+                         "reason": "no remote copy"}
+                    )
+                continue
+            try:
+                result = snapshots.refetch(row)
+            except snapshots.SnapshotError as exc:
+                # A no-remote row and a bad checksum are different stories for an
+                # operator, so the reason travels instead of a bare count.
+                unrecoverable.append(
+                    {"id": row["id"], "sandbox_id": row["sandbox_id"], "reason": str(exc)}
+                )
+                continue
+            bytes_back += int(result["bytes"])
+            repaired.append({
+                "id": row["id"],
+                "sandbox_id": row["sandbox_id"],
+                "bytes": int(result["bytes"]),
+                "verified": bool(result["verified"]),
+            })
+        return {
+            "dry_run": dry_run,
+            "checked": len(rows),
+            "healthy": healthy,
+            "would_pull": would_pull,
+            "repaired": repaired,
+            "repaired_count": len(repaired),
+            "bytes_recovered": bytes_back,
+            "unrecoverable": unrecoverable,
+            "unrecoverable_count": len(unrecoverable),
+        }
+
     def snapshot_restore(self, sid: str, snap_id: str) -> dict:
         record = self._must_get(sid)
         snap = self.store.get_snapshot(snap_id)

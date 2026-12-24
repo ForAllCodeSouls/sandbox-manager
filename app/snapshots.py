@@ -168,6 +168,47 @@ def _upload(local: str, sandbox_id: str) -> Optional[str]:
         return None
 
 
+def refetch(snapshot: dict) -> dict:
+    """Put a missing local archive back, without touching any volume.
+
+    `restore()` already learns how to pull a tar back, but only as a step inside
+    a rollback — you cannot run it just to heal the shelf without first picking a
+    live sandbox to roll back. This is that step on its own: same destination
+    path, same checksum rule, no container started and no database row changed
+    (the row already points at the path; only the file was missing).
+
+    Returns ``{"path", "bytes", "verified"}``; raises ``SnapshotError`` when the
+    copy cannot be trusted, because a silent half-download is worse than a 409.
+    """
+    archive = snapshot.get("path") or ""
+    if not archive:
+        raise SnapshotError("snapshot has no local path recorded; nothing to refill", 409)
+    if os.path.exists(archive):
+        return {"path": archive, "bytes": os.path.getsize(archive), "verified": True,
+                "already": True}
+    remote = snapshot.get("remote")
+    if not remote:
+        raise SnapshotError("no remote copy to pull from; this snapshot is unrecoverable", 409)
+    if not _download(remote, archive):
+        raise SnapshotError(f"could not pull {remote} back", 502)
+    expected = snapshot.get("sha256")
+    actual = digest(archive) if expected else None
+    if expected and actual != expected:
+        # Same rule as restore: a copy we cannot verify does not get to sit on
+        # the shelf pretending to be a backup.
+        try:
+            os.unlink(archive)
+        except OSError:
+            pass
+        raise SnapshotError(
+            "pulled archive failed its checksum "
+            f"(expected {expected[:12]}…, got {(actual or 'unreadable')[:12]}…)",
+            409,
+        )
+    return {"path": archive, "bytes": os.path.getsize(archive), "verified": bool(expected),
+            "already": False}
+
+
 def digest(path: str) -> Optional[str]:
     """sha256 of an archive, or None when it cannot be read.
 
