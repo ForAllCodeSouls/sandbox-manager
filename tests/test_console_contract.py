@@ -85,6 +85,26 @@ def main() -> None:
     check("contract: app.js compares against ttl_remaining, not ttl",
           "item.ttl_remaining" in JS and "Number(item.ttl)" not in JS)
 
+    # 1.9.5: the same class of bug, second payload. The profile sheet reads
+    # `data.<field>` from `/api/sandboxes/{id}/profile`; scan only that function's
+    # body, because `data.` means something else in every other renderer.
+    body = JS.split("function renderProfile(", 1)[1].split("\n  }", 1)[0]
+    data_used = sorted(set(re.findall(r"\bdata\.([A-Za-z_][A-Za-z0-9_]*)", body)))
+    prof = api.get(f"/api/sandboxes/{record['id']}/profile", headers=AUTH)
+    check("contract: profile answers for the live sandbox", prof.status_code == 200, prof.text[:300])
+    prof_keys = set(prof.json().keys())
+    prof_missing = [f for f in data_used if f not in prof_keys]
+    check("contract: every data.<field> in renderProfile exists in /profile",
+          not prof_missing,
+          "missing from /profile: " + ", ".join(prof_missing) + f" | payload keys: {sorted(prof_keys)}")
+
+    # "rebuild it?" is only answerable with the current condition, and `status`
+    # alone is not that: a dead sshd inside a running container still says running.
+    check("contract: the profile payload says how the sandbox is doing now",
+          {"status", "health", "ttl_remaining", "permanent"} <= prof_keys, str(sorted(prof_keys)))
+    check("contract: app.js renders that health instead of assuming running means fine",
+          'row("现在状态"' in body and "data.health" in body)
+
     # Allow-list hygiene: an entry for a field the record *does* carry, or for a
     # field nobody reads any more, is dead weight that hides future drift.
     for field, reason in NOT_IN_RECORD.items():

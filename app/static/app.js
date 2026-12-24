@@ -1300,6 +1300,18 @@
       row("进程峰值", (peaks.pids || 0) + " 个");
     }
     row("现在开着", item.cpus + " 核 / " + item.memory);
+    // `status` alone lies: a container whose inner sshd died still reports
+    // "running". The sheet is where "rebuild it?" is decided, so the image's
+    // HEALTHCHECK verdict belongs right next to the current quota.
+    if (data.status) {
+      const health = {
+        healthy: ["运行中 · 健康检查通过", ""],
+        unhealthy: ["运行中 · 健康检查失败（里面已经不响应，重建更划算）", "warn"],
+        starting: ["运行中 · 健康检查还没出结果", ""],
+        unknown: ["运行中 · 这个镜像没有健康检查", ""],
+      }[data.health] || ["已停止", ""];
+      row("现在状态", health[0], health[1]);
+    }
     row("建议开", rec.cpus + " 核 / " + rec.memory + " / " + fmtWindow(rec.ttl), "strong");
 
     // The three deltas next to the recommendation are the actual decision: a

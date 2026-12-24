@@ -214,8 +214,12 @@ def cmd_profile(args) -> None:
     # left, so that is what the suggestion gets compared against (a permanent
     # sandbox reports None and the row degrades to `n/a`).
     left = info.get("ttl_remaining")
+    # `status` says running long after the service inside stopped answering, so
+    # the healthcheck verdict rides along on the same line.
+    health = info.get("health") or "-"
     print(f"  now        : {info.get('cpus')} cpu  {info.get('memory')}  "
-          f"left={'permanent' if left is None else str(int(left)) + 's'}")
+          f"left={'permanent' if left is None else str(int(left)) + 's'}  "
+          f"{info.get('status') or '?'} / {health}")
     print(f"  suggested  : {rec.get('cpus')} cpu  {rec.get('memory')}  ttl={rec.get('ttl')}s")
     cpu_d = _delta(rec.get("cpus"), info.get("cpus"), "")
     mem_d = _delta(_mem_bytes(rec.get("memory")), _mem_bytes(info.get("memory")), "MiB")

@@ -247,6 +247,8 @@ def main() -> None:
           "now" in out and "suggested" in out, out + err)
     # The public record carries time *left*, not the TTL it was created with, so
     # that is the number the row has to show; printing an absent key gave "ttl=Nones".
+    check("cli: the now line pairs status with the healthcheck verdict",
+          "/ " in out.split("left=", 1)[1].split("\n")[0], out)
     check("cli: the now line shows time left, not a missing ttl key",
           "left=" in out and "None" not in out.split("now", 1)[1].split("\n")[0], out)
     check("cli: profile prints one delta line per resource",

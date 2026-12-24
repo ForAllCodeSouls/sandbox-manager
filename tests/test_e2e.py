@@ -668,6 +668,14 @@ def main() -> None:
           hint.get("confidence") in {"low", "none"}, hint.get("confidence"))
     check("a low-confidence hint still returns a usable quota",
           set((hint.get("recommended") or {})) == {"cpus", "memory", "ttl"}, hint.get("recommended"))
+    # 1.9.5: "rebuild it?" needs the current condition, not just the peaks. A
+    # container whose inner sshd died still reports `running`, so `health` is the
+    # half the sheet was missing.
+    check("the hint is not empty about the sandbox's current condition",
+          hint.get("status") == "running" and "health" in hint, hint)
+    check("the hint's quota comes from the live record",
+          hint.get("ttl_remaining") is not None and hint.get("permanent") is False,
+          {k: hint.get(k) for k in ("ttl_remaining", "permanent")})
     live = api.get(f"/api/sandboxes/{msid}", headers=AUTH).json()
     check("the hint never mutates the sandbox",
           live["memory"] == body["memory_requested"] and live["cpus"] == body["cpus_requested"],
