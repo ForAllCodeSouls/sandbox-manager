@@ -1792,6 +1792,15 @@
         // cell had already moved to `whenText()` in 1.9.36.
         tr.appendChild(whenCellTag(el("td", "num"), row.last_used_at));
         const ops = el("td", "num");
+        // 1.9.47: the trail already records this key's label as `actor`, so the
+        // question "what has this key been doing" is one click, not a retype.
+        // The two buttons live in their own flex box: the cell itself is a grid
+        // below 640px, and loose children there would land in the label column.
+        const box = el("div", "key-ops");
+        const trail = el("button", "tiny link", "记录");
+        trail.title = "到审计里只看 " + row.label + " 的调用";
+        trail.onclick = () => auditForActor(row.label);
+        box.appendChild(trail);
         if (!row.bootstrap) {
           const del = el("button", "tiny danger", "吊销");
           del.onclick = async () => {
@@ -1799,8 +1808,9 @@
             try { await api("/api/keys/" + row.id, { method: "DELETE" }); toast("已吊销", "ok"); await loadKeys(); }
             catch (err) { toast(err.message, "err"); }
           };
-          ops.appendChild(del);
+          box.appendChild(del);
         }
+        ops.appendChild(box);
         tr.appendChild(ops);
         KEY_LABELS.forEach((label, i) => {
           if (tr.children[i] && label) tr.children[i].dataset.label = label;
@@ -3679,7 +3689,13 @@
       rows.forEach((row, index) => {
         const tr = el("tr", index === 0 ? "row-first" : "");
         const name = el("td", "name");
-        name.appendChild(el("b", "", row.label));
+        // 1.9.47: the number in this row is the answer to "how much"; the name is
+        // the door to "which calls". It reads as text, not a button, because a
+        // second underlined word beside every key would be noise.
+        const who = el("button", "tiny link audit-actor", row.label);
+        who.title = "到审计里只看 " + row.label + " 的调用";
+        who.onclick = () => auditForActor(row.label);
+        name.appendChild(who);
         if (row.prefix) name.appendChild(el("span", "chip", row.prefix + "…"));
         if (row.source === "actor") name.appendChild(el("span", "chip", "无密钥"));
         if (row.revoked) name.appendChild(el("span", "state-tag failed", "已吊销"));
@@ -3705,6 +3721,33 @@
     $("auditAnchorLine").hidden = true;
     loadAuditAnchor();
     setAuditMode(auditView.mode);
+  }
+
+  // 1.9.47: one jump, two doors -- the API key panel and the usage table both
+  // know a key *label*, and a label is exactly what the trail stores as `actor`
+  // (main.py writes `who.label`). So no new endpoint: fill the panel's own
+  // filter boxes, put the panel in rows mode, and let it do the loading. The
+  // boxes are written too, not just `auditView`, because a filter the user
+  // cannot see is a filter they cannot undo.
+  function auditForActor(label) {
+    const name = String(label || "").trim();
+    if (!name) return;
+    close("ovKeys");
+    auditView.actor = name;
+    auditView.req = "";
+    auditView.status = "";
+    auditView.since = null;
+    auditView.mode = "rows";
+    auditView.offset = 0;
+    $("auditActor").value = name;
+    $("auditReq").value = "";
+    pinAuditCode("");
+    $("auditStatus").value = "";
+    // The time window is the one filter that can make a key look idle: a key
+    // last used this morning would show an empty panel under "近 1 小时".
+    $("auditWindow").value = "";
+    openAudit();
+    toast("只看 " + name + " 的调用", "ok");
   }
 
   $("btnAudit").onclick = openAudit;

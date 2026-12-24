@@ -177,6 +177,9 @@
   }
   html[data-theme="light"] button.danger:hover { background: rgba(217,45,32,0.14); }
   button.tiny { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
+/* 1.9.47: the key row's two actions. The cell is a grid below 640px, so they
+   need one wrapper to stay a row instead of landing in two columns. */
+.key-ops { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding-left: 10px; }
 
   /* ---------------------------------------------------------------- hero stats */
   .hero { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 4px 0 22px; }
