@@ -28,7 +28,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Collection, Optional
 
 from . import auth, config, dockercompat, harden, notify, snapshots, terminal, update
 from .models import CreateSandboxRequest, SandboxInfo, SandboxPublic, SshInfo
@@ -2452,13 +2452,33 @@ class SandboxManager:
         report["warn_percent"] = config.DISK_WARN_PERCENT
         return report
 
-    def _runtime_tag_candidates(self) -> list[str]:
-        """Runtime image tags beyond the KEEP_IMAGES newest ones.
+    def _protected_image_refs(self) -> set[str]:
+        """Refs that must never be untagged, whatever `KEEP_IMAGES` says.
 
-        `SANDBOX_KEEP_IMAGES` used to be documentation only; now the oldest tags
-        of the base repo (sandbox-runtime, sandbox-runtime-python, ...) are real
-        deletions once a newer build has been pulled a few times.
+        Three sources: the image the manager launches by default, every template
+        image, and every ref a live sandbox was created from. The old rule was
+        "keep the N newest tags of the base repo", which happily dropped a tag
+        that was merely *old* — e.g. `sandbox-runtime:latest` when CI had pushed
+        newer sha-tagged builds on top of it. Untagging that is not harmless:
+        running containers survive, but the next `create` finds no image and
+        either pulls (needs network) or fails.
         """
+        refs: set[str] = {config.IMAGE}
+        for spec in (config.TEMPLATES or {}).values():
+            image = (spec or {}).get("image")
+            if image:
+                refs.add(str(image))
+        try:
+            for record in self.store.list():
+                image = record.get("image")
+                if image:
+                    refs.add(str(image))
+        except Exception:  # noqa: BLE001 - a broken store must not block cleanup
+            log.exception("cannot read sandboxes to protect image refs")
+        return {ref for ref in refs if ref and "<none>" not in ref}
+
+    def _runtime_tag_candidates(self) -> list[str]:
+        """Runtime image tags beyond the KEEP_IMAGES newest ones, minus protected ones."""
         if config.KEEP_IMAGES < 0:
             return []
         repo = config.IMAGE.rsplit(":", 1)[0] if ":" in config.IMAGE.rsplit("/", 1)[-1] else None
@@ -2470,16 +2490,11 @@ class SandboxManager:
             return []
         if config.KEEP_IMAGES == 0:
             return []
-        per_repo: dict[str, list[tuple[float, str]]] = {}
-        for image in images:
-            created = _image_created_at(image.attrs)
-            for tag in image.tags or []:
-                per_repo.setdefault(tag.rsplit(":", 1)[0], []).append((created, tag))
-        stale: list[str] = []
-        for tags in per_repo.values():
-            tags.sort(reverse=True)
-            stale.extend(tag for _, tag in tags[config.KEEP_IMAGES:])
-        return stale
+        return select_stale_tags(
+            [(image.attrs, list(image.tags or [])) for image in images],
+            keep=config.KEEP_IMAGES,
+            protected=self._protected_image_refs(),
+        )
 
     def prune(self, images: bool = True, snapshots_too: bool = False, dry_run: bool = False) -> dict:
         """Delete dangling images, stale runtime tags and expired snapshots."""
@@ -2803,6 +2818,40 @@ class SandboxManager:
             raise SandboxError(
                 f"container for sandbox {record['id']} no longer exists", 404
             ) from exc
+
+
+def select_stale_tags(images: list[tuple[Optional[dict], list[str]]], keep: int,
+                      protected: Collection[str] = ()) -> list[str]:
+    """Which runtime tags may be dropped: pure function, no engine, easy to test.
+
+    `images` is (attrs, tags) per image. Per repository we keep the `keep` newest
+    tags; `protected` refs are always kept and are not counted against the quota
+    (so protecting the default image never causes a second tag to be dropped).
+    Digest refs and ````<none>:<none>```` are ignored: they are not tags.
+    """
+    guarded = {ref for ref in protected if ref}
+    per_repo: dict[str, list[tuple[float, str]]] = {}
+    for attrs, tags in images:
+        created = _image_created_at(attrs)
+        for tag in tags or []:
+            if not tag or "<none>" in tag or tag.startswith("sha256:"):
+                continue
+            if "/" in tag:
+                last = tag.rsplit("/", 1)[-1]
+                if ":" not in last:
+                    continue
+            elif ":" not in tag:
+                continue  # not a tag at all, docker omits the implicit :latest
+            if tag in guarded:
+                continue
+            per_repo.setdefault(tag.rsplit(":", 1)[0], []).append((created, tag))
+    stale: list[str] = []
+    for tags in per_repo.values():
+        tags.sort(reverse=True)  # newest first, tag name breaks ties
+        # Report oldest-first: that is the order an operator wants to read, and
+        # it is the order `prune` deletes in, so a dry run matches the real one.
+        stale.extend(tag for _, tag in reversed(tags[keep:]))
+    return stale
 
 
 def _image_created_at(attrs: Optional[dict]) -> float:
