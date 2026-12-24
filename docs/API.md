@@ -539,8 +539,30 @@ curl -s -X POST "$API/api/maintenance/reconcile" -H "Authorization: Bearer $KEY"
 | `orphan_volumes` | 同上，卷的版本。**里面可能还有用户数据** |
 | `drifted` | 上面三类任意一个非空 |
 | `repaired` | 这次调用是否真的做了删除 |
+| `repair_detail` | 1.9.22 起：只有真修了才出现，`{"rows": [...], "containers": [...], "volumes": [...]}`，逐个列出**这一轮真正删掉的** id / 容器名 / 卷名 |
 
-`?repair=true` 会依次跑「删缺容器的行 + 删无主容器 + 删无主卷」，然后重新扫一遍返回结果。修复是**破坏性**的：删掉的卷回不来，所以默认关掉，只能手动点。
+`?repair=true` 会依次跑「删缺容器的行 + 删无主容器 + 删无主卷」，然后重新扫一遍返回结果。
+1.9.22 起这三步共用**同一份**「谁还活着」的快照（行 ∪ 正在创建），并且各自把删掉的东西回上来：
+
+```json
+{
+  "checked_at": 1798065355.66,
+  "sandboxes": 7,
+  "missing": [{"id": "df215ca139a9", "name": "sbx-df215ca1-df21", "container_id": "c31f23e6…", "expires_at": 1798065655}],
+  "orphan_containers": ["sbx-orphan-test"],
+  "orphan_volumes": ["sbx-gone-workspace"],
+  "drifted": true,
+  "repaired": true,
+  "repair_detail": {
+    "rows": ["df215ca139a9"],
+    "containers": ["sbx-orphan-test"],
+    "volumes": ["sbx-gone-workspace"]
+  }
+}
+```
+
+`repaired` 仍是布尔（脚本按它判断），`repair_detail` 是给人看的那一半：03:00 想知道「刚才到底删了什么」，看这里，不用翻日志。
+没漂移时 `?repair=true` 什么都不做，`repair_detail` 不会凭空出现。修复是**破坏性**的：删掉的卷回不来，所以默认关掉，只能手动点。
 
 自动巡检由 `SANDBOX_DRIFT_CHECK`（秒，默认 300，0 关闭）驱动，挂在 GC 循环里；需要自动修就开 `SANDBOX_DRIFT_AUTOREPAIR=true`。`/metrics` 里读的是**上次巡检的结果**（`sandbox_manager_drift_missing` / `_orphan_containers` / `_orphan_volumes`），不会在 scrape 时去扫全宿主。
 
