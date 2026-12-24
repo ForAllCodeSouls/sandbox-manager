@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=218" />
+<link rel="stylesheet" href="/static/app.css?v=219" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -35,6 +35,7 @@
         <small>一次性容器 · 即开即用 · 删了就断</small>
       </div>
     </div>
+    <div class="tb-actions">
     <span id="connState" class="pill"><i class="dot"></i><span>未连接</span></span>
     <button id="btnStats" class="ghost" title="实时资源占用">监控</button>
     <button id="btnJobs" class="ghost" title="后台任务队列：排队、运行、取消">任务</button>
@@ -47,6 +48,7 @@
     <button id="btnKey" class="ghost">API Key</button>
     <button id="btnTheme" class="ghost icon" title="主题：暗 / 亮 / 跟随系统（再点一下切换）"><span id="themeIcon">◐</span></button>
     <button id="btnNew" class="primary">+ 新建沙箱</button>
+    </div>
   </header>
 
   <main>
@@ -616,7 +618,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=218"></script>
+<script defer src="/static/app.js?v=219"></script>
 </body>
 </html>
 
