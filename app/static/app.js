@@ -741,6 +741,9 @@
   // "does my next box cost less", not "is the number bigger".
   function fmtDelta(next, now, unit) {
     if (next === null || now === null || next === undefined || now === undefined) return null;
+    // NaN is falsy, so a missing field used to fall through `!diff` and print
+    // "持平" — a confident answer about data that was never there.
+    if (!Number.isFinite(next) || !Number.isFinite(now)) return null;
     const diff = next - now;
     if (!diff) return "持平";
     const size = unit === "MiB"
@@ -1304,11 +1307,15 @@
     // colour has to say which. `good` = cheaper, `warn` = more expensive.
     const cpuDelta = fmtDelta(Number(rec.cpus), Number(item.cpus), "核");
     const memDelta = fmtDelta(parseMemory(rec.memory), parseMemory(item.memory), "MiB");
+    // The public record only carries time *left*, so that is what the suggestion
+    // is measured against; a permanent sandbox has nothing to compare and the
+    // row is simply omitted instead of inventing a number.
+    const ttlLeft = item.permanent ? null : Number(item.ttl_remaining);
     const ttlDelta = fmtDelta(Math.round(Number(rec.ttl) / 60),
-      Math.round(Number(item.ttl) / 60), "分钟");
+      Number.isFinite(ttlLeft) ? Math.round(ttlLeft / 60) : null, "分钟");
     if (cpuDelta) row("CPU 相比现在", cpuDelta, tone(cpuDelta));
     if (memDelta) row("内存相比现在", memDelta, tone(memDelta));
-    if (ttlDelta) row("存活相比现在", ttlDelta, tone(ttlDelta));
+    if (ttlDelta) row("存活相比剩余", ttlDelta, tone(ttlDelta));
 
     const notes = $("profNotes");
     notes.innerHTML = "";

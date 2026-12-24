@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import stat
 import sys
@@ -160,21 +161,67 @@ def cmd_info(args) -> None:
     print(json.dumps(info, indent=2, ensure_ascii=False))
 
 
+MEM_UNITS = {"k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}
+
+
+def _mem_bytes(text) -> int | None:
+    """`768m` / `1g` / `512M` -> bytes; unknown shapes return None (row skipped)."""
+    m = re.match(r"^\s*([0-9.]+)\s*([kmg])?b?\s*$", str(text or ""), re.IGNORECASE)
+    if not m:
+        return None
+    return round(float(m.group(1)) * MEM_UNITS.get((m.group(2) or "").lower(), 1))
+
+
+def _delta(next_v, now_v, unit: str = "") -> str:
+    """`0` / `+256 MiB` / `-30m` — the sign is the point, not the formatting."""
+    if next_v is None or now_v is None:
+        return "?"
+    diff = next_v - now_v
+    if not diff:
+        return "0"
+    if unit == "MiB":
+        size = f"{round(abs(diff) / (1024 ** 2))}MiB"
+    elif unit == "m":
+        size = f"{round(abs(diff))}m"
+    else:
+        size = f"{round(abs(diff), 2):g}{unit}"
+    return ("+" if diff > 0 else "-") + size
+
+
 def cmd_profile(args) -> None:
-    """Show peaks and the create-shaped suggestion for one sandbox."""
-    data = _request("GET", f"/api/sandboxes/{args.sid}/profile")
+    """Show peaks, the create-shaped suggestion, and how it compares to now."""
     if args.json:
-        print(json.dumps(data, indent=2, ensure_ascii=False))
+        print(json.dumps(_request("GET", f"/api/sandboxes/{args.sid}/profile"),
+                         indent=2, ensure_ascii=False))
         return
+    # The live quota lives on the sandbox record, not on the profile answer, so
+    # this reads it first: a suggestion without "compared to what" is a number
+    # the reader still has to do arithmetic on.
+    info = _request("GET", f"/api/sandboxes/{args.sid}")
+    data = _request("GET", f"/api/sandboxes/{args.sid}/profile")
     rec = data.get("recommended") or {}
     peaks = data.get("peaks") or {}
     print(f"{args.sid}  ({data.get('name') or 'unnamed'})")
+    need = max(0, (data.get("min_samples") or 0) - (data.get("sample_count") or 0))
     print(f"  source     : {data.get('source')}  confidence={data.get('confidence')}"
-          f"  samples={data.get('sample_count')}  window={data.get('span_seconds')}s")
+          f"  samples={data.get('sample_count')}"
+          + (f" (need {need} more)" if need else "")
+          + f"  window={data.get('span_seconds')}s")
     if peaks:
         print(f"  peak       : {peaks.get('cpu_percent')}% cpu  "
               f"{peaks.get('memory_mib')} MiB  {peaks.get('pids')} pids")
+    # `ttl_remaining`, not an original TTL: the public record only carries what is
+    # left, so that is what the suggestion gets compared against (a permanent
+    # sandbox reports None and the row degrades to `n/a`).
+    left = info.get("ttl_remaining")
+    print(f"  now        : {info.get('cpus')} cpu  {info.get('memory')}  "
+          f"left={'permanent' if left is None else str(int(left)) + 's'}")
     print(f"  suggested  : {rec.get('cpus')} cpu  {rec.get('memory')}  ttl={rec.get('ttl')}s")
+    cpu_d = _delta(rec.get("cpus"), info.get("cpus"), "")
+    mem_d = _delta(_mem_bytes(rec.get("memory")), _mem_bytes(info.get("memory")), "MiB")
+    ttl_d = "n/a" if left is None else _delta(
+        round((rec.get("ttl") or 0) / 60), round(float(left) / 60), "m")
+    print(f"  delta      : cpu {cpu_d}  memory {mem_d}  ttl {ttl_d}")
     for note in data.get("notes") or []:
         print(f"  note       : {note}")
 

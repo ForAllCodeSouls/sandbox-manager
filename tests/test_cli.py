@@ -241,9 +241,27 @@ def main() -> None:
     check("cli: profile prints a suggested quota line",
           "suggested" in out and "cpu" in out, out + err)
 
-    code, out, err, _ = run(["profile", alpha["id"], "--json"], api)
+    # 1.9.3: the human form also answers "compared to what" — a suggestion with
+    # no reference quota is a number the reader still has to do math on.
+    check("cli: profile prints the live quota next to the suggestion",
+          "now" in out and "suggested" in out, out + err)
+    # The public record carries time *left*, not the TTL it was created with, so
+    # that is the number the row has to show; printing an absent key gave "ttl=Nones".
+    check("cli: the now line shows time left, not a missing ttl key",
+          "left=" in out and "None" not in out.split("now", 1)[1].split("\n")[0], out)
+    check("cli: profile prints one delta line per resource",
+          "delta" in out and "cpu" in out.split("delta", 1)[1], out + err)
+    check("cli: the delta line covers cpu, memory and ttl",
+          all(f"{k} " in out.split("delta", 1)[1] for k in ("cpu", "memory", "ttl")),
+          out)
+    check("cli: a too-few-samples answer says how many are missing",
+          "need" not in out or "more)" in out, out)
+
+    code, out_json, err, _ = run(["profile", alpha["id"], "--json"], api)
     check("cli: profile --json is machine readable",
-          code == 0 and '"recommended"' in out, out + err)
+          code == 0 and '"recommended"' in out_json, out_json + err)
+    check("cli: --json stays pure json (no human delta lines)",
+          "delta" not in out_json and "suggested" not in out_json, out_json)
 
     # 12. usage errors are still caught by argparse --------------------------
     code, out, err, _ = run(["snapshot"], api)
