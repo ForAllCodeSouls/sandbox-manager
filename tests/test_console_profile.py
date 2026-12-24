@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.22", 'version="1.9.22"' in MAIN and '"version": "1.9.22"' in MAIN)
+check("main.py reports 1.9.23", 'version="1.9.23"' in MAIN and '"version": "1.9.23"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.22"}, str(sorted(_versions)))
-check("index.html pins ?v=203 on both assets",
-      "app.css?v=203" in HTML and "app.js?v=203" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.23"}, str(sorted(_versions)))
+check("index.html pins ?v=204 on both assets",
+      "app.css?v=204" in HTML and "app.js?v=204" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -212,6 +212,12 @@ check("app.js asks the cheap endpoint, not /api/audit/verify",
       'api("/api/audit/anchor")' in JS)
 for _state in ANCHOR_STATES:
     check(f"app.js labels the `{_state}` anchor state", f"{_state}: [" in JS)
+# 1.9.23: a repair that deletes rows/containers/volumes must say so in the UI,
+# both in the click verdict and in the unattended-repair line on the main table.
+check("app.js reads the repair detail", JS.count("repair_detail") >= 2)
+check("app.js has a sentence builder for it", "function repairSentence(" in JS)
+check("the repair verdict names what went", "修好了：" in JS and "repairSentence" in JS)
+check("the automatic-repair line names what went", "刚修复：" in JS)
 check("opening the audit panel loads the anchor",
       re.search(r"function openAudit\(\) \{[^}]{0,240}loadAuditAnchor\(\)", JS) is not None)
 check("verifying the chain refreshes the anchor line",

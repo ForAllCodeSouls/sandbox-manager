@@ -501,6 +501,11 @@ class SandboxManager:
             "orphan_container_names": sorted(orphans)[:10],
             "orphan_volume_names": sorted(orphan_volumes)[:10],
             "drifted": report["drifted"],
+            # 1.9.23: a repair that removed things must survive into the summary,
+            # otherwise the console's "已修复" line can only say "修了", and the
+            # next person to look has no idea a volume went with it.
+            "repaired": report["repaired"],
+            "repair_detail": report.get("repair_detail"),
         }
         return report
 

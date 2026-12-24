@@ -894,7 +894,13 @@
     if (!block) return "—";
     const s = block.summary;
     if (!s) return "还没扫过（每 " + Math.round((block.check_seconds || 0) / 60) + " 分钟自动扫一次）";
-    if (!s.drifted) return s.repaired ? "已修复 · 看护 " + s.sandboxes + " 个沙箱" : "一致 · 看护 " + s.sandboxes + " 个沙箱";
+    if (!s.drifted) {
+      // Automatic repair runs unattended, so this line is the only place an
+      // operator ever learns it happened -- and what it deleted (1.9.23).
+      const went = s.repaired ? repairSentence(s.repair_detail) : "";
+      if (went) return "刚修复：" + went + " · 看护 " + s.sandboxes + " 个沙箱";
+      return s.repaired ? "已修复 · 看护 " + s.sandboxes + " 个沙箱" : "一致 · 看护 " + s.sandboxes + " 个沙箱";
+    }
     // The GC summary stores counts (`missing: 1`), older builds stored arrays.
     // Reading `.length` off a number is undefined, so the line used to degrade
     // into a bare "漂移：" — accept both shapes, and name up to three victims
@@ -913,11 +919,38 @@
     return "漂移：" + bits.join(" · ") + (block.autorepair ? "（自动修复已开）" : "（未自动修复）");
   }
 
+  // 1.9.23: a repair deletes rows, containers and volumes, and the old verdict
+  // said only "修好了". The server answered `repair_detail` from 1.9.22 on, so
+  // name what went; an older manager sends no such key and the sentence simply
+  // stays short instead of printing "undefined".
+  function repairSentence(detail) {
+    if (!detail) return "";
+    const name = (list) => {
+      const items = (list || []).filter(Boolean);
+      if (!items.length) return "";
+      return items.slice(0, 3).join("、") + (items.length > 3 ? " 等 " + items.length + " 个" : "");
+    };
+    const parts = [];
+    const rows = name(detail.rows);
+    const boxes = name(detail.containers);
+    const vols = name(detail.volumes);
+    if (rows) parts.push("删掉 " + (detail.rows.length) + " 条失效记录（" + rows + "）");
+    if (boxes) parts.push(detail.containers.length + " 个无主容器（" + boxes + "）");
+    if (vols) parts.push(detail.volumes.length + " 个无主卷（" + vols + "）");
+    return parts.join("、");
+  }
+
   function driftVerdict(report) {
     if (!report.drifted) {
-      return report.repaired
-        ? { text: "修好了：现在 " + report.sandboxes + " 个沙箱，容器、卷、记录三方对得上", tone: "ok" }
-        : { text: "一致：" + report.sandboxes + " 个沙箱，容器、卷、记录三方对得上", tone: "ok" };
+      if (!report.repaired) {
+        return { text: "一致：" + report.sandboxes + " 个沙箱，容器、卷、记录三方对得上（这次没动任何东西）", tone: "ok" };
+      }
+      const went = repairSentence(report.repair_detail);
+      const tail = "现在 " + report.sandboxes + " 个沙箱三方对得上";
+      return {
+        text: went ? "修好了：" + went + "。" + tail : "修好了：" + tail,
+        tone: "ok",
+      };
     }
     const bits = [];
     report.missing.forEach((m) => bits.push(m.name + " → " + m.id + " 的容器不存在"));
