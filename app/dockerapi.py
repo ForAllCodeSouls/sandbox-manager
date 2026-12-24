@@ -220,6 +220,131 @@ class DockerAPI:
     def df(self) -> dict:
         return self._json("GET", "/system/df") or {}
 
+    # --- container lifecycle -----------------------------------------------
+    def container_create(self, name: Optional[str], payload: dict) -> dict:
+        query = f"?{urllib.parse.urlencode({'name': name})}" if name else ""
+        status, raw, _ = self._request(
+            "POST", "/containers/create" + query, body=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"})
+        if status == 404:
+            raise NotFound(_error_text(raw) or "no such image")
+        if status == 409:
+            raise Conflict(_error_text(raw) or f"name already in use: {name}")
+        if status >= 400:
+            raise DockerAPIError(_error_text(raw) or f"create failed ({status})", status)
+        data = json.loads(raw or b"{}")
+        if not data.get("Id"):
+            raise DockerAPIError("dockerd returned no container id", 502)
+        return data
+
+    def container_start(self, name: str) -> bool:
+        return self._simple("POST", f"/containers/{urllib.parse.quote(name)}/start")
+
+    def container_stop(self, name: str, timeout: int = 10) -> bool:
+        query = urllib.parse.urlencode({"t": str(int(timeout))})
+        return self._simple("POST", f"/containers/{urllib.parse.quote(name)}/stop?{query}")
+
+    def container_kill(self, name: str, signal: Optional[str] = None) -> bool:
+        query = f"?{urllib.parse.urlencode({'signal': signal})}" if signal else ""
+        return self._simple("POST", f"/containers/{urllib.parse.quote(name)}/kill{query}")
+
+    def container_remove(self, name: str, force: bool = False, volumes: bool = False) -> bool:
+        query = urllib.parse.urlencode({"force": "1" if force else "0",
+                                        "v": "1" if volumes else "0"})
+        return self._simple("DELETE", f"/containers/{urllib.parse.quote(name)}?{query}")
+
+    def container_wait(self, name: str, timeout: Optional[float] = None) -> dict:
+        """`{"StatusCode": n}` — blocks until the container exits.
+
+        A caller-supplied timeout is the HTTP timeout: docker holds the request
+        open, so this is the only place where our timeout has to be generous.
+        """
+        status, raw, _ = self._request(
+            "POST", f"/containers/{urllib.parse.quote(name)}/wait", timeout=timeout)
+        if status == 404:
+            raise NotFound(_error_text(raw) or "no such container")
+        if status >= 400:
+            raise DockerAPIError(_error_text(raw) or f"wait failed ({status})", status)
+        try:
+            return json.loads(raw or b"{}")
+        except ValueError as exc:
+            raise DockerAPIError("docker sent non-JSON for wait", 502) from exc
+
+    def _simple(self, method: str, path: str) -> bool:
+        status, raw, _ = self._request(method, path)
+        if status == 404:
+            raise NotFound(_error_text(raw) or "no such object")
+        if status == 409:
+            raise Conflict(_error_text(raw) or "conflict")
+        if status in (204, 304, 200):
+            return True
+        raise DockerAPIError(_error_text(raw) or f"docker returned {status}", status)
+
+    # --- images / volumes / networks (write) -------------------------------
+    def image_pull(self, ref: str, tag: Optional[str] = None) -> str:
+        """Pull, consuming the progress stream so failures actually surface.
+
+        dockerd answers 200 immediately and reports errors *inside* the JSON
+        stream, so "did the pull work" can only be answered by reading it.
+        """
+        image, _, default_tag = ref.partition(":")
+        query = {"fromImage": image, "tag": tag or default_tag or "latest"}
+        conn = _UnixHTTPConnection(self.socket_path, max(self.timeout, 300))
+        try:
+            conn.request("POST", "/images/create?" + urllib.parse.urlencode(query),
+                         headers={"Host": "docker"})
+            resp = conn.getresponse()
+            if resp.status >= 400:
+                raise DockerAPIError(_error_text(resp.read()) or "pull failed", resp.status)
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("error"):
+                    raise DockerAPIError(str(event["error"]), 500)
+        finally:
+            conn.close()
+        return ref if ":" in ref else f"{ref}:latest"
+
+    def image_remove(self, ref: str, force: bool = False, noprune: bool = False) -> list:
+        query = urllib.parse.urlencode({"force": "1" if force else "0",
+                                        "noprune": "1" if noprune else "0"})
+        return self._json("DELETE", f"/images/{urllib.parse.quote(ref, safe=':')}?{query}") or []
+
+    def volume_create(self, name: str, labels: Optional[dict] = None,
+                      driver: Optional[str] = None) -> dict:
+        body: dict[str, Any] = {"Name": name}
+        if labels:
+            body["Labels"] = labels
+        if driver:
+            body["Driver"] = driver
+        return self._json("POST", "/volumes/create", body) or {}
+
+    def volume_remove(self, name: str, force: bool = False) -> bool:
+        query = urllib.parse.urlencode({"force": "1" if force else "0"})
+        return self._simple("DELETE", f"/volumes/{urllib.parse.quote(name)}?{query}")
+
+    def network_create(self, name: str, driver: str = "bridge", internal: bool = False,
+                       labels: Optional[dict] = None, attachable: bool = True) -> dict:
+        body: dict[str, Any] = {"Name": name, "Driver": driver, "Internal": internal,
+                                "Attachable": attachable, "CheckDuplicate": True}
+        if labels:
+            body["Labels"] = labels
+        return self._json("POST", "/networks/create", body) or {}
+
+    def network_remove(self, name: str) -> bool:
+        return self._simple("DELETE", f"/networks/{urllib.parse.quote(name)}")
+
+    def network(self, name: str) -> dict:
+        return self._json("GET", f"/networks/{urllib.parse.quote(name)}") or {}
+
     # --- exec --------------------------------------------------------------
     def exec_create(self, container: str, cmd: list[str], stdout: bool = True,
                     stderr: bool = True, tty: bool = False, user: Optional[str] = None,

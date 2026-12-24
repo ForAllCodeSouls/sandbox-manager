@@ -230,12 +230,24 @@ curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok,
 | 值 | 行为 |
 | --- | --- |
 | `sdk`（默认） | 全部走 `docker` 包，与 1.8.0 之前完全一致 |
-| `api` | 只读路径 + **exec / 文件归档**走自研客户端；其余写路径（创建/启停/删除/快照）未迁移，一旦被调用会抛 `… is not migrated to the api client yet`（501）而不是静默失败 |
+| `api` | **建/启/停/删 + exec + 文件归档 + 卷/网络/镜像拉取**全部走自研客户端；仍未迁移的只剩快照编排与交互式终端，一旦被调用会抛 `… is not migrated to the api client yet`（501）而不是静默失败 |
 
 1.8.2 起 `api` 档已经覆盖**命令执行与文件读写**：`exec_create` / `exec_start`（含 `demux` 帧解复用）/
 `exec_inspect` 与 `put_archive` / `get_archive` 都由 `app/dockerapi.py` 直接说 docker 协议，归档是流式读写的，
-不会把整包 tar 读进内存。**交互式终端（`exec_start(socket=True)`）仍走 SDK**：拿回被劫持的 socket 需要绕过
-`http.client`，那一步留到最后整体替换，现在它会明确抛 501 而不是给半截功能。
+不会把整包 tar 读进内存。
+
+1.8.3 起再加上**容器生命周期与镜像**：`containers.create/run`（docker-py 那套 `volumes={名: {bind, mode}}`、
+`ports={port: (ip, host_port)}`、`mem_limit`、`nano_cpus`、`tmpfs`、`log_config`、`init` 等参数，
+在 `app/dockercompat.py` 里显式翻译成 docker 的 `HostConfig`），`start/stop/kill/remove/wait/reload`，
+`volumes.create/get/remove`，`networks.create/get/remove`，`images.pull/remove`。
+
+两个必须知道的坑（都写在代码注释里）：
+- `images.pull` 的失败**不在 HTTP 状态码里**——dockerd 先回 200，然后把 `{"error": …}` 塞进进度流。
+  所以「拉取成功没有」只能靠读完这条流来判断，自研客户端会把这条流消费掉并在遇到 `error` 时抛异常。
+- `wait` 的 HTTP 请求会被 dockerd 一直挂着，这里的超时是**唯一**需要放宽的地方（其余调用 30s）。
+
+仍未迁移：**交互式终端（`exec_start(socket=True)`）**与 `snapshots.py` / `update.py` 里那几处编排。
+前者要绕过 `http.client` 拿回被劫持的 socket，现在会明确抛 501 而不是给半截功能。
 
 换句话说：`api` 现在是「试运行档」，用来在真机上验证同一个引擎、两条路径给出的结果是否一致；等剩余写路径迁完、
 458 条 e2e 在两种模式下都绿了，默认值才会翻过来。
