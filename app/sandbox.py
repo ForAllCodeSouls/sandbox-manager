@@ -35,6 +35,7 @@ from . import (
     config,
     dockercompat,
     harden,
+    health,
     notify,
     profile,
     snapshots,
@@ -470,6 +471,27 @@ class SandboxManager:
             return True
         return last.split(":", 1)[1] == "latest"
 
+    _PULL_TABLES_MAX = 64
+
+    def _trim_pull_tables(self) -> None:
+        """Keep the per-ref pull bookkeeping bounded by images, not by history.
+
+        `_pull_at` only answers "did we refresh this tag recently", so an entry
+        can be dropped at any time. A lock goes with its entry when nobody holds
+        it: if two callers then race on the same tag, docker serialises the pull
+        and the only cost is one extra manifest read.
+        """
+        with self._pull_guard:
+            overflow = len(self._pull_at) - self._PULL_TABLES_MAX
+            if overflow <= 0:
+                return
+            oldest = sorted(self._pull_at.items(), key=lambda pair: pair[1])[:overflow]
+            for ref, _stamp in oldest:
+                self._pull_at.pop(ref, None)
+                lock = self._pull_locks.get(ref)
+                if lock is not None and not lock.locked():
+                    self._pull_locks.pop(ref, None)
+
     def _ensure_image(self, pull: bool = False, ref: Optional[str] = None) -> None:
         ref = ref or config.IMAGE
         try:
@@ -511,9 +533,11 @@ class SandboxManager:
                 if present:
                     log.warning("could not refresh %s, using the local copy: %s", ref, scrub(exc))
                     self._pull_at[ref] = time.time()
+                    self._trim_pull_tables()
                     return
                 raise SandboxError(f"cannot pull {ref}: {scrub(exc)}", 500) from exc
             self._pull_at[ref] = time.time()
+            self._trim_pull_tables()
 
     # ---------------------------------------------------------------- egress
 
@@ -1612,6 +1636,32 @@ class SandboxManager:
                 names=", ".join(sorted(set(leftovers)))[:400],
             )
 
+    def _forget_sandbox(self, sid: str) -> None:
+        """Drop every per-sandbox entry this manager keeps in memory.
+
+        Each table below is keyed by sandbox id and nothing ever removes a key,
+        so a manager that has seen a thousand sandboxes keeps a thousand entries
+        forever: a `cwd` string (up to 4 KB, whatever the last `cd` printed), a
+        lock object, a peak row, a health verdict. Deleting a sandbox is the one
+        moment we know the id will never come back, so that is where they go.
+
+        `_terminals` is deliberately not touched: a terminal pops its own counter
+        when its socket closes, and clearing it here would let the idle sweep
+        think a live shell had gone away.
+        """
+        if not sid:
+            return
+        # Every table is looked up with getattr: a half-built manager (tests build
+        # one attribute at a time) must still be able to tear down a record.
+        cwd = getattr(self, "_cwd", None)
+        if cwd is not None:
+            cwd.pop(sid, None)
+        profile.forget(sid)
+        health.forget(sid)
+        locks = getattr(self, "_snap_locks", None)
+        if locks:
+            locks.pop(sid, None)
+
     def _teardown(self, record: dict) -> list[str]:
         """Force-remove container, volumes and network; return what we could not remove.
 
@@ -1624,14 +1674,7 @@ class SandboxManager:
         """
         leftover: list[str] = []
         self._invalidate_status()
-        # A peak table entry describes a container that is about to stop
-        # existing; keeping it would hand a new sandbox the old one's numbers.
-        profile.forget(record.get("id", ""))
-        # Snapshot locks are keyed by sandbox id; a months-old manager would
-        # otherwise keep one dead lock object per sandbox ever created.
-        locks = getattr(self, "_snap_locks", None)
-        if locks:
-            locks.pop(record.get("id", ""), None)
+        self._forget_sandbox(record.get("id", ""))
         container = None
         try:
             container = self.client.containers.get(record["container_id"])
