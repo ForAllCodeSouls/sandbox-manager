@@ -219,6 +219,7 @@ services:
       SANDBOX_JOB_MAX_PENDING: "${SANDBOX_JOB_MAX_PENDING:-32}"
       SANDBOX_HISTORY_INTERVAL: "${SANDBOX_HISTORY_INTERVAL:-20}"
       SANDBOX_HISTORY_POINTS: "${SANDBOX_HISTORY_POINTS:-720}"
+      SANDBOX_HEALTH_INTERVAL: "${SANDBOX_HEALTH_INTERVAL:-60}"
       SANDBOX_IMAGE_PULL_TTL: "${SANDBOX_IMAGE_PULL_TTL:-60}"
       SANDBOX_BACKUP_SHA256: "${SANDBOX_BACKUP_SHA256:-true}"
       SANDBOX_SECRET_KEY: "${SANDBOX_SECRET_KEY:-}"
@@ -553,6 +554,7 @@ curl -s -X POST $API/api/sandboxes \
 | — | — | **1.9.2**：建议弹窗多三行**差值**（CPU / 内存 / 存活：省 X / 多 X / 持平，省的是绿、多的是琥珀色，从不标红——多出来是「要不要查一下」而不是错误），以及样本不够时直说「还差 N 次采样（现在 1/3）」；`min_samples` 由接口给出，前端不写死门槛 |
 | — | — | **1.9.3**：`sandboxctl.py profile` 也给出「现在 vs 建议」的差值行（`now` / `suggested` / `delta`，CPU、内存、剩余存活各一格），`--json` 仍是纯 JSON 供脚本吃；控制台「存活」那一行原先读的是接口里根本不存在的 `item.ttl`——NaN 让差值判定误判成「持平」，现在改读 `ttl_remaining`（永久沙箱直接不显示这行），`fmtDelta` 也拒绝非有限值，不再把「没数据」说成「持平」 |
 | — | — | **1.9.4**（只动测试与 CI，运行时代码与版本号不变）：新增 `tests/test_console_contract.py`——真建一台沙箱、读 `/api/sandboxes` 的真实 payload，把 `app.js` 里每个 `item.<field>` 逐一对一遍，接进 `test` job。1.9.3 之前的控制台测试只断言源码字符串，所以「读一个接口从不发的字段」能一路全绿 |
+| — | — | **1.9.6**：健康检查结论从弹窗推到卡片，且**不给列表轮询加任何 inspect**——1.9.5 的结论只有点开弹窗才看得到，而列表每 15 秒轮询一次、逐容器 inspect 得不偿失。新增 `app/health.py`：后台按 `SANDBOX_HEALTH_INTERVAL`（默认 60 秒）只 inspect **一台**最久没检查的运行中沙箱，结论存内存（上限 512 条，删沙箱即丢）；`GET /api/sandboxes` 白送这个结论，卡片只对 `unhealthy` 打一枚琥珀 chip（点它直接开「建议」弹窗），`healthy`/`starting`/`unknown` 一律不出声——一直在的 chip 没人看。顺带修掉一个真问题：单台读取（`GET /api/sandboxes/{id}`）会顺手刷新缓存，否则刚在弹窗里看到的结论要等一分钟才一致；CLI `list` 的 marks 列同样只在 `health=unhealthy` 时出现 |
 | — | — | **1.9.5**：建议弹窗多一行「现在状态」——`status: running` 不代表里面还活着（运行镜像的 HEALTHCHECK 探的是容器内 sshd），所以 `/profile` 现在带回 `status` / `health` / `ttl_remaining` / `permanent`（一次 inspect，只在点击时发生，不进轮询）；健康检查失败显示琥珀色「重建更划算」，没配健康检查就说「这个镜像没有健康检查」，停机则「已停止」；`sandboxctl profile` 的 `now` 行同步成 `running / healthy`；契约测试从 `item.<field>` 扩到 `renderProfile` 里的 `data.<field>`，两个 payload 一起对 |
 | — | — | **1.9.1**：命令面板多一条「按建议重建 · <名字>」（`Ctrl/⌘+K` → 输入「建议」），跳过弹窗直接按实测数字把新建框填好；两条路径共用 `applyRecommendation()`，只填表不提交 |
 | — | — | **1.9.0**：控制台每张卡片多一个「建议」——把实测峰值和「重建该开多少」摊开（核数 / 内存 / TTL / 置信度），下面一个「按这个建一个」把数字填进新建框，不会动正在跑的那一台；只多发一个 `GET .../profile`，关掉弹窗就不再请求 |
@@ -679,6 +681,7 @@ docker run -d --name minio -p 9000:9000 -p 9001:9001 \
 |---|---|---|
 | `SANDBOX_HISTORY_INTERVAL` | `20` | 采样间隔（秒）。0 = 完全关掉采样，`/api/metrics/history` 返回空表，曲线隐藏 |
 | `SANDBOX_HISTORY_POINTS` | `720` | 环形缓冲保留的点数。720 × 20 秒 = 4 小时；调大只是多占几十 KB 内存 |
+| `SANDBOX_HEALTH_INTERVAL` | `60` | 健康巡检间隔（秒）：每这么多秒 inspect **一台**最久没检查的运行中沙箱，结论存内存喂给卡片。0 = 关掉巡检，此时只有点开过弹窗的沙箱知道健康结论；与沙箱数量无关，10 台和 1 台都是一分钟一次 |
 
 一个点里只有五类便宜数据：沙箱总数、运行数、排队任务数、运行任务数、manager 进程的 RSS 与 CPU 百分比、数据盘占用百分比。**不调 `docker stats`**——那玩意儿每个容器一次阻塞调用，采样本身就会把机器压忙。要看逐容器的 CPU/内存，点「监控」，那是按需拉的。
 

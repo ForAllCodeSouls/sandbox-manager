@@ -238,6 +238,11 @@ WEBHOOK_TIMEOUT = _int("SANDBOX_WEBHOOK_TIMEOUT", 8)
 HISTORY_INTERVAL = _int("SANDBOX_HISTORY_INTERVAL", 20)
 HISTORY_POINTS = _int("SANDBOX_HISTORY_POINTS", 720)
 
+# One `inspect` per this many seconds feeds the health chip on the cards
+# (app/health.py). 0 disables the patrol; the verdict is then only known for a
+# sandbox someone actually opened.
+HEALTH_INTERVAL = _int("SANDBOX_HEALTH_INTERVAL", 60)
+
 # --- terminal recording (asciinema v2 cast files) -----------------------------
 RECORD_ENABLED = _bool("SANDBOX_RECORD_TERMINAL", True)
 RECORD_DIR = _str("SANDBOX_RECORD_DIR", "/data/recordings")

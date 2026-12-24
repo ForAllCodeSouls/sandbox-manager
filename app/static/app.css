@@ -322,6 +322,15 @@
 /* Delta rows: cheaper is green, more expensive is amber — never red. A
    suggestion that costs more is a question for the reader (did it OOM?), not
    an error, and red would teach people to ignore the colour. */
+/* 1.9.6: an unhealthy container still says `running`. Amber, like every other
+   "look at this" in the console — red stays reserved for "this loses data". */
+.chip.bad {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 45%, transparent);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  cursor: pointer;
+}
+
 .prof-grid .v.good { color: var(--green); }
 .prof-grid .v.warn { color: var(--amber); }
 .prof-note {

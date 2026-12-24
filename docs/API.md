@@ -52,8 +52,8 @@ histogram_quantile(0.95, sum by (le) (rate(sandbox_manager_request_seconds_bucke
 | 方法 | 路径 | scope | 说明 |
 |---|---|---|---|
 | POST | `/api/sandboxes` | write | 创建。返回 `id`、`ssh` 命令，**私钥只返回这一次** |
-| GET | `/api/sandboxes` | read | 列出存活沙箱（含剩余 TTL、状态）；响应带 `ETag`，`If-None-Match` 命中回 `304` 空体；`?label=owner=客户A` 按标签过滤，`?q=调试` 搜名字/备注 |
-| GET | `/api/sandboxes/{id}` | read | 单个沙箱详情 |
+| GET | `/api/sandboxes` | read | 列出存活沙箱（含剩余 TTL、状态、`health` 健康结论）；响应带 `ETag`，`If-None-Match` 命中回 `304` 空体；`?label=owner=客户A` 按标签过滤，`?q=调试` 搜名字/备注 |
+| GET | `/api/sandboxes/{id}` | read | 单个沙箱详情（顺带刷新健康缓存，见 2.x「健康结论」） |
 | PATCH | `/api/sandboxes/{id}` | write | 改名 / 备注 / 标签，见 2.1 |
 | GET | `/api/sandboxes/{id}/stats` | read | 实时 CPU / 内存 / pids / 磁盘 |
 | GET | `/api/sandboxes/{id}/profile` | read | 这个沙箱的**实测峰值**和「重建时该要多少」的建议（1.8.9） |
@@ -104,6 +104,24 @@ curl -s -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes/$SID/profile |
 数据从哪来：每次 `GET /api/sandboxes/{id}/stats`（控制台轮询）记一次；后台采样线程每个
 `SANDBOX_HISTORY_INTERVAL`（默认 20 秒）挑**一个**最久没观测的运行中沙箱记一次（轮询；10 个沙箱每个约 200 秒轮到一次）。
 代价是每次一条 `docker stats`，与沙箱数量无关。表在内存里、上限 256 条（约 50 KB），沙箱删除或不再存在时条目被丢弃。
+
+### 健康结论（`health`）怎么来、代价多少
+
+`status: running` 只说明容器在跑，不说明里面还活着：运行镜像的 `HEALTHCHECK` 探的是容器内
+`127.0.0.1:2222`（sshd），sshd 死了容器仍是 `running`。所以列表里的 `health` 是**记忆**，不是当场探测：
+
+- `GET /api/sandboxes` **从不** inspect（这个接口每 15 秒被轮询一次），它只是把后台已经付过钱的结论附上；
+- 后台巡检（`app/health.py`）每个 `SANDBOX_HEALTH_INTERVAL`（默认 60 秒）只 inspect **一台**——永远是
+  最久没检查的那台运行中沙箱，与沙箱数量无关；
+- 结论在内存里，每台约 100 字节，上限 512 条，删沙箱即丢；重启后第一次轮询前是 `null`；
+- `GET /api/sandboxes/{id}` 本来就要 inspect，顺手把结论写回缓存，所以刚看过的沙箱不会立刻变回陈旧值；
+- `null` = 还没人看过；`unknown` = 镜像没配健康检查；`starting` = HEALTHCHECK 还没出第一次结果。
+  控制台只对 `unhealthy` 出 chip，其余一律不出声。
+
+```bash
+curl -s -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes \
+  | python3 -c 'import json,sys;[print(s["id"],s["status"],s["health"]) for s in json.load(sys.stdin)]'
+```
 
 创建参数（都可省略）：
 

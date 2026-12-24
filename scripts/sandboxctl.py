@@ -124,6 +124,10 @@ def cmd_list(args) -> None:
         marks = ", ".join(
             f"{k}={v}" if v else k for k, v in sorted((item.get("labels") or {}).items())
         )
+        # `running` cannot say whether the inside still answers. The list carries
+        # the patrol's verdict, and only a failing one is worth a word here.
+        if item.get("health") == "unhealthy":
+            marks = ("health=unhealthy, " + marks) if marks else "health=unhealthy"
         if item.get("note"):
             marks = (marks + " | " if marks else "") + item["note"]
         print(

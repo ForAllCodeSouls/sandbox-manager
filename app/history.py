@@ -29,7 +29,7 @@ try:  # POSIX only; on Windows the two cpu/rss fields stay null
 except ImportError:  # pragma: no cover - exercised on Windows
     resource = None  # type: ignore[assignment]
 
-from . import config, jobs, profile
+from . import config, health, jobs, profile
 
 log = logging.getLogger("sandbox.history")
 
@@ -167,6 +167,7 @@ def reset() -> None:
 
 
 def _loop() -> None:
+    last_health = 0.0
     while not _STOP.is_set():
         try:
             sample()
@@ -180,6 +181,15 @@ def _loop() -> None:
             profile.poll(_MANAGER)
         except Exception:  # noqa: BLE001 - a hint is never worth a loop death
             log.debug("profile poll failed", exc_info=True)
+        # Health verdicts for the cards, at a slower cadence and on this same
+        # thread: one inspect per HEALTH_INTERVAL, never per poll. A second
+        # thread would be 8 MB of stack to save a subtraction of two clocks.
+        if config.HEALTH_INTERVAL > 0 and time.monotonic() - last_health >= config.HEALTH_INTERVAL:
+            last_health = time.monotonic()
+            try:
+                health.patrol(_MANAGER)
+            except Exception:  # noqa: BLE001 - ditto
+                log.debug("health patrol failed", exc_info=True)
         _STOP.wait(max(5, int(config.HISTORY_INTERVAL)))
 
 
