@@ -2836,7 +2836,7 @@
   };
 
   const ANCHOR_NOTES = {
-    mismatch: "锚点里的哈希在库里对不上——链很可能被整条重写过，字段级小改不会有这个效果",
+    mismatch: "锚点里的哈希在库里对不上，链很可能被整条重写过（字段级小改不会有这个效果）",
     behind: "库比锚点旧——像恢复了旧备份，或锚点来自另一台机器",
     trimmed: "这一行已被保留策略删掉，长跑机器上是正常态",
     missing: "锚点文件不见了或被写坏，只剩哈希链这一层证据",
@@ -2846,7 +2846,8 @@
   function agoLabel(seconds) {
     if (seconds < 60) return Math.max(1, seconds) + " 秒前";
     if (seconds < 3600) return Math.floor(seconds / 60) + " 分钟前";
-    if (seconds < 86400) return (seconds / 3600).toFixed(1) + " 小时前";
+    // "1.0 小时前 · 锚点有 1.0 小时没更新过" reads like a log line; drop the .0
+    if (seconds < 86400) return (seconds / 3600).toFixed(1).replace(/\.0$/, "") + " 小时前";
     return Math.floor(seconds / 86400) + " 天前";
   }
 
@@ -2854,7 +2855,12 @@
     const line = $("auditAnchorLine");
     if (!line) return;
     const state = info.state || (info.enabled ? "match" : "disabled");
-    const tone = ANCHOR_STATES[state] || ["var(--dim)", "锚点 " + state];
+    // A green "一致" over an anchor nobody has rewritten for hours is a lie: the
+    // head still matches, but the promise "we keep writing it down" is broken —
+    // usually a full disk or a frozen process. Server sends `stale` for that.
+    const stale = Boolean(info.stale) && state === "match";
+    const tone = stale ? ["var(--amber)", "锚点滞后"]
+      : (ANCHOR_STATES[state] || ["var(--dim)", "锚点 " + state]);
     line.hidden = false;
     line.textContent = "";
     line.style.color = "var(--dim)";
@@ -2871,7 +2877,11 @@
       tail += " · #" + info.id;
       if (info.ts) tail += " · " + agoLabel(Math.max(0, Math.floor(Date.now() / 1000) - info.ts));
     }
-    const note = ANCHOR_NOTES[state];
+    let note = ANCHOR_NOTES[state];
+    if (stale) {
+      note = "锚点有 " + agoLabel(info.age || 0).replace("前", "") + "没更新过（每 " +
+        (info.interval || 30) + " 秒写一次），写盘可能一直在失败，或进程被冻住了";
+    }
     if (note) tail += "——" + note;
     if (info.errors) tail += "（写盘失败 " + info.errors + " 次）";
     line.appendChild(document.createTextNode(tail));
