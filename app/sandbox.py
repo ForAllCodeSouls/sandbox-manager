@@ -603,14 +603,25 @@ class SandboxManager:
             self._busy_until.pop(sid, None)
 
     def _is_busy(self, sid: str, now: Optional[float] = None) -> bool:
-        with self._term_lock:
-            until = self._busy_until.get(sid, 0.0)
+        table = getattr(self, "_busy_until", None)
+        if not table:
+            return False
+        stamp = time.time() if now is None else float(now)
+        guard = getattr(self, "_term_lock", None)
+        if guard is None:  # half-built manager (tests): no readers, no lock
+            until = table.get(sid, 0.0)
+            if until and until <= stamp:
+                table.pop(sid, None)
+                return False
+            return bool(until)
+        with guard:
+            until = table.get(sid, 0.0)
             if not until:
                 return False
-            if until <= (time.time() if now is None else float(now)):
+            if until <= stamp:
                 # The call never released (thread killed mid-stream, process
                 # restarted): the deadline is spent, drop the row.
-                self._busy_until.pop(sid, None)
+                table.pop(sid, None)
                 return False
             return True
 
@@ -1788,17 +1799,34 @@ class SandboxManager:
 
     def collect_garbage(self) -> int:
         removed = 0
+        deferred = 0
         for record in self.store.expired(time.time()):
-            log.info("reaping expired sandbox %s (%s)", record["id"], record["name"])
+            sid = record["id"]
+            # An expiry is a contract, so this does not buy extra life — it only
+            # waits for the *call* that is on the box right now. Tearing a
+            # sandbox down under a running restore leaves the volume behind
+            # (`volume rm` answers 409 while a helper has it mounted), the row
+            # still gets deleted, and `drift` then reports that orphan forever.
+            # One GC interval of grace, then it goes.
+            if self._is_busy(sid):
+                deferred += 1
+                log.info(
+                    "deferring expiry of %s: a call is still running on it (%.0fs left)",
+                    sid, max(0.0, getattr(self, "_busy_until", {}).get(sid, 0.0) - time.time()),
+                )
+                continue
+            log.info("reaping expired sandbox %s (%s)", sid, record["name"])
             try:
                 self._teardown(record)
-                self.store.delete(record["id"])
+                self.store.delete(sid)
                 removed += 1
-                notify.alert("sandbox_expired", sandbox=record["id"], name=record.get("name"))
+                notify.alert("sandbox_expired", sandbox=sid, name=record.get("name"))
             except SandboxError:
                 pass
             except Exception:
-                log.exception("reap failed for %s", record["id"])
+                log.exception("reap failed for %s", sid)
+        if deferred:
+            log.info("%d expired sandbox(es) deferred to the next sweep", deferred)
         self._prune_snapshots()
         # Dead links are history for a month, then they are just rows.
         try:
@@ -1814,6 +1842,11 @@ class SandboxManager:
         cutoff = int(time.time()) - int(config.SNAPSHOT_TTL)
         dropped = 0
         for row in self.store.snapshots_before(cutoff):
+            # Same reason as the expiry loop above: a restore is reading this
+            # archive right now. Deleting the row under it turns a healthy
+            # restore into a 404 on the retry path for no gain.
+            if self._is_busy(row["sandbox_id"]):
+                continue
             try:
                 snapshots.delete(row)
                 self.store.drop_snapshot(row["id"])
