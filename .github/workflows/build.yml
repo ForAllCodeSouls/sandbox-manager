@@ -123,6 +123,8 @@ jobs:
         run: python3 tests/test_gc_busy.py
       - name: create survives autorepair
         run: python3 tests/test_create_race.py
+      - name: repair says what it removed
+        run: python3 tests/test_drift_detail.py
 
       - name: gc respects busy
         run: python3 tests/test_gc_busy.py

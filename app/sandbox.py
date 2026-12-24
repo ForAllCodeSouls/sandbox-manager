@@ -343,8 +343,13 @@ class SandboxManager:
         else:
             self._apply_egress_guard(config.SHARED_NETWORK)
 
-    def _reconcile(self) -> None:
-        """Drop records whose container no longer exists, clean their volumes."""
+    def _reconcile(self) -> list[str]:
+        """Drop records whose container no longer exists, clean their volumes.
+
+        Returns the ids it dropped: a repair that cannot say *what* it removed
+        is a repair nobody can audit afterwards.
+        """
+        dropped: list[str] = []
         for record in self.store.list():
             try:
                 self.client.containers.get(record["container_id"])
@@ -352,6 +357,7 @@ class SandboxManager:
                 log.warning("container for %s is gone, dropping record", record["id"])
                 leftover = self._teardown(record)
                 self.store.delete(record["id"])
+                dropped.append(record["id"])
                 if leftover:
                     log.warning(
                         "record %s dropped; leftovers still on host: %s",
@@ -359,45 +365,52 @@ class SandboxManager:
                     )
             except ENGINE_ERRORS:
                 log.exception("reconcile: docker error for %s", record["id"])
+        return dropped
 
-    def _sweep_orphan_containers(self) -> None:
+    def _sweep_orphan_containers(self, live_ids: Optional[set[str]] = None) -> list[str]:
         """Containers created by us but with no DB row (crash between create and insert).
 
         "No row" is not the same as "garbage": a create that is still running has
         a container with no row for a second or two (see `_creating`).
         """
-        live_ids = self._live_ids()
+        live_ids = self._live_ids() if live_ids is None else live_ids
+        removed: list[str] = []
         try:
             containers = self.client.containers.list(
                 all=True, filters={"label": f"{MANAGED_LABEL}=true"}
             )
         except ENGINE_ERRORS:
             log.exception("cannot list containers")
-            return
+            return removed
         for container in containers:
             owner = (container.labels or {}).get(SANDBOX_LABEL)
             if owner and owner not in live_ids:
                 log.info("removing orphan container %s", container.name)
                 try:
                     container.remove(force=True)
+                    removed.append(container.name)
                 except ENGINE_ERRORS:
                     log.warning("could not remove orphan container %s", container.name)
+        return removed
 
-    def _sweep_orphan_volumes(self) -> None:
-        live_ids = self._live_ids()
+    def _sweep_orphan_volumes(self, live_ids: Optional[set[str]] = None) -> list[str]:
+        live_ids = self._live_ids() if live_ids is None else live_ids
+        removed: list[str] = []
         try:
             volumes = self.client.volumes.list(filters={"label": f"{MANAGED_LABEL}=true"})
         except ENGINE_ERRORS:
             log.exception("cannot list volumes")
-            return
+            return removed
         for volume in volumes:
             owner = (volume.attrs.get("Labels") or {}).get(SANDBOX_LABEL)
             if owner and owner not in live_ids:
                 log.info("removing orphan volume %s", volume.name)
                 try:
                     volume.remove(force=True)
+                    removed.append(volume.name)
                 except ENGINE_ERRORS:
                     log.warning("could not remove orphan volume %s", volume.name)
+        return removed
 
     # ---------------------------------------------------------------- drift
 
@@ -451,13 +464,27 @@ class SandboxManager:
             "repaired": False,
         }
         if repair and report["drifted"]:
-            self._reconcile()
-            self._sweep_orphan_containers()
-            self._sweep_orphan_volumes()
+            # One snapshot of "who is alive" for the whole repair: the three
+            # passes below all ask the same question, and asking it three times
+            # is three SQLite reads plus three chances to see a different answer
+            # (a create finishing mid-repair would make the sweeps look at a set
+            # the reconcile pass no longer matches).
+            live_ids = self._live_ids()
+            dropped = self._reconcile()
+            gone_containers = self._sweep_orphan_containers(live_ids)
+            gone_volumes = self._sweep_orphan_volumes(live_ids)
             report["repaired"] = True
+            # `repaired` stays a bool (scripts test it); the detail says what was
+            # actually removed, which is what a human asks next.
+            report["repair_detail"] = {
+                "rows": dropped,
+                "containers": gone_containers,
+                "volumes": gone_volumes,
+            }
             log.warning(
-                "drift repaired: %d missing rows, %d orphan containers, %d orphan volumes",
-                len(missing), len(orphans), len(orphan_volumes),
+                "drift repaired: %d rows dropped (%s), %d orphan containers, %d orphan volumes",
+                len(dropped), ", ".join(dropped) or "-",
+                len(gone_containers), len(gone_volumes),
             )
         # Counts are what /metrics and the console badges read; the samples are
         # what a human needs at 03:00 ("which one is gone?"). Ten is enough to
