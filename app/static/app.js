@@ -3272,6 +3272,17 @@
     return state.list.find((s) => sidKey(s.id) === sid) || null;
   }
 
+  // 1.9.44: the row already carries the box the server knows about, so a path
+  // whose sandbox was created after this tab's last poll still gets a door.
+  // The live list wins when it has an entry (it holds the newer name); the
+  // row's own answer is the fallback -- and it is null when the box is gone.
+  function auditBox(row) {
+    const live = sandboxFromPath(row && row.path);
+    if (live) return live;
+    const named = row && row.sandbox;
+    return named && named.id ? { id: named.id, name: named.name || "" } : null;
+  }
+
   async function loadAudit() {
     const table = $("auditTable");
     beginLoad(table, "正在读审计记录");
@@ -3352,7 +3363,7 @@
         // One child for the cell: on a phone the td is a two-column grid (label +
         // value), and two loose children would push the path into the label column.
         const line = el("div", "audit-path");
-        const box = sandboxFromPath(row.path);
+        const box = auditBox(row);
         if (box) {
           const jump = el("button", "tiny link audit-box", box.name || box.id);
           jump.title = "打开「" + (box.name || box.id) + "」的文件面板";

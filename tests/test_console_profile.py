@@ -192,12 +192,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.43", 'version="1.9.43"' in MAIN and '"version": "1.9.43"' in MAIN)
+check("main.py reports 1.9.44", 'version="1.9.44"' in MAIN and '"version": "1.9.44"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.43"}, str(sorted(_versions)))
-check("index.html pins ?v=224 on both assets",
-      "app.css?v=224" in HTML and "app.js?v=224" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.44"}, str(sorted(_versions)))
+check("index.html pins ?v=225 on both assets",
+      "app.css?v=225" in HTML and "app.js?v=225" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
@@ -481,6 +481,13 @@ check("...that also lets go on a second click",
 check("...and travels to the server", '"method=" + encodeURIComponent(auditView.method)' in JS)
 check("the actor and the verb share one quiet style",
       "button.tiny.link.audit-actor,\n  button.tiny.link.audit-method {" in CSS)
+# 1.9.44: the row says which box it names, so the door no longer depends on
+# this tab having polled the list since the box was created.
+check("the row carries the box the server resolved",
+      "function auditBox(row)" in JS and "const named = row && row.sandbox;" in JS)
+check("...and the path cell asks it, not the stale list", "const box = auditBox(row);" in JS)
+check("the API labels rows from the database, not from the caller",
+      "_label_audit_sandboxes(rows)" in MAIN and 'row["sandbox"] = None' in MAIN)
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)
 

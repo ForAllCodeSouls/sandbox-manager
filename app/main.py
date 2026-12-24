@@ -12,7 +12,7 @@ import csv
 import hashlib
 import json
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 import re
 import io
 import logging
@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.43",
+    version="1.9.44",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -627,7 +627,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.43",
+        "version": "1.9.44",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -681,6 +681,42 @@ def api_audit_anchor() -> dict:
     return manager.store.audit_anchor_state()
 
 
+_AUDIT_SANDBOX = re.compile(r"^/api/sandboxes/([^/?#]+)")
+
+
+def _sandbox_key(raw: str) -> str:
+    """The id part of a path, normalised the way the console normalises it."""
+    return re.sub(r"[^0-9a-zA-Z]", "", str(raw)).lower()
+
+
+def _label_audit_sandboxes(rows: list) -> list:
+    """Attach the sandbox an audit path names, or None when it is gone.
+
+    Until 1.9.44 the console resolved `/api/sandboxes/<id>/...` against the list
+    *it* had loaded. That list is a poll behind: a box created from the CLI a
+    minute ago was not in it yet, so its own rows looked like orphans and offered
+    no door; a box deleted a minute ago still was, so its rows offered a door
+    onto nothing. The answer now comes from the database at read time, one extra
+    query per page -- and `None` genuinely means the box is gone.
+    """
+    wanted = set()
+    marked = []
+    for row in rows:
+        row["sandbox"] = None
+        hit = _AUDIT_SANDBOX.match(str(row.get("path") or ""))
+        key = _sandbox_key(unquote(hit.group(1))) if hit else ""
+        marked.append((row, key))
+        if key:
+            wanted.add(key)
+    if not wanted:
+        return rows
+    known = manager.store.sandbox_names()
+    for row, key in marked:
+        if key:
+            row["sandbox"] = known.get(key)
+    return rows
+
+
 @app.get("/api/audit", dependencies=[Depends(require_admin)])
 def api_audit(limit: int = Query(default=100, ge=1, le=500),
               offset: int = Query(default=0, ge=0, le=1_000_000), actor: Optional[str] = None,
@@ -703,6 +739,7 @@ def api_audit(limit: int = Query(default=100, ge=1, le=500),
                                           method=method)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _label_audit_sandboxes(rows)
     return {"items": rows, "count": len(rows), "total": total,
             "offset": offset, "limit": limit}
 
@@ -1594,7 +1631,8 @@ def audit_export(
             since=since, until=until, actor=actor, limit=limit, req=req, status=status,
             method=method,
         )
-        return JSONResponse({"items": rows, "count": len(rows)})
+        return JSONResponse({"items": _label_audit_sandboxes(rows),
+                             "count": len(rows)})
     fields = ["id", "ts", "actor", "scope", "ip", "req", "method", "path", "status", "ms"]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
