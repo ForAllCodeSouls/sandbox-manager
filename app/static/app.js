@@ -3045,12 +3045,18 @@
   function jobSandboxCell(job) {
     const sid = job && job.payload ? job.payload.sid : null;
     if (!sid) return null;  // rows older than the payload column have no id
+    // 1.9.45: the row itself says whether the box is still there. This tab's
+    // list is a poll behind -- it still holds a box deleted a minute ago and
+    // misses one created a minute ago -- so it may supply a fresher *name*,
+    // never the verdict.
     const item = state.list.find((s) => sidKey(s.id) === sidKey(sid)) || null;
+    const named = (job && job.sandbox) || null;
+    const box = item || named;
     const link = el("button", "tiny link jobs-box",
-      item ? (item.name || item.id) : String(sid).slice(0, 8) + "（已删）");
-    if (item) {
-      link.title = "打开「" + (item.name || item.id) + "」的文件面板";
-      link.onclick = () => openSandboxFiles(sid);
+      box ? (box.name || box.id) : String(sid).slice(0, 8) + "（已删）");
+    if (box) {
+      link.title = "打开「" + (box.name || box.id) + "」的文件面板";
+      link.onclick = () => openSandboxFiles(sid, box);
     } else {
       // The record outlives the box: a snapshot of a deleted sandbox is history,
       // not a door. Say that instead of opening an empty panel.
@@ -3061,8 +3067,9 @@
     return link;
   }
 
-  function openSandboxFiles(sid) {
-    const item = state.list.find((s) => sidKey(s.id) === sidKey(sid));
+  function openSandboxFiles(sid, known) {
+    // 1.9.45: the row may already know the box this tab has not polled yet.
+    const item = state.list.find((s) => sidKey(s.id) === sidKey(sid)) || known || null;
     if (!item) {
       toast("这个沙箱已经不在了，任务记录还留着", "warn");
       return;
