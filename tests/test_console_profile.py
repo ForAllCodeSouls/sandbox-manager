@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.27", 'version="1.9.27"' in MAIN and '"version": "1.9.27"' in MAIN)
+check("main.py reports 1.9.28", 'version="1.9.28"' in MAIN and '"version": "1.9.28"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.27"}, str(sorted(_versions)))
-check("index.html pins ?v=208 on both assets",
-      "app.css?v=208" in HTML and "app.js?v=208" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.28"}, str(sorted(_versions)))
+check("index.html pins ?v=209 on both assets",
+      "app.css?v=209" in HTML and "app.js?v=209" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -245,6 +245,12 @@ check("...and stays quiet when automatic checks are off",
       "if (!every) return false;" in JS)
 check("...saying off instead of 每 0 分钟", "自动巡检已关闭" in JS
       and "自动巡检已关闭，点「自检漂移」可以现在扫" in JS)
+# 1.9.28: a row docker would not describe is kept, but it is not proof of a clean
+# host -- the console says how many and goes amber instead of quietly saying 一致.
+check("...and says how many records it could not look at",
+      "条记录没查成（docker 报错），按现状算" in JS)
+check("...turning the row amber for them too",
+      '(res.drift.summary || {}).unread ? "warn" : ""' in JS)
 check("opening the audit panel loads the anchor",
       re.search(r"function openAudit\(\) \{[^}]{0,240}loadAuditAnchor\(\)", JS) is not None)
 check("verifying the chain refreshes the anchor line",

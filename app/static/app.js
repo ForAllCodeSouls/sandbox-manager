@@ -915,17 +915,22 @@
     const when = age === null ? "" : " · " + (driftStale(block)
       ? "这份摘要停在 " + agoLabel(age) + "，巡检可能卡住了"
       : block.check_seconds ? agoLabel(age) : agoLabel(age) + "（自动巡检已关闭）");
+    // 1.9.28: rows the daemon refused to describe are kept (deleting on a guess
+    // is worse), but they are not evidence of a clean host either -- so say how
+    // many, in the same breath, and let the row go amber.
+    const blind = s.unread ? " · " + s.unread + " 条记录没查成（docker 报错），按现状算" : "";
+    const tail = when + blind;
     if (s.repaired) {
       const went = repairSentence(s.repair_detail);
       if (s.repair_incomplete) {
         return (boot ? "启动时清了半截：" : "修了一半：") + (went ? went + "，" : "") +
-          "卡在 " + skippedSentence(s.repair_detail) + " · 下一轮自动扫描会再试" + when;
+          "卡在 " + skippedSentence(s.repair_detail) + " · 下一轮自动扫描会再试" + tail;
       }
-      if (!went) return (boot ? "启动时查过：一致" : "已修复") + " · 看护 " + s.sandboxes + " 个沙箱" + when;
-      return (boot ? "启动时清掉了：" : "刚修复：") + went + " · 看护 " + s.sandboxes + " 个沙箱" + when;
+      if (!went) return (boot ? "启动时查过：一致" : "已修复") + " · 看护 " + s.sandboxes + " 个沙箱" + tail;
+      return (boot ? "启动时清掉了：" : "刚修复：") + went + " · 看护 " + s.sandboxes + " 个沙箱" + tail;
     }
     if (!s.drifted) {
-      return (boot ? "启动时查过：一致" : "一致") + " · 看护 " + s.sandboxes + " 个沙箱" + when;
+      return (boot ? "启动时查过：一致" : "一致") + " · 看护 " + s.sandboxes + " 个沙箱" + tail;
     }
     // The GC summary stores counts (`missing: 1`), older builds stored arrays.
     // Reading `.length` off a number is undefined, so the line used to degrade
@@ -942,7 +947,7 @@
     if (count(s.orphan_containers)) bits.push(count(s.orphan_containers) + " 个无主容器" + label(s.orphan_container_names));
     if (count(s.orphan_volumes)) bits.push(count(s.orphan_volumes) + " 个无主卷" + label(s.orphan_volume_names));
     if (!bits.length) bits.push("计数对不上，点「自检漂移」看明细");
-    return "漂移：" + bits.join(" · ") + (block.autorepair ? "（自动修复已开）" : "（未自动修复）") + when;
+    return "漂移：" + bits.join(" · ") + (block.autorepair ? "（自动修复已开）" : "（未自动修复）") + tail;
   }
 
   // 1.9.23: a repair deletes rows, containers and volumes, and the old verdict
@@ -1074,7 +1079,8 @@
             (res.metric_history.last_sample_at ? " · 最近 " + clockTime(res.metric_history.last_sample_at) : "")
           : "关闭"],
         ["备份", res.backups && res.backups.enabled ? "每 " + Math.round(res.backups.interval_seconds / 3600) + " 小时 · 保留 " + res.backups.keep + " 份 · 现有 " + res.backups.items.length : "关闭"],
-        ["漂移", driftLine(res.drift), driftStale(res.drift) ? "warn" : ""],
+        ["漂移", driftLine(res.drift),
+          driftStale(res.drift) || (res.drift.summary || {}).unread ? "warn" : ""],
       ];
       rows.forEach(function (pair) {
         try {

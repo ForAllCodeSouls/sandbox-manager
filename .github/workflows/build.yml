@@ -132,6 +132,12 @@ jobs:
       - name: drift reading has an age (and it is honest)
         run: python3 tests/test_drift_freshness.py
 
+      # 1.9.28: one container the daemon will not describe used to abort the whole
+      # self-check with a 500. It is counted and kept instead, and the count has to
+      # reach the summary, /metrics and the console.
+      - name: one stubborn container does not blind the drift check
+        run: python3 tests/test_drift_partial.py
+
       - name: gc respects busy
         run: python3 tests/test_gc_busy.py
 

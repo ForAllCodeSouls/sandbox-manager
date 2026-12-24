@@ -350,6 +350,75 @@ class SandboxManager:
         else:
             self._apply_egress_guard(config.SHARED_NETWORK)
 
+    def _drift_summary(
+        self,
+        *,
+        checked: float,
+        sandboxes: int,
+        missing: Optional[list[dict]] = None,
+        orphans: Optional[list[str]] = None,
+        orphan_volumes: Optional[list[str]] = None,
+        dropped: Optional[list[str]] = None,
+        gone_containers: Optional[list[str]] = None,
+        gone_volumes: Optional[list[str]] = None,
+        skips: Optional[list[str]] = None,
+        unread: int = 0,
+        origin: str,
+        repaired: Optional[bool] = None,
+    ) -> dict:
+        """The one shape ``_last_drift`` takes, whoever measured it.
+
+        Startup (1.9.25) and the GC loop both seed the summary that the console,
+        `/metrics` and `/api/maintenance` read. They used to build the dict
+        separately -- two literal copies of the same fifteen keys -- so every
+        field added since 1.9.22 (detail, incomplete, origin, age) had to be
+        added twice and forgotten twice. Counts first, samples capped at ten,
+        then the repair story.
+
+        `repaired` is passed in by the GC caller (it knows whether its passes
+        ran); startup leaves it None because "found something" and "tried to
+        clean it" are the same event there.
+        """
+        missing = list(missing or [])
+        orphans = list(orphans or [])
+        orphan_volumes = list(orphan_volumes or [])
+        dropped = list(dropped or [])
+        gone_containers = list(gone_containers or [])
+        gone_volumes = list(gone_volumes or [])
+        skips = list(skips or [])
+        drifted = bool(missing or orphans or orphan_volumes or skips or unread)
+        touched = bool(dropped or gone_containers or gone_volumes or skips)
+        if repaired is None:
+            repaired = drifted
+        return {
+            "checked_at": checked,
+            "sandboxes": sandboxes,
+            "missing": len(missing),
+            "orphan_containers": len(orphans),
+            "orphan_volumes": len(orphan_volumes),
+            "missing_ids": [m["id"] for m in missing[:10]],
+            # Startup photographs names before reconciling (the rows are gone by
+            # the time it reports); the GC pass still has them, so it passes rows
+            # that already carry `name`.
+            "missing_names": [m.get("name") or m["id"] for m in missing[:10]],
+            "orphan_container_names": sorted(orphans)[:10] or sorted(gone_containers)[:10],
+            "orphan_volume_names": sorted(orphan_volumes)[:10] or sorted(gone_volumes)[:10],
+            "drifted": drifted,
+            "repaired": bool(repaired),
+            "repair_detail": {
+                "rows": dropped,
+                "containers": gone_containers,
+                "volumes": gone_volumes,
+                "skipped": skips,
+            } if touched else None,
+            "repair_incomplete": bool(skips),
+            # 1.9.28: records whose container state docker refused to answer for.
+            # They are kept (deleting on a guess is worse), but the count travels
+            # so "一致" cannot quietly include rows nobody could look at.
+            "unread": int(unread),
+            "origin": origin,
+        }
+
     def _seed_drift(
         self,
         dropped: list[str],
@@ -358,40 +427,17 @@ class SandboxManager:
         gone_volumes: list[str],
         skips: list[str],
     ) -> None:
-        """Record what startup just cleaned, in the shape the GC loop writes.
-
-        Same keys as `drift()`'s summary (the console and `/metrics` read both),
-        plus `origin: "startup"` so the line can say where the reading is from
-        instead of pretending a periodic scan ran. `drifted`/`repaired` are both
-        true when anything was found: startup never leaves a known mess behind on
-        purpose -- except the passes it had to skip, which `repair_incomplete`
-        and `repair_detail.skipped` carry.
-        """
-        drifted = bool(dropped or gone_containers or gone_volumes or skips)
-        self._last_drift = {
-            "checked_at": time.time(),
-            "sandboxes": len(self.store.list()),
-            "missing": len(dropped),
-            "orphan_containers": len(gone_containers),
-            "orphan_volumes": len(gone_volumes),
-            "missing_ids": dropped[:10],
-            # The rows are gone by now, so startup photographs their names before
-            # reconciling; without that the console could only say "1 条", which
-            # is exactly the sentence 1.9.22 was written to avoid.
-            "missing_names": [names.get(i, i) for i in dropped[:10]],
-            "orphan_container_names": sorted(gone_containers)[:10],
-            "orphan_volume_names": sorted(gone_volumes)[:10],
-            "drifted": drifted,
-            "repaired": drifted,
-            "repair_detail": {
-                "rows": dropped,
-                "containers": gone_containers,
-                "volumes": gone_volumes,
-                "skipped": skips,
-            } if drifted else None,
-            "repair_incomplete": bool(skips),
-            "origin": "startup",
-        }
+        """Record what startup just cleaned, in the shape the GC loop writes."""
+        self._last_drift = self._drift_summary(
+            checked=time.time(),
+            sandboxes=len(self.store.list()),
+            missing=[{"id": i, "name": names.get(i, i)} for i in dropped],
+            dropped=dropped,
+            gone_containers=gone_containers,
+            gone_volumes=gone_volumes,
+            skips=skips,
+            origin="startup",
+        )
 
     def _reconcile(self, skips: Optional[list[str]] = None) -> list[str]:
         """Drop records whose container no longer exists, clean their volumes.
@@ -517,6 +563,7 @@ class SandboxManager:
         missing: list[dict] = []
         orphans: list[str] = []
         orphan_volumes: list[str] = []
+        unread = 0
         try:
             for record in live.values():
                 try:
@@ -528,6 +575,16 @@ class SandboxManager:
                         "container_id": record["container_id"],
                         "expires_at": record["expires_at"],
                     })
+                except ENGINE_ERRORS:
+                    # 1.9.28: one container the daemon will not answer for used
+                    # to abort the whole read (the ENGINE_ERRORS handler sat
+                    # outside this loop), so a single flaky container turned the
+                    # self-check into a 500 and left the console with no reading
+                    # at all. Count it and keep going -- the sweeps learned the
+                    # same lesson in 1.9.24. A daemon that is really down still
+                    # fails the list calls below, so that case stays a 500.
+                    log.warning("drift: docker will not describe %s", record["id"])
+                    unread += 1
             for container in self.client.containers.list(
                 all=True, filters={"label": f"{MANAGED_LABEL}=true"}
             ):
@@ -546,8 +603,9 @@ class SandboxManager:
             "missing": missing,
             "orphan_containers": sorted(orphans),
             "orphan_volumes": sorted(orphan_volumes),
-            "drifted": bool(missing or orphans or orphan_volumes),
+            "drifted": bool(missing or orphans or orphan_volumes or unread),
             "repaired": False,
+            "unread": unread,
         }
         if repair and report["drifted"]:
             # One snapshot of "who is alive" for the whole repair: the three
@@ -585,29 +643,25 @@ class SandboxManager:
         # what a human needs at 03:00 ("which one is gone?"). Ten is enough to
         # recognise the pattern and small enough to keep the summary SQLite-free
         # and cheap to render.
-        self._last_drift = {
-            "checked_at": report["checked_at"],
-            "sandboxes": report["sandboxes"],
-            "missing": len(missing),
-            "orphan_containers": len(orphans),
-            "orphan_volumes": len(orphan_volumes),
-            "missing_ids": [m["id"] for m in missing[:10]],
-            "missing_names": [m["name"] for m in missing[:10]],
-            "orphan_container_names": sorted(orphans)[:10],
-            "orphan_volume_names": sorted(orphan_volumes)[:10],
-            "drifted": report["drifted"],
-            # 1.9.23: a repair that removed things must survive into the summary,
-            # otherwise the console's "已修复" line can only say "修了", and the
-            # next person to look has no idea a volume went with it.
-            "repaired": report["repaired"],
-            "repair_detail": report.get("repair_detail"),
-            # 1.9.24: a repair that skipped work must not read as done in the
-            # summary the console renders minutes later.
-            "repair_incomplete": report.get("repair_incomplete", False),
-            # 1.9.25: startup seeds this summary too; the console says which one
-            # it is looking at instead of guessing.
-            "origin": "gc",
-        }
+        # 1.9.23/1.9.24: the summary has to carry what the repair removed, what it
+        # skipped, and that it ran at all; 1.9.25 adds who measured it; 1.9.28 adds
+        # how many rows docker would not describe. One builder, so the next field
+        # cannot land in only one of the two producers.
+        detail = report.get("repair_detail") or {}
+        self._last_drift = self._drift_summary(
+            checked=report["checked_at"],
+            sandboxes=report["sandboxes"],
+            missing=missing,
+            orphans=orphans,
+            orphan_volumes=orphan_volumes,
+            dropped=detail.get("rows"),
+            gone_containers=detail.get("containers"),
+            gone_volumes=detail.get("volumes"),
+            skips=detail.get("skipped"),
+            unread=unread,
+            origin="gc",
+            repaired=report["repaired"],
+        )
         return report
 
     def last_drift(self) -> Optional[dict]:
