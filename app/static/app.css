@@ -724,6 +724,18 @@
     text-underline-offset: 2px; cursor: pointer;
   }
   button.tiny.link:hover { color: var(--text); }
+
+  /* 1.9.40: the sandbox a job belongs to, under its kind. One line, ellipsised:
+     a long name must not push the error column around. */
+  .jobs-box {
+    display: block; margin-top: 3px; max-width: 15ch;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  /* A deleted-box label is "deadbeef（已删）" -- 15ch cut the only part that
+     mattered. It is a fixed-length string, so it needs no clamp. */
+  button.tiny.link.jobs-box.gone {
+    color: var(--dim); text-decoration: none; cursor: help; max-width: none;
+  }
   /* The ellipsis belongs to the clipped span now, so the button beside it stays
      reachable inside a 300px column. */
   .stat-table .path-cell { max-width: 300px; overflow: visible; text-overflow: clip; white-space: normal; }

@@ -3033,6 +3033,47 @@
     return cell;
   }
 
+  // 1.9.40: a row used to say "快照 / 失败" and nothing about *which* sandbox --
+  // the only place the name ever appeared was inside the error text, as a tar
+  // path. The job keeps the id it was submitted with, so the row can name that
+  // sandbox and jump straight to it instead of closing this panel and hunting
+  // through the grid.
+  function sidKey(value) {
+    return String(value || "").replace(/-/g, "").toLowerCase();
+  }
+
+  function jobSandboxCell(job) {
+    const sid = job && job.payload ? job.payload.sid : null;
+    if (!sid) return null;  // rows older than the payload column have no id
+    const item = state.list.find((s) => sidKey(s.id) === sidKey(sid)) || null;
+    const link = el("button", "tiny link jobs-box",
+      item ? (item.name || item.id) : String(sid).slice(0, 8) + "（已删）");
+    if (item) {
+      link.title = "打开「" + (item.name || item.id) + "」的文件面板";
+      link.onclick = () => openSandboxFiles(sid);
+    } else {
+      // The record outlives the box: a snapshot of a deleted sandbox is history,
+      // not a door. Say that instead of opening an empty panel.
+      link.classList.add("gone");
+      link.title = "这台沙箱已经被删了，只剩任务记录";
+      link.onclick = () => toast("这个沙箱已经不在了，任务记录还留着", "warn");
+    }
+    return link;
+  }
+
+  function openSandboxFiles(sid) {
+    const item = state.list.find((s) => sidKey(s.id) === sidKey(sid));
+    if (!item) {
+      toast("这个沙箱已经不在了，任务记录还留着", "warn");
+      return;
+    }
+    close("ovJobs");
+    stopJobsTimer();
+    // Let the jobs sheet leave the screen first; two full-screen overlays open at
+    // once means the files panel opens behind the one that is closing.
+    setTimeout(() => openFiles(item), 40);
+  }
+
   async function loadJobs() {
     const table = $("jobsTable");
     beginLoad(table, "正在读任务");
@@ -3077,7 +3118,13 @@
       table.appendChild(head);
       rows.forEach((job, index) => {
         const tr = el("tr", index === 0 ? "row-first" : "");
-        tr.appendChild(el("td", "name", JOB_KINDS[job.kind] || job.kind));
+        const kind = el("td", "name");
+        kind.appendChild(el("span", "", JOB_KINDS[job.kind] || job.kind));
+        // Under the kind, not a sixth column: the ≤640 grid is built for five
+        // cells, and a name is a caption for the row, not a measurement.
+        const box = jobSandboxCell(job);
+        if (box) kind.appendChild(box);
+        tr.appendChild(kind);
         const state = el("td");
         state.appendChild(el("span", "state-tag " + job.state, JOB_STATES[job.state] || job.state));
         if (job.resumed) {
