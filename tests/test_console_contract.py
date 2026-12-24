@@ -93,6 +93,15 @@ def main() -> None:
           str([item.get("busy") for item in items]))
     check("contract: an idle sandbox is not busy",
           record.get("busy") is False, str(record.get("busy")))
+    # 1.9.19: the chip reads `busy_since` to print "执行中 3 分钟". Both extra
+    # fields must be present-and-null on an idle row: `undefined` would make the
+    # console print "执行中 NaN".
+    check("contract: `busy_kind` and `busy_since` are null on an idle row",
+          "busy_kind" in record and record.get("busy_kind") is None and
+          "busy_since" in record and record.get("busy_since") is None,
+          str({k: record.get(k, "<missing>") for k in ("busy", "busy_kind", "busy_since")}))
+    check("contract: every row carries both keys",
+          all("busy_kind" in item and "busy_since" in item for item in items))
 
     # 1.9.5: the same class of bug, second payload. The profile sheet reads
     # `data.<field>` from `/api/sandboxes/{id}/profile`; scan only that function's

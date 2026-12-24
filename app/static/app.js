@@ -303,6 +303,11 @@
     title.onclick = () => renameSandbox(item);
     head.appendChild(title);
     head.appendChild(el("span", "status " + statusClass(item.status), item.status));
+    // Verdict chips get their own row-capable box: with a name, a status and two
+    // chips (1.9.19 added a duration to the busy one) the head ran out of width
+    // and the *name* was the thing that got truncated to "lon...". The box wraps
+    // to a second line instead of squeezing the title.
+    const flags = el("div", "flags");
     // `status: running` cannot say whether the thing inside still answers; the
     // backend patrol (app/health.py) remembers that verdict and the list carries
     // it for free. Only `unhealthy` earns a chip: `starting`/`unknown` are normal
@@ -311,7 +316,7 @@
       const sick = el("span", "chip bad", "健康检查失败");
       sick.title = "容器在跑，但里面的服务没响应（HEALTHCHECK 连续失败）。建议按「建议」里的配额重建一台。";
       sick.onclick = () => openProfile(item);
-      head.appendChild(sick);
+      flags.appendChild(sick);
     }
     // `busy`: this process is running a long call on it — an exec, or a snapshot
     // copy — and the idle sweep is deliberately keeping its hands off (1.9.16).
@@ -319,10 +324,17 @@
     // out, which looks like a bug. Grey, not amber: nothing is wrong, and it
     // clears itself the moment the call returns.
     if (item.busy) {
-      const working = el("span", "chip busy", "执行中");
-      working.title = "这台正在跑长任务（exec 或快照拷贝），空闲巡检不会去停它；任务结束这个标记自己消失。";
-      head.appendChild(working);
+      // "执行中" alone cannot tell eight seconds from forty minutes, and the
+      // difference decides whether the operator waits or goes looking (1.9.19).
+      const spent = busyFor(item.busy_since);
+      const working = el("span", "chip busy", spent ? "执行中 " + spent : "执行中");
+      working.title =
+        "这台正在跑" + busyWhat(item.busy_kind) +
+        (spent ? "（已经 " + spent + "）" : "") +
+        "，空闲巡检不会去停它；任务结束这个标记自己消失。";
+      flags.appendChild(working);
     }
+    if (flags.childElementCount) head.appendChild(flags);
     card.appendChild(head);
     card.appendChild(el("div", "sid", "id " + item.id));
 
@@ -2852,6 +2864,23 @@
     missing: "锚点文件不见了或被写坏，只剩哈希链这一层证据",
     disabled: "SANDBOX_AUDIT_ANCHOR=off，能改库的人可以把整条链重算而不被发现",
   };
+
+  // How long this box has been busy, in the shortest form that still reads:
+  // "40 秒" / "5 分钟" / "1.5 小时". Empty below half a minute — a chip that says
+  // "执行中 2 秒" flickers on every keystroke-sized command and means nothing.
+  function busyFor(since) {
+    if (!since) return "";
+    const seconds = Math.floor(Date.now() / 1000 - since);
+    if (!(seconds >= 30)) return "";
+    if (seconds < 3600) return Math.floor(seconds / 60) + " 分钟";
+    return (seconds / 3600).toFixed(1).replace(/\.0$/, "") + " 小时";
+  }
+
+  function busyWhat(kind) {
+    if (kind === "snapshot") return "快照拷贝";
+    if (kind === "restore") return "快照还原";
+    return "长任务";
+  }
 
   function agoLabel(seconds) {
     if (seconds < 60) return Math.max(1, seconds) + " 秒前";

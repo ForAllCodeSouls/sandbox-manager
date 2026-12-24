@@ -61,6 +61,30 @@ def logic_checks() -> None:
     MANAGER._forget_sandbox("gone")
     check("forgetting a sandbox drops its busy row", "gone" not in MANAGER._busy_until,
           str(MANAGER._busy_until))
+    check("...and its meta row too", "gone" not in MANAGER._busy_meta,
+          str(MANAGER._busy_meta))
+
+    # --------------------------------------------- what it is busy with (1.9.19)
+    started = time.time()
+    MANAGER._busy_mark("meta", 600, "snapshot")
+    info = MANAGER._busy_value("meta")
+    check("busy_value names the kind", info.get("kind") == "snapshot", str(info))
+    check("...and stamps when it started",
+          isinstance(info.get("since"), float) and started - 1 <= info["since"] <= time.time(),
+          str(info))
+    MANAGER._busy_mark("meta", 60)  # a second, shorter call on the same box
+    again = MANAGER._busy_value("meta")
+    check("a second call does not restart the clock", again.get("since") == info.get("since"),
+          f"{again} vs {info}")
+    check("...nor rename the first kind", again.get("kind") == "snapshot", str(again))
+    MANAGER._busy_release("meta")
+    check("release leaves no meta behind", MANAGER._busy_value("meta") == {})
+    check("an idle sandbox has empty busy_value", MANAGER._busy_value("ghost") == {})
+    MANAGER._busy_mark("spent", 5)
+    MANAGER._busy_until["spent"] = time.time() - 1
+    check("a spent mark reports nothing at all", MANAGER._busy_value("spent") == {})
+    check("...and takes its meta row with it", "spent" not in MANAGER._busy_meta,
+          str(MANAGER._busy_meta))
 
 
 def engine_checks(api: TestClient) -> None:
@@ -136,6 +160,15 @@ def engine_checks(api: TestClient) -> None:
               str({k: v.get("busy") for k, v in listed.items()}))
         single = api.get(f"/api/sandboxes/{slow}", headers=AUTH).json()
         check("the single read agrees", single.get("busy") is True, str(single.get("busy")))
+        # 1.9.19: the chip wants to say how long. Kind + start must ride along.
+        check("the row says what it is busy with",
+              listed[slow].get("busy_kind") == "exec", str(listed[slow].get("busy_kind")))
+        check("...and since when",
+              isinstance(listed[slow].get("busy_since"), float),
+              str(listed[slow].get("busy_since")))
+        check("an idle row carries nulls, not zeros",
+              single.get("busy_kind") is not None and
+              all(row.get("busy_since") is None for sid, row in listed.items() if sid != slow))
 
         check("the sweep leaves the executing sandbox alone", MANAGER._idle_sweep() == 0)
         check("...its container is untouched", status(slow) == "running", status(slow))
@@ -153,6 +186,8 @@ def engine_checks(api: TestClient) -> None:
           str(MANAGER._busy_until))
     after = api.get(f"/api/sandboxes/{slow}", headers=AUTH).json()
     check("...and the API stops saying busy", after.get("busy") is False, str(after.get("busy")))
+    check("...with no leftover kind/since",
+          after.get("busy_kind") is None and after.get("busy_since") is None, str(after))
 
     # ------------------------------------------------------------- teardown
     MANAGER._busy_mark(slow, 600)

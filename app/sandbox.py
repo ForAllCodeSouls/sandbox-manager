@@ -282,6 +282,10 @@ class SandboxManager:
         # hands off. A deadline (not a counter) so a call that dies without
         # unwinding frees the sandbox by itself instead of pinning it forever.
         self._busy_until: dict[str, float] = {}
+        # sid -> {"kind": "exec"|"snapshot"|"restore", "since": epoch}. Only for
+        # the UI: "执行中" alone gives no sense of whether a box has been busy
+        # for eight seconds or forty minutes. Same lifetime as _busy_until.
+        self._busy_meta: dict[str, dict] = {}
         self._term_lock = threading.Lock()
         self._prune_lock = threading.Lock()
         # One pull per tag per window: twenty concurrent creates must not turn
@@ -585,22 +589,42 @@ class SandboxManager:
         with self._term_lock:
             return self._terminals.get(sid, 0) > 0
 
-    def _busy_mark(self, sid: str, seconds: float) -> None:
+    def _busy_mark(self, sid: str, seconds: float, kind: str = "exec") -> None:
         """Keep the idle sweep away while a long call works on this sandbox.
 
         `exec_command` only writes `last_activity` *before* the command starts,
         and a snapshot copy only writes it never; both can run longer than
         IDLE_SECONDS. Without this the sweep stops the container in the middle
         of a 40-minute build and the exec comes back 137.
+
+        `kind` is for the card only ("执行中" says nothing about whether it has
+        been eight seconds or forty minutes); it never changes the decision.
         """
-        until = time.time() + max(1.0, float(seconds))
+        now = time.time()
+        until = now + max(1.0, float(seconds))
+        meta = getattr(self, "_busy_meta", None)
         with self._term_lock:
             if until > self._busy_until.get(sid, 0.0):
                 self._busy_until[sid] = until
+            if meta is not None and sid not in meta:
+                # First mark wins: a second, shorter call starting on the same
+                # box must not restart the clock — it has been busy since the
+                # first one began.
+                meta[sid] = {"kind": kind, "since": now}
 
     def _busy_release(self, sid: str) -> None:
         with self._term_lock:
             self._busy_until.pop(sid, None)
+            meta = getattr(self, "_busy_meta", None)
+            if meta is not None:
+                meta.pop(sid, None)
+
+    def _busy_value(self, sid: str, now: Optional[float] = None) -> dict:
+        """What this sandbox is busy with, or {} when it is not busy."""
+        if not self._is_busy(sid, now):
+            return {}
+        meta = getattr(self, "_busy_meta", None) or {}
+        return dict(meta.get(sid) or {})
 
     def _is_busy(self, sid: str, now: Optional[float] = None) -> bool:
         table = getattr(self, "_busy_until", None)
@@ -608,10 +632,17 @@ class SandboxManager:
             return False
         stamp = time.time() if now is None else float(now)
         guard = getattr(self, "_term_lock", None)
+        meta = getattr(self, "_busy_meta", None)
+
+        def _forget():
+            table.pop(sid, None)
+            if meta is not None:
+                meta.pop(sid, None)
+
         if guard is None:  # half-built manager (tests): no readers, no lock
             until = table.get(sid, 0.0)
             if until and until <= stamp:
-                table.pop(sid, None)
+                _forget()
                 return False
             return bool(until)
         with guard:
@@ -621,7 +652,7 @@ class SandboxManager:
             if until <= stamp:
                 # The call never released (thread killed mid-stream, process
                 # restarted): the deadline is spent, drop the row.
-                table.pop(sid, None)
+                _forget()
                 return False
             return True
 
@@ -1073,6 +1104,9 @@ class SandboxManager:
                 private_key=None,
                 command=ssh_command(record["id"], host, int(record["ssh_port"])),
             )
+        # One lookup under a lock: the list is polled every 15s and must not
+        # start inspecting containers just to answer this.
+        busy = self._busy_value(record["id"])
         return SandboxInfo(
             id=record["id"],
             name=record["name"],
@@ -1094,9 +1128,9 @@ class SandboxManager:
             template=record.get("template") or "base",
             labels=_load_labels(record.get("labels_json")),
             note=record.get("note"),
-            # One dict lookup under a lock: the list is polled every 15s and must
-            # not start inspecting containers just to answer this.
-            busy=self._is_busy(record["id"]),
+            busy=bool(busy),
+            busy_kind=busy.get("kind") if busy else None,
+            busy_since=busy.get("since") if busy else None,
         )
 
     def public_info(self, record: dict) -> SandboxPublic:
@@ -1715,6 +1749,9 @@ class SandboxManager:
         # A half-built manager (tests, older pickle) may not carry the busy
         # table at all; same defensive read as `_snap_locks` below.
         busy = getattr(self, "_busy_until", None)
+        meta = getattr(self, "_busy_meta", None)
+        if meta is not None:
+            meta.pop(sid, None)
         if busy is not None:
             guard = getattr(self, "_term_lock", None)
             if guard is None:
@@ -2156,7 +2193,7 @@ class SandboxManager:
         lock = self._snapshot_slot(sid)
         # A multi-GB volume copy can outlive IDLE_SECONDS; the deadline is only
         # a safety net for a crash, the finally below is the real release.
-        self._busy_mark(sid, 3600)
+        self._busy_mark(sid, 3600, "snapshot")
         try:
             row = snapshots.create(self.client, record, label, self_id=self._self_id())
         except snapshots.SnapshotError as exc:
@@ -2374,7 +2411,7 @@ class SandboxManager:
         if snap["sandbox_id"] != sid:
             raise SandboxError("snapshot belongs to a different sandbox", 400)
         lock = self._snapshot_slot(sid)
-        self._busy_mark(sid, 3600)
+        self._busy_mark(sid, 3600, "restore")
         try:
             snapshots.restore(self.client, record, snap, self_id=self._self_id())
         except snapshots.SnapshotError as exc:

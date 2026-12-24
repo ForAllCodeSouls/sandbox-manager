@@ -96,6 +96,15 @@ curl -s -H "X-API-Key: $KEY" http://127.0.0.1:55221/api/sandboxes/$SID/profile |
 - **置信度**：`high` = ≥20 个样本且窗口 ≥10 分钟；`medium` = ≥8 个样本；不足 3 个样本直接 `source: "default"`。
 - **`min_samples`**（1.9.2 起）：按实测给数所需的样本门槛（当前 3，常量在 `app/profile.py`）。控制台用它算「还差几次采样」，所以这个数改了以后网页会自动跟上，不会永远说「再采 1 次」。
 - **`busy`**（1.9.17 起）：`GET /api/sandboxes` 与 `GET /api/sandboxes/{id}` 的每一行都带一个布尔值，表示**本进程正在这台沙箱上跑长任务**（一次 `exec`，或一次快照/还原拷贝）。`status: running` 说的是容器起来没起来，`busy` 说的是有没有人在用它。它只有一次带锁的 dict 查询，不 inspect 任何容器，所以列表 15 秒一轮也不会变贵；`exec` 进来时盖上 `timeout + 15` 秒的到期时间，跑完立刻放行，快照/还原在 `finally` 里放行。控制台据此在卡片头部挂一枚灰色「执行中」芯片——没有它，用户能看到的唯一证据是「这台死活不被空闲回收」，看起来像 bug。该字段**不持久化**：管理器重启后一律为 `false`，重启本来就断了这些长任务的连接，没有保活的必要；CLI 的 `list` 也不打印它。
+
+  **1.9.19 补两枚只给界面看的字段**，同一个对象上：
+
+  | 字段 | 类型 | 含义 |
+  | --- | --- | --- |
+  | `busy_kind` | `"exec"` / `"snapshot"` / `"restore"` / `null` | 正在跑的是命令、快照拷贝，还是还原 |
+  | `busy_since` | 浮点秒（Unix 时间）/ `null` | 这次「忙」是从哪一刻开始的 |
+
+  两个字段**只在 `busy: true` 时有值**，闲置一律 `null`（不是 `0`、不是缺键：控制台拿 `busy_since` 直接算差值，`undefined` 会打印出「执行中 NaN」）。它们只影响提示文案——卡片挂「执行中」，超过 30 秒后再补上时长（`执行中 5 分钟`），鼠标停上去说清是哪一类任务；`busy` 本身仍是唯一的判断依据，`_idle_sweep` 和 `collect_garbage` 都不看这两个字段。同样**不持久化**，也不进 CLI。
 - **`status` / `health` / `ttl_remaining` / `permanent`**（1.9.5 起）：这台沙箱**现在**的状态。`health` 是镜像 HEALTHCHECK 的结论（`healthy` / `unhealthy` / `starting` / `unknown`，没跑起来时为 `null`）——`status` 只说容器在跑，说不了里面的 sshd 还答不答应。取这几个字段要一次 `inspect`，所以只在这个「要不要重建」的接口上做，不进任何轮询。
 - **控制台怎么比**（1.9.3 起）：弹窗把建议和**当前沙箱**对齐成三行差值——CPU 和内存比的是创建时的配额，存活比的是 `ttl_remaining`（记录里只有「还剩多久」，没有原始 TTL；`permanent` 的沙箱不显示这一行）。任一字段缺失或不可解析时该行直接不出现，`fmtDelta` 不会把 NaN 说成「持平」。
 - **CLI 怎么看**：`sandboxctl.py profile <id>` 会先读 `GET /api/sandboxes/{id}` 拿当前配额，再读 `/profile`，然后打印 `now` / `suggested` / `delta` 三行（`delta` 形如 `cpu +2  memory -256MiB  ttl 0`，永久沙箱是 `ttl n/a`）；`--json` 只输出 `/profile` 的原始 JSON，不多打一行人读的字。

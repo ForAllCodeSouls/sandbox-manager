@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.18", 'version="1.9.18"' in MAIN and '"version": "1.9.18"' in MAIN)
+check("main.py reports 1.9.19", 'version="1.9.19"' in MAIN and '"version": "1.9.19"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.18"}, str(sorted(_versions)))
-check("index.html pins ?v=202 on both assets",
-      "app.css?v=202" in HTML and "app.js?v=202" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.19"}, str(sorted(_versions)))
+check("index.html pins ?v=203 on both assets",
+      "app.css?v=203" in HTML and "app.js?v=203" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=201", "?v=200", "?v=199", "?v=197", "?v=196")))
+      all(v not in HTML for v in ("?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -227,7 +227,7 @@ check("the stale line says how old the anchor is and why it matters",
 # 1.9.17: the busy chip. 1.9.16 made the sweep skip a working sandbox, which from
 # the outside looks like "this one refuses to idle out" — a bug. The label is the
 # whole fix, so pin all three seams: the field, the chip, and the honest tooltip.
-check("the card renders a chip for `busy`", 'el("span", "chip busy", "执行中")' in JS)
+check("the card renders a chip for `busy`", '"chip busy"' in JS and "执行中" in JS)
 check("the chip keyed off the API field, not a timer",
       "if (item.busy) {" in JS)
 check("the tooltip explains who is being protected",
@@ -235,6 +235,22 @@ check("the tooltip explains who is being protected",
 check("the busy chip is neutral, not a warning", ".chip.busy {" in CSS)
 check("...and it uses the dim token, not amber",
       re.search(r"\.chip\.busy \{[^}]*var\(--dim\)", CSS) is not None)
+
+# 1.9.19: "执行中" alone cannot tell eight seconds from forty minutes, and that
+# difference decides whether the operator waits or goes looking. The server sends
+# `busy_kind` + `busy_since`; the chip appends the elapsed time and the tooltip
+# names the operation.
+check("the chip appends elapsed time", "busyFor(item.busy_since)" in JS)
+check("...below half a minute it stays quiet", "if (!(seconds >= 30)) return \"\";" in JS)
+check("the tooltip names the operation", "busyWhat(item.busy_kind)" in JS)
+check("...and knows all three kinds",
+      all(k in JS for k in ('"snapshot") return "快照拷贝"', '"restore") return "快照还原"')))
+# The duration made the head one chip wider than a 390px card can hold, and the
+# thing that gave way was the *name* (ellipsised to "lon..."). Verdict chips now
+# live in their own wrapping box, and the title has a floor.
+check("verdict chips sit in their own box", 'el("div", "flags")' in JS)
+check("...and the name cannot be squeezed to nothing", "min-width: 12ch;" in CSS)
+check("...which lets the head wrap", re.search(r"\.card-head \{[^}]*flex-wrap: wrap", CSS) is not None)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)

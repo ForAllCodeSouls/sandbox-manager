@@ -145,6 +145,12 @@ class SandboxInfo(BaseModel):
     # snapshot copy). `status: running` means the container is up; `busy` means
     # something is *using* it, so the idle sweep is keeping its hands off.
     busy: bool = False
+    # What it is busy with, for the card only: "exec" | "snapshot" | "restore".
+    # `busy` still answers the only question that matters (keep your hands off);
+    # these two just let the UI say "执行中 3 分钟" instead of a bare chip.
+    # Both None when not busy, and both go away with the call — nothing is stored.
+    busy_kind: Optional[str] = None
+    busy_since: Optional[float] = None
     # operator bookkeeping: free-form key/value labels + a one-line note, kept in
     # the database only (docker labels are frozen at container creation).
     labels: dict = Field(default_factory=dict)
