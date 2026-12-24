@@ -514,6 +514,17 @@
   }
   .empty-box p { margin: 0; font-size: 13px; color: var(--muted); }
   .empty-box span { font-size: 12px; color: var(--dim); max-width: 46ch; line-height: 1.5; }
+  /* 1.9.31: a waiting panel is not an empty one -- solid border, dim text, and a
+     small ring so slow docker calls look like work instead of a dead page. */
+  .empty-box.loading { border-style: solid; border-color: var(--line); }
+  .empty-box.loading p { color: var(--dim); }
+  .empty-box.loading p::before {
+    content: ""; display: inline-block; vertical-align: -1px; margin-right: 8px;
+    width: 11px; height: 11px; border-radius: 50%;
+    border: 2px solid var(--line-strong); border-top-color: var(--cyan);
+    animation: spin .7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg) } }
   .empty-box.err { border-color: rgba(248,113,113,0.35); }
   .empty-box.err p { color: #ffc0c0; }
   .ftable thead th {
@@ -750,6 +761,7 @@
   /* Honour the OS setting: the console animates a lot of small things, and
      none of them are load-bearing. */
   @media (prefers-reduced-motion: reduce) {
+  .empty-box.loading p::before { animation: none; border-top-color: var(--line-strong); }
     *, *::before, *::after {
       animation-duration: 0.001ms !important;
       animation-iteration-count: 1 !important;

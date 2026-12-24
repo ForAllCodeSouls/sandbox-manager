@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.30", 'version="1.9.30"' in MAIN and '"version": "1.9.30"' in MAIN)
+check("main.py reports 1.9.31", 'version="1.9.31"' in MAIN and '"version": "1.9.31"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.30"}, str(sorted(_versions)))
-check("index.html pins ?v=211 on both assets",
-      "app.css?v=211" in HTML and "app.js?v=211" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.31"}, str(sorted(_versions)))
+check("index.html pins ?v=212 on both assets",
+      "app.css?v=212" in HTML and "app.js?v=212" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=210", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=211", "?v=210", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -263,6 +263,14 @@ check("a red toast stays long enough to read",
       'kind === "err" ? 6000' in JS and "hold - 400" in JS)
 check("warnings are amber, not silent",
       ".toast.warn" in CSS and "var(--amber)" in CSS)
+# 1.9.31: a slow panel says it is loading, and only when it has nothing to keep.
+check("a waiting panel says so", "function loadingBox(" in JS and "function beginLoad(" in JS
+      and ".empty-box.loading" in CSS and "animation: spin" in CSS)
+check("...but a refresh does not blink the rows it already has",
+      "if (!container.firstElementChild) container.replaceChildren(loadingBox(" in JS)
+check("...and the ring stops for prefers-reduced-motion",
+      ".empty-box.loading p::before { animation: none;" in CSS)
+
 check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in JS
       and 'await askConfirm(' in JS)
 
