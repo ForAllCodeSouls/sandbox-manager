@@ -113,6 +113,9 @@ jobs:
       - name: Forget (per-sandbox tables are reclaimed on delete)
         run: python3 tests/test_forget.py
 
+      - name: Proxy budget (the throttle table is capped)
+        run: python3 tests/test_proxy_budget.py
+
       - name: Console wiring (static sheet, prefill, version anchors)
         run: python3 tests/test_console_profile.py
 
