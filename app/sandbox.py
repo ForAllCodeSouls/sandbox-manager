@@ -30,7 +30,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Collection, Optional
 
-from . import auth, config, dockercompat, harden, notify, snapshots, terminal, update
+from . import (
+    auth,
+    config,
+    dockercompat,
+    harden,
+    notify,
+    profile,
+    snapshots,
+    terminal,
+    update,
+)
 from .models import CreateSandboxRequest, SandboxInfo, SandboxPublic, SshInfo
 from .store import Store
 
@@ -1614,6 +1624,9 @@ class SandboxManager:
         """
         leftover: list[str] = []
         self._invalidate_status()
+        # A peak table entry describes a container that is about to stop
+        # existing; keeping it would hand a new sandbox the old one's numbers.
+        profile.forget(record.get("id", ""))
         # Snapshot locks are keyed by sandbox id; a months-old manager would
         # otherwise keep one dead lock object per sandbox ever created.
         locks = getattr(self, "_snap_locks", None)

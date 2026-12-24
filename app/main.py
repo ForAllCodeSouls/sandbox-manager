@@ -49,7 +49,19 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import auth, config, history, jobs, logbuf, metrics, notify, oidc, terminal, tlsutil
+from . import (
+    auth,
+    config,
+    history,
+    jobs,
+    logbuf,
+    metrics,
+    notify,
+    oidc,
+    profile,
+    terminal,
+    tlsutil,
+)
 from .auth import (
     Principal,
     authenticate_token,
@@ -144,7 +156,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.8.8",
+    version="1.8.9",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -573,7 +585,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.8.8",
+        "version": "1.8.9",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -876,7 +888,34 @@ def renew_sandbox(sid: str, req: RenewRequest, request: Request) -> SandboxInfo:
 
 @app.get("/api/sandboxes/{sid}/stats", dependencies=[Depends(require_read)])
 def sandbox_stats(sid: str) -> dict:
-    return manager.stats(sid)
+    data = manager.stats(sid)
+    # Every look at stats is also a sample for the sizing hint below. Cheap: the
+    # peak table is one dict, and the caller already paid for the stats call.
+    profile.observe(sid, data)
+    return data
+
+
+@app.get("/api/sandboxes/{sid}/profile", dependencies=[Depends(require_read)])
+def sandbox_profile(sid: str) -> dict:
+    """What this sandbox actually used, and what we would pick if rebuilt.
+
+    Nothing here changes the running container: it answers "if I create this
+    again today, what should I ask for". A cold manager (or a sandbox that was
+    never polled) answers with the configured defaults and says so.
+    """
+    record = manager._must_get(sid)
+    entry = profile.peaks(sid)
+    suggestion = profile.recommend(
+        entry,
+        default_cpus=float(record["cpus"]),
+        default_memory=str(record["memory"]),
+        default_ttl=int(config.DEFAULT_TTL),
+    )
+    return {
+        "sandbox": sid,
+        "name": record.get("name"),
+        **suggestion,
+    }
 
 
 @app.post(

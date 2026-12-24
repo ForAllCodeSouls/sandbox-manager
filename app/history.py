@@ -29,7 +29,7 @@ try:  # POSIX only; on Windows the two cpu/rss fields stay null
 except ImportError:  # pragma: no cover - exercised on Windows
     resource = None  # type: ignore[assignment]
 
-from . import config, jobs
+from . import config, jobs, profile
 
 log = logging.getLogger("sandbox.history")
 
@@ -172,6 +172,14 @@ def _loop() -> None:
             sample()
         except Exception:  # noqa: BLE001 - the sampler outlives its mistakes
             log.debug("sample failed", exc_info=True)
+        # One sandbox per tick feeds the sizing hint (app/profile.py). One
+        # `docker stats` per interval regardless of how many sandboxes exist;
+        # the ring above is node-wide and cannot answer "was this sandbox too
+        # big or too small".
+        try:
+            profile.poll(_MANAGER)
+        except Exception:  # noqa: BLE001 - a hint is never worth a loop death
+            log.debug("profile poll failed", exc_info=True)
         _STOP.wait(max(5, int(config.HISTORY_INTERVAL)))
 
 

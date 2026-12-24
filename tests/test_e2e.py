@@ -656,6 +656,26 @@ def main() -> None:
     check("stats report memory without cache",
           body["memory_bytes"] == 512 * 1024 * 1024, str(body.get("memory_bytes")))
     check("stats report pids", body["pids"] == 7)
+    # 12b. sizing hint (1.8.9): the stats call above is also a sample ---------
+    r = api.get(f"/api/sandboxes/{msid}/profile", headers=AUTH)
+    hint = r.json()
+    check("profile answers for a live sandbox", r.status_code == 200, r.text)
+    check("two stats calls are two samples",
+          hint.get("sample_count") == 2, hint.get("sample_count"))
+    check("the hint reports the peak it saw, not the request",
+          (hint.get("peaks") or {}).get("memory_mib") == 512.0, hint.get("peaks"))
+    check("the hint is marked as low confidence this early",
+          hint.get("confidence") in {"low", "none"}, hint.get("confidence"))
+    check("a low-confidence hint still returns a usable quota",
+          set((hint.get("recommended") or {})) == {"cpus", "memory", "ttl"}, hint.get("recommended"))
+    live = api.get(f"/api/sandboxes/{msid}", headers=AUTH).json()
+    check("the hint never mutates the sandbox",
+          live["memory"] == body["memory_requested"] and live["cpus"] == body["cpus_requested"],
+          (live.get("memory"), body.get("memory_requested")))
+
+    r = api.get("/api/sandboxes/sbx-nope/profile", headers=AUTH)
+    check("profile on an unknown sandbox is 404", r.status_code == 404, r.text)
+
     r = api.get("/api/host", headers=AUTH)
     check("host stats answer", r.status_code == 200 and "host_cpus" in r.json(), r.text)
 

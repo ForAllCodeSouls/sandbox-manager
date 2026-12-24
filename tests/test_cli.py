@@ -231,7 +231,21 @@ def main() -> None:
           (code == 0) == ("docker ok" in out) and (code == 3) == ("unreachable" in out),
           f"code={code} out={out!r}")
 
-    # 11. usage errors are still caught by argparse --------------------------
+    # 11. profile: peaks + the create-shaped suggestion ----------------------
+    code, out, err, calls = run(["profile", alpha["id"]], api)
+    check("cli: profile hits the per-sandbox endpoint",
+          calls[-1][0] == "GET" and calls[-1][1] == f"/api/sandboxes/{alpha['id']}/profile",
+          str(calls[-1]))
+    check("cli: profile says where the numbers came from",
+          code == 0 and "source" in out and "confidence" in out, out + err)
+    check("cli: profile prints a suggested quota line",
+          "suggested" in out and "cpu" in out, out + err)
+
+    code, out, err, _ = run(["profile", alpha["id"], "--json"], api)
+    check("cli: profile --json is machine readable",
+          code == 0 and '"recommended"' in out, out + err)
+
+    # 12. usage errors are still caught by argparse --------------------------
     code, out, err, _ = run(["snapshot"], api)
     check("cli: `snapshot` alone exits non-zero", code != 0, out + err)
 
