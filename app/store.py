@@ -1084,6 +1084,22 @@ class Store:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def set_snapshot_digest(self, snap_id: str, digest: str) -> bool:
+        """Backfill a digest, but never overwrite one that is already there.
+
+        The WHERE clause is the safety: a row that gained a digest while the hash
+        was being computed (a re-snapshot under the same id is impossible, but a
+        concurrent backfill is not) keeps the first answer. Returning False lets
+        the caller report "already sealed" instead of guessing.
+        """
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE snapshots SET sha256 = ? WHERE id = ? AND (sha256 IS NULL OR sha256 = '')",
+                (digest, snap_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
     def drop_snapshot(self, snap_id: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM snapshots WHERE id = ?", (snap_id,))
