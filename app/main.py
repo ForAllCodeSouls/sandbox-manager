@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.49",
+    version="1.9.50",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -627,7 +627,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.49",
+        "version": "1.9.50",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -752,7 +752,9 @@ def api_audit(limit: int = Query(default=100, ge=1, le=500),
               req: Optional[str] = None, since: Optional[int] = None,
               until: Optional[int] = None,
               status: Optional[str] = Query(default=None, description="404 or 4xx"),
-              method: Optional[str] = Query(default=None, description="GET / PUT / POST")) -> dict:
+              method: Optional[str] = Query(default=None, description="GET / PUT / POST"),
+              key: Optional[str] = Query(default=None, max_length=64,
+                                         description="api_keys.id, exact")) -> dict:
     """Recent API calls, newest first, one page at a time.
 
     The console's audit panel filters by actor, request id, time window and class
@@ -760,12 +762,17 @@ def api_audit(limit: int = Query(default=100, ge=1, le=500),
     throw 480 of them away. 1.9.35: `offset` walks older rows and `total` says how
     many the filter matches, so the panel can page instead of stopping at the
     newest hundred and calling that the trail.
+
+    1.9.50: `key` narrows by `api_keys.id` instead of by label. Two keys may share
+    a label (one revoked, one reissued), and 1.9.47's "记录" door sent the label --
+    so clicking one key's trail showed the other key's calls too, and nothing on
+    screen said so. `key` and `actor` are separate conditions and can be combined.
     """
     try:
         rows = manager.store.audit_tail(limit, actor, req, since=since, until=until,
-                                        status=status, offset=offset, method=method)
+                                        status=status, offset=offset, method=method, key=key)
         total = manager.store.audit_count(actor, req, since=since, until=until, status=status,
-                                          method=method)
+                                          method=method, key=key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _label_audit_sandboxes(rows)
@@ -1646,6 +1653,7 @@ def audit_export(
     req: Optional[str] = None,
     status: Optional[str] = Query(default=None, description="404 or 4xx"),
     method: Optional[str] = Query(default=None, description="GET / PUT / POST"),
+    key: Optional[str] = Query(default=None, max_length=64, description="api_keys.id, exact"),
     limit: int = Query(default=50000, ge=1, le=100000),
 ) -> Response:
     if status:
@@ -1655,15 +1663,15 @@ def audit_export(
             status_bounds(status)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    # 1.9.49: an export that stops at `limit` used to look exactly like a complete
+    # 1.9.50: an export that stops at `limit` used to look exactly like a complete
     # one -- the file simply ended. Say how many rows the filter matches and what
     # the cap was, so the console can tell "10,000" from "10,000 of 84,120".
     matched = manager.store.audit_count(actor, req, since=since, until=until,
-                                        status=status, method=method)
+                                        status=status, method=method, key=key)
     if format == "json":
         rows = manager.store.audit_range(
             since=since, until=until, actor=actor, limit=limit, req=req, status=status,
-            method=method,
+            method=method, key=key,
         )
         return JSONResponse({"items": _label_audit_sandboxes(rows),
                              "count": len(rows), "total": matched, "limit": limit})
@@ -1688,7 +1696,7 @@ def audit_export(
         buffer.truncate(0)
         emitted = 0
         for row in manager.store.audit_iter(since=since, until=until, actor=actor, status=status,
-                                            req=req, method=method):
+                                            req=req, method=method, key=key):
             writer.writerow(_safe(row))
             yield buffer.getvalue().encode()
             buffer.seek(0)

@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=230" />
+<link rel="stylesheet" href="/static/app.css?v=231" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -577,6 +577,10 @@
         <button id="btnAuditVerify" class="ghost">校验哈希链</button>
         <button id="btnAuditCsv" class="ghost">导出 CSV</button>
       </div>
+      <div class="key-pin" id="auditKeyPin" hidden>
+        <span class="hint">正在只看这一把 key：<b id="auditKeyLabel"></b></span>
+        <button id="btnAuditKeyClear" class="tiny">放掉</button>
+      </div>
       <div class="hint" id="auditVerdict"></div>
       <div class="hint" id="auditAnchorLine" hidden></div>
       <div class="stat-table" id="auditTable" style="margin-top:10px"></div>
@@ -609,7 +613,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=230"></script>
+<script defer src="/static/app.js?v=231"></script>
 </body>
 </html>
 

@@ -79,12 +79,15 @@ def main() -> None:
 
     js = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
     check("there is one jump and both panels call it",
-          "function auditForActor(label)" in js and js.count("auditForActor(row.label)") == 2)
+          # 1.9.50: the jump now carries the key id as well as the label.
+          "function auditForActor(label, keyId)" in js
+          and "auditForActor(row.label, row.id)" in js
+          and "auditForActor(row.label, row.key_id)" in js)
     check("the jump leaves the audit tab, not the key dialog, on screen",
           'close("ovKeys");' in js and "openAudit();" in js)
     check("the key panel offers it on every row, bootstrap included",
-          js.index("auditForActor(row.label)") < js.index('if (!row.bootstrap) {')
-          if "auditForActor(row.label)" in js else False)
+          js.index("auditForActor(row.label, row.id)") < js.index('if (!row.bootstrap) {')
+          if "auditForActor(row.label, row.id)" in js else False)
 
     print(f"\n{len(PASSED)} checks passed")
 

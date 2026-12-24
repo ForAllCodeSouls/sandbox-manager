@@ -538,6 +538,17 @@
   /* 1.9.48: an empty panel may now carry a way out. 32px keeps it a real target
      on a phone without making the card taller on a desktop. */
   .empty-box button { margin-top: 6px; min-height: 32px; }
+  /* 1.9.50: a filter with no input of its own ("this key's rows") needs a chip
+     that says it is on -- otherwise the panel is narrower than it looks and
+     nothing on screen explains why. */
+  .key-pin {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-top: 8px; padding: 6px 10px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--inset);
+  }
+  .key-pin .hint { margin: 0; }
+  .key-pin b { color: var(--cyan); font-weight: 600; }
+  .key-pin button { margin-left: auto; min-height: 30px; }
   /* 1.9.31: a waiting panel is not an empty one -- solid border, dim text, and a
      small ring so slow docker calls look like work instead of a dead page. */
   .empty-box.loading { border-style: solid; border-color: var(--line); }

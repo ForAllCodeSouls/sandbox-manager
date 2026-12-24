@@ -1806,8 +1806,9 @@
         // below 640px, and loose children there would land in the label column.
         const box = el("div", "key-ops");
         const trail = el("button", "tiny link", "记录");
-        trail.title = "到审计里只看 " + row.label + " 的调用";
-        trail.onclick = () => auditForActor(row.label);
+        // 1.9.50: this row is one key, so this door leads to one key's calls.
+        trail.title = "到审计里只看 " + row.label + " 这一把 key 的调用";
+        trail.onclick = () => auditForActor(row.label, row.id);
         box.appendChild(trail);
         if (!row.bootstrap) {
           const del = el("button", "tiny danger", "吊销");
@@ -3246,8 +3247,11 @@
   // is part of the export: see auditFilterQuery().
   // `status` holds a class (4xx) or an exact code (404): the server accepts both
   // through status_bounds(), and 1.9.46 lets the status chip set the latter.
+  // 1.9.50: `key` is an `api_keys.id`, which is not something the user types --
+  // it arrives by clicking a key's 记录, and it is shown as a chip (keyLabel is
+  // what that chip says) because a filter you cannot see is one you cannot undo.
   const auditView = { actor: "", status: "", req: "", method: "", since: null, limit: 100,
-                      offset: 0, mode: "rows" };
+                      offset: 0, mode: "rows", key: "", keyLabel: "" };
 
   // Only the narrowing conditions. /api/audit/export takes the same filters but
   // not the page, and it used to be handed the whole auditQuery(): "导出 CSV"
@@ -3256,6 +3260,7 @@
   function auditFilterQuery() {
     const parts = [];
     if (auditView.actor) parts.push("actor=" + encodeURIComponent(auditView.actor));
+    if (auditView.key) parts.push("key=" + encodeURIComponent(auditView.key));
     if (auditView.req) parts.push("req=" + encodeURIComponent(auditView.req));
     if (auditView.status) parts.push("status=" + encodeURIComponent(auditView.status));
     if (auditView.method) parts.push("method=" + encodeURIComponent(auditView.method));
@@ -3290,7 +3295,15 @@
   }
 
   function readAuditFilters() {
-    auditView.actor = $("auditActor").value.trim();
+    const typed = $("auditActor").value.trim();
+    // 1.9.50: the keyed filter has no input of its own -- the actor box doubles
+    // as its display. If the box no longer names that key, the user has taken
+    // over the question by hand, so the invisible condition goes away instead of
+    // silently narrowing their search.
+    if (auditView.key && typed !== auditView.keyLabel) setAuditKey("", "");
+    // A pinned key answers for the label already; sending both would let a
+    // rename hide the rows written before it.
+    auditView.actor = auditView.key ? "" : typed;
     auditView.req = $("auditReq").value.trim();
     auditView.status = $("auditStatus").value;
     const windowSeconds = parseInt($("auditWindow").value || "0", 10);
@@ -3298,6 +3311,18 @@
     // New filters mean a new result set: page 4 of the old one addresses rows
     // that are no longer in it.
     auditView.offset = 0;
+  }
+
+  // 1.9.50: one chip, one meaning -- "these rows are this key's, not this label's".
+  // Two keys can both be called ci-bot (one revoked, one reissued), and a label
+  // filter then answers for both without saying so.
+  function setAuditKey(id, label) {
+    auditView.key = String(id || "");
+    auditView.keyLabel = String(label || "");
+    const pin = $("auditKeyPin");
+    if (!pin) return;
+    pin.hidden = !auditView.key;
+    if (auditView.key) $("auditKeyLabel").textContent = auditView.keyLabel;
   }
 
   // 1.9.48: an empty panel is a dead end when the reason is a filter the user
@@ -3308,7 +3333,10 @@
   function auditInForce() {
     const names = [];
     if (auditView.mode !== "usage") {
-      if (auditView.actor) names.push("操作人 " + auditView.actor);
+      // A keyed filter already implies the label, so naming both would read as
+      // two conditions where there is one.
+      if (auditView.key) names.push("密钥 " + auditView.keyLabel);
+      else if (auditView.actor) names.push("操作人 " + auditView.actor);
       if (auditView.req) names.push("请求号 " + auditView.req);
       if (auditView.status) names.push("状态 " + auditView.status);
       if (auditView.method) names.push("方法 " + auditView.method);
@@ -3326,6 +3354,7 @@
     pinAuditCode("");
     $("auditStatus").value = "";
     $("auditWindow").value = "";
+    setAuditKey("", "");
     // method has no box of its own -- it is set by clicking the verb in a row,
     // and the reload puts every chip back to aria-pressed="false".
     auditView.method = "";
@@ -3419,14 +3448,27 @@
         const who = el("td", "name");
         if (row.actor) {
           const by = el("button", "tiny link audit-actor", row.actor);
-          const on = auditView.actor === row.actor;
-          by.title = on ? "取消只看「" + row.actor + "」" : "只看「" + row.actor + "」的调用";
+          // 1.9.50: the row knows its own `key_id`, so "this row's caller" can
+          // mean this key rather than every key that ever used this label.
+          const on = row.key_id
+            ? auditView.key === row.key_id
+            : !auditView.key && auditView.actor === row.actor;
+          by.title = on ? "取消只看「" + row.actor + "」"
+            : (row.key_id ? "只看「" + row.actor + "」这一把 key 的调用"
+                          : "只看「" + row.actor + "」的调用");
           by.setAttribute("aria-pressed", on ? "true" : "false");
           by.onclick = () => {
-            const next = auditView.actor === row.actor ? "" : row.actor;
-            $("auditActor").value = next;
-            readAuditFilters();
-            toast(next ? "只看「" + next + "」的调用" : "已取消按操作人筛选", next ? "ok" : "warn");
+            if (on) {
+              $("auditActor").value = "";
+              setAuditKey("", "");
+              auditView.actor = "";
+              readAuditFilters();
+              toast("已取消按操作人筛选", "warn");
+            } else {
+              auditNarrow(row.actor, row.key_id);
+              toast(row.key_id ? "只看「" + row.actor + "」这一把 key 的调用"
+                               : "只看「" + row.actor + "」的调用", "ok");
+            }
             loadAudit();
           };
           who.appendChild(by);
@@ -3769,8 +3811,11 @@
         // the door to "which calls". It reads as text, not a button, because a
         // second underlined word beside every key would be noise.
         const who = el("button", "tiny link audit-actor", row.label);
-        who.title = "到审计里只看 " + row.label + " 的调用";
-        who.onclick = () => auditForActor(row.label);
+        // 1.9.50: usage is grouped by `key_id` already, so the door it opens must
+        // be that key's rows -- two keys can share one label.
+        who.title = row.key_id ? "到审计里只看 " + row.label + " 这一把 key 的调用"
+                               : "到审计里只看 " + row.label + " 的调用";
+        who.onclick = () => auditForActor(row.label, row.key_id);
         name.appendChild(who);
         if (row.prefix) name.appendChild(el("span", "chip", row.prefix + "…"));
         if (row.source === "actor") name.appendChild(el("span", "chip", "无密钥"));
@@ -3805,17 +3850,31 @@
   // filter boxes, put the panel in rows mode, and let it do the loading. The
   // boxes are written too, not just `auditView`, because a filter the user
   // cannot see is a filter they cannot undo.
-  function auditForActor(label) {
+  // 1.9.50: a label is not an identity. `keyId` is the row in `api_keys`, so the
+  // panel can ask for "this key's calls" instead of "everything that ever called
+  // itself ci-bot". Without it (a deleted key, an OIDC session, bootstrap) the
+  // label is all there is, and that is said out loud in the toast.
+  function auditNarrow(label, keyId) {
+    const name = String(label || "").trim();
+    const id = String(keyId || "").trim();
+    $("auditActor").value = name;
+    setAuditKey(id, name);
+    // With the key pinned the label stays as the chip's caption, not as a second
+    // condition: a renamed key's older rows still say the old label, and
+    // `actor =` would quietly drop them.
+    auditView.actor = id ? "" : name;
+    auditView.offset = 0;
+  }
+
+  function auditForActor(label, keyId) {
     const name = String(label || "").trim();
     if (!name) return;
     close("ovKeys");
-    auditView.actor = name;
     auditView.req = "";
     auditView.status = "";
     auditView.since = null;
     auditView.mode = "rows";
-    auditView.offset = 0;
-    $("auditActor").value = name;
+    auditNarrow(name, keyId);
     $("auditReq").value = "";
     pinAuditCode("");
     $("auditStatus").value = "";
@@ -3823,7 +3882,9 @@
     // last used this morning would show an empty panel under "近 1 小时".
     $("auditWindow").value = "";
     openAudit();
-    toast("只看 " + name + " 的调用", "ok");
+    toast(String(keyId || "").trim()
+      ? "只看「" + name + "」这一把 key 的调用"
+      : "只看 " + name + " 的调用（这个名字下没有 key 记录）", "ok");
   }
 
   $("btnAudit").onclick = openAudit;
@@ -3834,6 +3895,16 @@
     if (btn) setAuditMode(btn.dataset.mode);
   };
   $("btnAuditVerify").onclick = verifyAuditChain;
+  // 1.9.50: the keyed filter has no box of its own, so it gets a chip that says
+  // what is in force and a way to drop it.
+  $("btnAuditKeyClear").onclick = () => {
+    setAuditKey("", "");
+    $("auditActor").value = "";
+    auditView.actor = "";
+    auditView.offset = 0;
+    toast("已取消按密钥筛选", "warn");
+    loadAudit();
+  };
   // Pass the button explicitly: an `onclick = handler` call hands over a
   // MouseEvent, and withBusy would then hold the event instead of the button.
   $("btnAuditCsv").onclick = () => exportAuditCsv($("btnAuditCsv"));
