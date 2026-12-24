@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
@@ -172,6 +173,22 @@ CREATE TABLE IF NOT EXISTS jobs (
 """
 
 
+def _anchor_path_for(db_path: str) -> str:
+    """Where the audit anchor lives; an empty string means "do not write one".
+
+    Default is `audit.anchor` next to the database, which keeps the whole
+    feature inside the volume the operator already backs up. `off` / `none` /
+    `0` disable it; anything else is taken as a literal path.
+    """
+    value = (config.AUDIT_ANCHOR or "").strip()
+    low = value.lower()
+    if low in ("off", "none", "no", "0", "false"):
+        return ""
+    if low in ("", "on", "yes", "1", "true"):
+        return os.path.join(os.path.dirname(db_path) or ".", "audit.anchor")
+    return value
+
+
 class Store:
     """Thread-safe thin wrapper, the FastAPI endpoints run in a thread pool."""
 
@@ -182,6 +199,13 @@ class Store:
         self._path = path
         self._audit_buf: list[dict] = []
         self._audit_buf_since = 0.0
+        # The anchor is one line of JSON holding the newest (id, hash). It is
+        # written beside the database, so an attacker who edits the table and
+        # rebuilds the chain still leaves this copy behind.
+        self._anchor_path = _anchor_path_for(path)
+        self._anchor_written_at = 0.0
+        self._anchor_last_id: Optional[int] = None
+        self._anchor_errors = 0
         self._conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
         self._conn.row_factory = sqlite3.Row
         # WAL keeps readers off the writer's back; synchronous=NORMAL drops the
@@ -826,12 +850,130 @@ class Store:
             )
             self._audit_since_trim = 0
         self._conn.commit()
+        self._maybe_anchor_locked()
 
     def flush_audit(self) -> None:
         with self._lock:
             self._flush_audit_locked()
 
+    # -- audit anchor -------------------------------------------------------
+
+    def _maybe_anchor_locked(self) -> None:
+        """Stamp the newest (id, hash) to a one-line file, rate limited.
+
+        Called from the flush path, so it runs at most once per audit batch and
+        at most once per `AUDIT_ANCHOR_SECONDS`. The write is atomic (tmp +
+        replace) because a half-written anchor would look like tampering.
+        """
+        if not self._anchor_path:
+            return
+        interval = max(5, int(config.AUDIT_ANCHOR_SECONDS))
+        now = time.time()
+        if self._anchor_written_at and now - self._anchor_written_at < interval:
+            return
+        row = self._conn.execute(
+            "SELECT id, hash FROM audit WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return
+        row_id = int(row["id"])
+        if self._anchor_last_id is not None and row_id <= self._anchor_last_id:
+            return
+        self._anchor_written_at = now  # set first: a broken disk must not spin
+        line = json.dumps(
+            {"v": 1, "ts": int(now), "id": row_id, "hash": row["hash"]},
+            separators=(",", ":"),
+        )
+        tmp = self._anchor_path + ".tmp"
+        try:
+            directory = os.path.dirname(self._anchor_path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(line + "\n")
+            os.replace(tmp, self._anchor_path)
+            try:
+                os.chmod(self._anchor_path, 0o600)
+            except OSError:
+                pass
+            self._anchor_last_id = row_id
+        except OSError:
+            self._anchor_errors += 1
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    def audit_anchor(self) -> dict:
+        """The anchor file as it is on disk, plus whether it is in use at all."""
+        if not self._anchor_path:
+            return {"enabled": False}
+        info: dict = {
+            "enabled": True,
+            "path": self._anchor_path,
+            "interval": max(5, int(config.AUDIT_ANCHOR_SECONDS)),
+            "errors": self._anchor_errors,
+            "present": False,
+        }
+        try:
+            with open(self._anchor_path, "r", encoding="utf-8") as handle:
+                text = handle.read(4096)
+        except FileNotFoundError:
+            return info
+        except OSError as exc:
+            info["error"] = type(exc).__name__
+            return info
+        try:
+            first = text.strip().splitlines()[0]
+            data = json.loads(first)
+            info.update(
+                present=True,
+                ts=int(data["ts"]),
+                id=int(data["id"]),
+                hash=str(data["hash"]),
+            )
+        except (ValueError, KeyError, IndexError, TypeError):
+            info["error"] = "unreadable"
+        return info
+
+    def _anchor_verdict(self) -> dict:
+        """Compare the anchor against the table: the part an edit cannot fake."""
+        info = self.audit_anchor()
+        if not info.get("enabled"):
+            return {"state": "disabled"}
+        if not info.get("present"):
+            return {"state": "missing", "path": info.get("path", ""),
+                    "error": info.get("error", "")}
+        anchor_id = int(info["id"])
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT hash FROM audit WHERE id = ?", (anchor_id,)
+            ).fetchone()
+            newest = self._conn.execute("SELECT MAX(id) AS m FROM audit").fetchone()
+        verdict = {
+            "state": "match",
+            "id": anchor_id,
+            "ts": info["ts"],
+            "path": info["path"],
+        }
+        if row is None:
+            newest_id = int((newest["m"] if newest else 0) or 0)
+            # Retention dropped the anchored row (normal on a long-lived box), or
+            # the database is older than the anchor (restored an old backup).
+            verdict["state"] = "behind" if anchor_id > newest_id else "trimmed"
+            verdict["newest"] = newest_id
+            return verdict
+        if (row["hash"] or "") != info["hash"]:
+            verdict["state"] = "mismatch"
+        return verdict
+
     def audit_verify(self, limit: Optional[int] = None) -> dict:
+        """Recompute the chain, then check the newest link against the anchor."""
+        result = self._audit_verify_chain(limit)
+        result["anchor"] = self._anchor_verdict()
+        return result
+
+    def _audit_verify_chain(self, limit: Optional[int] = None) -> dict:
         """Recompute the hash chain over the retained rows.
 
         Rows dropped by retention trimming are gone, so the oldest surviving row

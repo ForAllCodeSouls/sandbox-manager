@@ -124,7 +124,39 @@ curl -s $API/api/maintenance/backups -H "Authorization: Bearer $KEY" | jq '.coun
 ls -l /data/audit.jsonl*        # 应看到 audit.jsonl + 若干 .1 .2 .3 .4，每个都不超过上限
 ```
 
-### 4.4 演练建议
+### 4.4 审计锚点：链被整体重算过时怎么读
+
+`audit.anchor` 是数据库旁边的一行 JSON：
+
+```json
+{"v":1,"ts":1798122749,"id":1734,"hash":"572ae711…"}
+```
+
+它每 `SANDBOX_AUDIT_ANCHOR_SECONDS`（默认 30 秒）覆盖一次，写的时候是 tmp + rename，所以读到的永远是完整的一行。
+它不在 sqlite 里，这就是全部价值：把表里的 `prev`/`hash` 全部重算一遍的人，不会顺手改写这个文件。
+
+```bash
+python3 scripts/sandboxctl.py audit            # 退出码 0 = 两边都过得去
+python3 scripts/sandboxctl.py audit --strict   # 没有锚点也算失败（新装的机器上先跑一次再加 --strict）
+python3 scripts/sandboxctl.py audit --json | jq .anchor
+```
+
+怎么读那六种 `anchor.state`：
+
+| state | 含义 | 该做什么 |
+| --- | --- | --- |
+| `match` | 锚点指的那一行还在，哈希也对得上 | 没事 |
+| `mismatch` | 那一行的哈希和锚点记的不一样 | 表被重算过：把 `/data` 整卷拷走留证，别再在旧机上继续操作，换机器恢复干净备份 |
+| `behind` | 锚点比表还新 | 数据库被换成了旧备份（或从别的机器搬来了旧库），按备份恢复流程走一遍 |
+| `trimmed` | 锚点那一行被 `SANDBOX_AUDIT_LIMIT` 裁掉了 | 正常，长跑的机器都会这样；不是结论 |
+| `missing` | 还没写出来（第一次批量刷盘之前），或被删了 | 新机器上正常；跑了一阵还是 `missing` 就查 `errors` 与目录权限 |
+| `disabled` | `SANDBOX_AUDIT_ANCHOR=off` | 有意关的就没关系，但「校验链条」只剩链自己 |
+
+两条容易误读的：
+- `mismatch` 不等于「有人进来了」，它只说明**链的头**和当时落盘的值不同；先查有没有人手改库、有没有拿旧库覆盖。
+- 锚点是「当时存在过」的证明，不是「内容没变」的证明：只改字段、不动 `hash` 列的编辑由链来抓，这两者是分工，不是互相替代。
+
+### 4.5 演练建议
 
 每季度做一次：起一台临时机器 → 用最新 bundle 恢复 → 建一个沙箱 → 跑 `echo ok` → 销毁。全程 10 分钟，能提前发现“备份在但恢复不了”的问题。
 

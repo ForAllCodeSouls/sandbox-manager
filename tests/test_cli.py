@@ -341,7 +341,49 @@ def main() -> None:
     check("cli: the same call leaves another sandbox's links alone",
           code == 0 and "0 active of" not in out and "2 active of 2" in out, out)
 
-    # 12. usage errors are still caught by argparse --------------------------
+    # 12. audit: chain + anchor, and a non-zero exit a script can trust ------
+    code, out, err, calls = run(["audit"], api)
+    check("cli: audit asks the manager to verify once",
+          calls == [("GET", "/api/audit/verify", None)], str(calls))
+    check("cli: audit prints a chain verdict and an anchor verdict",
+          code == 0 and "chain  ok" in out and "anchor " in out, out + err)
+
+    code, out, err, calls = run(["audit", "--limit", "10"], api)
+    check("cli: --limit rides in the query string",
+          calls == [("GET", "/api/audit/verify?limit=10", None)], str(calls))
+
+    code, out, err, _ = run(["audit", "--json"], api)
+    payload = json.loads(out)
+    check("cli: --json is the raw verify payload with the anchor in it",
+          payload.get("ok") is True and "anchor" in payload, out[:200])
+
+    anchor_path = Path(os.environ["SANDBOX_DB_PATH"]).parent / "audit.anchor"
+    check("cli: the manager wrote an anchor beside the database", anchor_path.exists(),
+          str(anchor_path))
+    code, out, err, _ = run(["audit"], api)
+    check("cli: an untouched chain reads as a matching anchor",
+          code == 0 and "anchor ok" in out, out)
+
+    saved = anchor_path.read_text(encoding="utf-8")
+    anchor_path.unlink()
+    code, out, err, _ = run(["audit"], api)
+    check("cli: a missing anchor is not a failure by default",
+          code == 0 and "anchor none" in out, out)
+    code, out, err, _ = run(["audit", "--strict"], api)
+    check("cli: --strict turns a missing anchor into exit 1",
+          code == 1 and "--strict" in out, out)
+
+    data = json.loads(saved)
+    anchor_path.write_text(
+        json.dumps({"v": 1, "ts": data["ts"], "id": data["id"], "hash": "0" * 64}) + "\n",
+        encoding="utf-8",
+    )
+    code, out, err, _ = run(["audit"], api)
+    check("cli: a rewritten table exits 1 without --strict",
+          code == 1 and "anchor BAD" in out and "rebuilt" in out, out)
+    anchor_path.write_text(saved, encoding="utf-8")
+
+    # 13. usage errors are still caught by argparse --------------------------
     code, out, err, _ = run(["snapshot"], api)
     check("cli: `snapshot` alone exits non-zero", code != 0, out + err)
 
