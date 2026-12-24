@@ -225,6 +225,16 @@ curl -s "$API/api/maintenance/docker" -H "Authorization: Bearer $KEY" | jq '{ok,
 `reason` 比 SDK 的报错更直白：`does not exist`（没挂 socket）／`cannot connect … PermissionError`
 （socket 挂了但当前用户不在 `docker` 组）／`timed out`（引擎卡住）。连不上时 CLI 退出码 3，可以直接塞进定时任务。
 
+`sandboxctl.py docker` 永远走自研客户端；而 manager 自己走哪条，由 `SANDBOX_DOCKER_CLIENT` 决定：
+
+| 值 | 行为 |
+| --- | --- |
+| `sdk`（默认） | 全部走 `docker` 包，与 1.8.0 之前完全一致 |
+| `api` | 只读路径（启动对账、列表状态、漂移自检）走自研客户端；**写路径尚未迁移**，一旦被调用会抛 `… is not migrated to the api client yet`（501）而不是静默失败 |
+
+换句话说：`api` 现在是「试运行档」，用来在真机上验证同一个引擎、两条路径给出的结果是否一致；等写路径全部迁完、
+458 条 e2e 在两种模式下都绿了，默认值才会翻过来。
+
 控制台「维护」面板里有同样的两个按钮：「自检漂移（只看）」「修复漂移」。
 
 想让它自己发现：`SANDBOX_DRIFT_CHECK=300`（默认，秒）会在 GC 循环里每 5 分钟对账一次，发现漂移就往告警 webhook 发一条。`SANDBOX_DRIFT_AUTOREPAIR=true` 才会自动修——默认关，因为修 = 删数据。

@@ -34,6 +34,20 @@ class DockerAPIError(Exception):
         self.status_code = status_code
 
 
+class NotFound(DockerAPIError):
+    """404 from dockerd: the container/image/network is simply not there."""
+
+    def __init__(self, message: str = "not found") -> None:
+        super().__init__(message, 404)
+
+
+class Conflict(DockerAPIError):
+    """409 from dockerd: the engine is busy with, or refuses, this object."""
+
+    def __init__(self, message: str = "conflict") -> None:
+        super().__init__(message, 409)
+
+
 def unix_path(host: Optional[str] = None) -> str:
     """`unix:///var/run/docker.sock` -> `/var/run/docker.sock`."""
     raw = (host if host is not None else config.DOCKER_HOST or "").strip()
@@ -129,9 +143,9 @@ class DockerAPI:
             headers = {"Content-Type": "application/json"}
         status, raw, _ = self._request(method, path, payload, headers, timeout)
         if status == 404:
-            raise DockerAPIError(_error_text(raw) or "not found", 404)
+            raise NotFound(_error_text(raw) or "not found")
         if status == 409:
-            raise DockerAPIError(_error_text(raw) or "conflict", 409)
+            raise Conflict(_error_text(raw) or "conflict")
         if status >= 400:
             raise DockerAPIError(_error_text(raw) or f"docker returned {status}", status)
         if not raw:

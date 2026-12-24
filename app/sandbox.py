@@ -33,12 +33,17 @@ from typing import Optional
 import docker
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 from docker.types import LogConfig
-
-from . import auth, config, harden, notify, snapshots, terminal, update
+from . import auth, config, dockercompat, harden, notify, snapshots, terminal, update
 from .models import CreateSandboxRequest, SandboxInfo, SandboxPublic, SshInfo
 from .store import Store
 
 log = logging.getLogger("sandbox")
+
+# The api client raises its own exception family; the read paths should not have
+# to care which client is in play, so both are treated alike. Write paths never
+# reach the api client in this release (see app/dockercompat.py).
+NOT_FOUND_ERRORS = (NotFound, dockercompat.NotFound)
+ENGINE_ERRORS = (DockerException, dockercompat.DockerAPIError)
 
 MANAGED_LABEL = "sandbox.managed"
 SANDBOX_LABEL = "sandbox.id"
@@ -278,7 +283,13 @@ class SandboxManager:
     @property
     def client(self) -> docker.DockerClient:
         if self._client is None:
-            self._client = docker.DockerClient(base_url=config.DOCKER_HOST)
+            if config.DOCKER_CLIENT == "api":
+                # Opt-in until every write path is migrated (docs/ROADMAP.md
+                # P2-6). The facade raises on anything it does not implement,
+                # so a half-migrated call fails loudly instead of silently.
+                self._client = dockercompat.ApiClient(base_url=config.DOCKER_HOST)
+            else:
+                self._client = docker.DockerClient(base_url=config.DOCKER_HOST)
         return self._client
 
     @property
@@ -314,12 +325,12 @@ class SandboxManager:
         for record in self.store.list():
             try:
                 self.client.containers.get(record["container_id"])
-            except NotFound:
+            except NOT_FOUND_ERRORS:
                 log.warning("container for %s is gone, dropping record", record["id"])
                 self._remove_volumes_quietly(record)
                 self._remove_network_quietly(record)
                 self.store.delete(record["id"])
-            except DockerException:
+            except ENGINE_ERRORS:
                 log.exception("reconcile: docker error for %s", record["id"])
 
     def _sweep_orphan_containers(self) -> None:
@@ -329,7 +340,7 @@ class SandboxManager:
             containers = self.client.containers.list(
                 all=True, filters={"label": f"{MANAGED_LABEL}=true"}
             )
-        except DockerException:
+        except ENGINE_ERRORS:
             log.exception("cannot list containers")
             return
         for container in containers:
@@ -338,14 +349,14 @@ class SandboxManager:
                 log.info("removing orphan container %s", container.name)
                 try:
                     container.remove(force=True)
-                except DockerException:
+                except ENGINE_ERRORS:
                     log.warning("could not remove orphan container %s", container.name)
 
     def _sweep_orphan_volumes(self) -> None:
         live_ids = {r["id"] for r in self.store.list()}
         try:
             volumes = self.client.volumes.list(filters={"label": f"{MANAGED_LABEL}=true"})
-        except DockerException:
+        except ENGINE_ERRORS:
             log.exception("cannot list volumes")
             return
         for volume in volumes:
@@ -354,7 +365,7 @@ class SandboxManager:
                 log.info("removing orphan volume %s", volume.name)
                 try:
                     volume.remove(force=True)
-                except DockerException:
+                except ENGINE_ERRORS:
                     log.warning("could not remove orphan volume %s", volume.name)
 
     # ---------------------------------------------------------------- drift
@@ -380,7 +391,7 @@ class SandboxManager:
             for record in live.values():
                 try:
                     self.client.containers.get(record["container_id"])
-                except NotFound:
+                except NOT_FOUND_ERRORS:
                     missing.append({
                         "id": record["id"],
                         "name": record["name"],
@@ -602,7 +613,7 @@ class SandboxManager:
                 if container.status != "running":
                     continue
                 container.stop(timeout=10)
-            except NotFound:
+            except NOT_FOUND_ERRORS:
                 continue
             except DockerException as exc:
                 log.warning("idle stop failed for %s: %s", sid, scrub(exc))
@@ -888,17 +899,17 @@ class SandboxManager:
         if container is not None:
             try:
                 container.remove(force=True)
-            except DockerException:
+            except ENGINE_ERRORS:
                 log.warning("partial cleanup: container remove failed")
         for vol in volumes:
             try:
                 self.client.volumes.get(vol).remove(force=True)
-            except DockerException:
+            except ENGINE_ERRORS:
                 pass
         if network:
             try:
                 self.client.networks.get(network).remove()
-            except DockerException:
+            except ENGINE_ERRORS:
                 pass
 
     # ---------------------------------------------------------------- read
@@ -921,7 +932,7 @@ class SandboxManager:
         try:
             for container in self.client.containers.list(all=True):
                 mapping[container.id] = container.status
-        except DockerException:
+        except ENGINE_ERRORS:
             log.debug("status batch failed", exc_info=True)
         self._status_cache = (now, mapping)
         return mapping
@@ -1008,9 +1019,9 @@ class SandboxManager:
         status = "unknown"
         try:
             status = self.client.containers.get(record["container_id"]).status
-        except NotFound:
+        except NOT_FOUND_ERRORS:
             status = "missing"
-        except DockerException:
+        except ENGINE_ERRORS:
             log.exception("status probe failed for %s", record["id"])
         permanent = int(record["expires_at"]) == 0
         return SandboxPublic(
@@ -1586,15 +1597,15 @@ class SandboxManager:
         container = None
         try:
             container = self.client.containers.get(record["container_id"])
-        except NotFound:
+        except NOT_FOUND_ERRORS:
             log.info("container %s already gone", record["container_id"])
-        except DockerException:
+        except ENGINE_ERRORS:
             log.exception("cannot look up container %s", record["container_id"])
 
         if container is not None:
             try:
                 container.remove(force=True)
-            except DockerException:
+            except ENGINE_ERRORS:
                 log.exception("force-remove failed for %s", record["container_id"])
 
         self._remove_volumes_quietly(record)
@@ -2418,7 +2429,7 @@ class SandboxManager:
                 continue
         try:
             df = self.client.df()
-        except DockerException:
+        except ENGINE_ERRORS:
             df = {}
         images = sum(int(item.get("Size") or 0) for item in df.get("Images") or [])
         volumes = 0
@@ -2430,7 +2441,7 @@ class SandboxManager:
         try:
             report["images_count"] = len(self.client.images.list())
             report["volumes_count"] = len(self.client.volumes.list())
-        except DockerException:
+        except ENGINE_ERRORS:
             pass
         warn = any(
             (report.get(f"{label}_used_percent") or 0) >= config.DISK_WARN_PERCENT
@@ -2454,7 +2465,7 @@ class SandboxManager:
             return []
         try:
             images = self.client.images.list(name=repo)
-        except DockerException:
+        except ENGINE_ERRORS:
             return []
         if config.KEEP_IMAGES == 0:
             return []
@@ -2482,7 +2493,7 @@ class SandboxManager:
                 if dry_run:
                     try:
                         candidates = self.client.images.list(filters={"dangling": True})
-                    except DockerException:
+                    except ENGINE_ERRORS:
                         candidates = []
                     deleted_images = len(candidates) + len(stale_tags)
                 else:
