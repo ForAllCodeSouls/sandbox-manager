@@ -192,12 +192,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.89", 'version="1.9.89"' in MAIN and '"version": "1.9.89"' in MAIN)
+check("main.py reports 1.9.90", 'version="1.9.90"' in MAIN and '"version": "1.9.90"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.89"}, str(sorted(_versions)))
-check("index.html pins ?v=270 on both assets",
-      "app.css?v=270" in HTML and "app.js?v=270" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.90"}, str(sorted(_versions)))
+check("index.html pins ?v=271 on both assets",
+      "app.css?v=271" in HTML and "app.js?v=271" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=269", "?v=268", "?v=267", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
@@ -1400,6 +1400,25 @@ check("an empty result says so instead of going blank",
       '"这里没有" + noticeFilterLabel()' in JS and "换一个筛选" in JS)
 check("the count line speaks the filter's language",
       'noticeFilterLabel() + " " + total + " 条 · "' in JS)
+
+# 1.9.90: the panel is drivable from the keyboard -- 1/2/3 pick a pill, arrows
+# walk the rows. The hint text is built once, next to the pills it describes.
+check("1 / 2 / 3 pick a pill",
+      'const slot = ["1", "2", "3"].indexOf(e.key);' in JS
+      and "const kind = NOTICE_FILTERS[slot][0];" in JS)
+check("...and focus lands on the fresh chip after the repaint",
+      "chips.length = 0;" in JS and "if (chips[slot]) chips[slot].focus();" in JS
+      and "chips[i] = chip;" in JS)
+check("the arrows walk the rows, wrapping around",
+      'e.key === "ArrowDown" || e.key === "ArrowUp"' in JS
+      and "(at + step + rows.length) % rows.length" in JS
+      and 'bodyBox.querySelectorAll("button.notice")' in JS)
+check("the hint sits in the pill row, not a second copy elsewhere",
+      'el("span", "notekeys")' in JS and "bar.appendChild(keys);" in JS
+      and ".notekeys {" in CSS)
+check("m opens the panel and the help sheet lists it",
+      '{ key: "m", label: "到期提醒", admin: true, run: () => noticesPanel() },' in JS
+      and "function renderHelp()" in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
