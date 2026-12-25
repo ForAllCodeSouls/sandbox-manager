@@ -83,6 +83,7 @@ from .models import (
     RenameRequest,
     RenewRequest,
     SandboxInfo,
+    RestoreRequest,
     RestoreTrashRequest,
     SandboxPatch,
     SandboxPublic,
