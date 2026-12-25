@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.66", 'version="1.9.66"' in MAIN and '"version": "1.9.66"' in MAIN)
+check("main.py reports 1.9.67", 'version="1.9.67"' in MAIN and '"version": "1.9.67"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.66"}, str(sorted(_versions)))
-check("index.html pins ?v=247 on both assets",
-      "app.css?v=247" in HTML and "app.js?v=247" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.67"}, str(sorted(_versions)))
+check("index.html pins ?v=248 on both assets",
+      "app.css?v=248" in HTML and "app.js?v=248" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -803,6 +803,31 @@ check("clearing walks back one entry at a time instead of wiping the shelf",
       "state.reports.shift();\n      syncHead();" in JS
       and '"收起一份，还剩 " + state.reports.length + " 份更早的"' in JS)
 
+# 1.9.67: the sandbox list has remembered its filter since 1.9.56; the audit panel
+# forgot everything the moment you closed it, so 「状态 404 · 最近 1 小时」 was a
+# question retyped at every visit. Same tab, same errand, same storage.
+check("the audit panel remembers what it was asked",
+      'const AUDIT_FILTER_KEY = "sbx_audit_filter";' in JS
+      and "function saveAuditFilters()" in JS
+      and "function restoreAuditFilters()" in JS)
+check("...including the verb chips and the page size",
+      "method: auditView.method, key: auditView.key, keyLabel: auditView.keyLabel," in JS
+      and "if (PAGE_SIZES.indexOf(size) >= 0) auditView.limit = size;" in JS)
+check("...storing the window as \"how far back\", never as an absolute timestamp",
+      "window: windowSeconds, limit: auditView.limit" in JS
+      and "if (data.window) $(\"auditWindow\").value = String(data.window);" in JS)
+check("...an exact status code gets pinned back into the class-only select",
+      'pinAuditCode(/^\\d{3}$/.test(data.status) ? data.status : "");' in JS)
+check("nothing narrows the panel when there is nothing to remember",
+      "if (!on) { sessionStorage.removeItem(AUDIT_FILTER_KEY); return; }" in JS
+      and "auditView.method = \"\";\n    saveAuditFilters();" in JS)
+check("the restore happens once, before the first read, and says so",
+      "if (!keepFilters && !auditRestored) {" in JS
+      and 'toast("已恢复上次的审计筛选：" + names.join(" · "), "ok");' in JS
+      and "auditRestored = true;" in JS)
+check("...but a jump in from the keys panel brings its own question instead",
+      "saveAuditFilters();\n    openAudit(true);" in JS)
+
 check("the stats row is one compact line on a phone",
       ".hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;" in CSS
       and "clamp(15px, 5.4vw, 19px)" in CSS)
@@ -957,7 +982,7 @@ check("the last native confirm is gone", 'if (!confirm("修复会删掉' not in 
 check("...turning the row amber for them too",
       '(res.drift.summary || {}).unread ? "warn" : ""' in JS)
 check("opening the audit panel loads the anchor",
-      re.search(r"function openAudit\(\) \{[^}]{0,240}loadAuditAnchor\(\)", JS) is not None)
+      re.search(r"function openAudit\([^)]*\) \{[^}]{0,240}loadAuditAnchor\(\)", JS) is not None)
 check("verifying the chain refreshes the anchor line",
       re.search(r"function verifyAuditChain[\s\S]{0,1200}loadAuditAnchor\(\)", JS) is not None)
 # 1.9.15: "matches" is not "still being written". A three-day-old anchor keeps
