@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.76", 'version="1.9.76"' in MAIN and '"version": "1.9.76"' in MAIN)
+check("main.py reports 1.9.76", 'version="1.9.77"' in MAIN and '"version": "1.9.77"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.76"}, str(sorted(_versions)))
+check("no older version string is left in main.py", _versions <= {"1.9.77"}, str(sorted(_versions)))
 check("index.html pins ?v=257 on both assets",
-      "app.css?v=257" in HTML and "app.js?v=257" in HTML)
+      "app.css?v=258" in HTML and "app.js?v=258" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -1173,6 +1173,22 @@ check("...and its one button reads as an acknowledgement then",
       ': (state.reports || []).length ? "清掉报告" : "知道了";' in JS)
 check("...which puts the sentence away in one press",
       "if (state.pickedGone.length) {" in JS and "state.pickedGone = [];" in JS)
+
+# 1.9.77: the id is what gets typed into a CLI, and it was the one string on a
+# card you could not take away without dragging over 11px of dim monospace.
+check("the card id is a button, not a line of text",
+      'const sid = el("button", "sid", "id " + item.id);' in JS)
+check("...that copies through the only voice that says whether it took",
+      'copyAndSay(item.id, "已复制 id " + item.id)' in JS)
+check("...and names itself for a screen reader",
+      '"复制沙箱 id " + item.id' in JS)
+check("...with the button chrome reset back to a plain line",
+      re.search(r"button\.sid \{[^}]*border: 0", CSS) is not None
+      and re.search(r"button\.sid \{[^}]*padding: 0", CSS) is not None)
+check("...a long id ellipsises instead of pushing the card wide",
+      re.search(r"button\.sid \{[^}]*text-overflow: ellipsis", CSS) is not None)
+check("...hover and keyboard focus both show it is clickable",
+      "button.sid:hover" in CSS and "button.sid:focus-visible" in CSS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
