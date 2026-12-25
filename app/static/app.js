@@ -139,6 +139,18 @@
     return ct.indexOf("json") >= 0 ? res.json() : res.text();
   }
 
+  // 1.9.69: three panels now remember what they were asked (the sandbox list
+  // since 1.9.56, the audit panel since 1.9.67, the jobs sheet since 1.9.68), and
+  // three of them announced it in three slightly different sentences. One place
+  // says it now -- and every one of the three carries the same single way back
+  // out: a filter restored without being asked for is only acceptable if
+  // dropping it is one click, not a hunt through five controls.
+  function restoredToast(what, words, drop) {
+    if (!words || !words.length) return;
+    toast("已恢复上次的" + what + "：" + words.join(" · "), "ok",
+          { label: "放掉", run: drop });
+  }
+
   function toast(message, kind, action) {
     const wrap = $("toasts");
     if (!wrap) return;
@@ -3809,6 +3821,18 @@
     return jobsView.filter !== "all" || jobsView.size !== 40;
   }
 
+  // The way back out, offered by the restored toast. Defaults are the definition
+  // of "nothing was asked" here, so it is the same condition saveJobFilter drops
+  // the key on -- one rule, two directions.
+  function dropJobFilter() {
+    jobsView.filter = "all";
+    jobsView.size = 40;
+    jobsView.page = 1;
+    saveJobFilter();
+    toast("任务筛选已放掉", "ok");
+    loadJobs();
+  }
+
   function jobFilterWords() {
     const bits = [];
     if (jobsView.filter !== "all") bits.push("只看「" + jobFilterLabel(jobsView.filter) + "」");
@@ -4108,7 +4132,7 @@
       jobsRestored = true;
       if (restoreJobFilter()) {
         const words = jobFilterWords();
-        if (words.length) toast("已恢复上次的任务筛选：" + words.join(" · "), "ok");
+        restoredToast("任务筛选", words, dropJobFilter);
       }
     }
     loadJobs();
@@ -4777,7 +4801,7 @@
     if (!keepFilters && !auditRestored) {
       if (restoreAuditFilters()) {
         const names = auditInForce();
-        if (names.length) toast("已恢复上次的审计筛选：" + names.join(" · "), "ok");
+        restoredToast("审计筛选", names, clearAuditFilters);
       }
     }
     auditRestored = true;
@@ -5197,7 +5221,7 @@
       if (kept) {
         state.filter = kept;
         $("filterInput").value = kept;
-        toast("已恢复上次筛选：" + kept + "（Esc 清空）", "ok");
+        restoredToast("筛选", [kept], () => setFilter(""));
       }
       loadList();
       loadTemplates();
