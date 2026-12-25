@@ -3914,6 +3914,25 @@
     return d.getFullYear() + "-" + md;
   }
 
+  // 1.9.72: `whenText()` keeps seconds because a log row is an instant. A window
+  // edge is not -- "从 14:53:59 到现在" invites you to wonder about that :59, and
+  // the window itself was chosen in whole hours. So the same day/month rules with
+  // the seconds dropped.
+  function whenClock(seconds) {
+    if (!seconds) return "—";
+    const d = new Date(seconds * 1000);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    if (d.toDateString() === now.toDateString()) return hm;
+    if (d.toDateString() === new Date(now.getTime() - 86400000).toDateString()) {
+      return "昨天 " + hm;
+    }
+    const md = pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    if (d.getFullYear() === now.getFullYear()) return md + " " + hm;
+    return d.getFullYear() + "-" + md;
+  }
+
   // The cell says the short form; the tooltip keeps the unabbreviated stamp and
   // how long ago it was, so "12-24 08:36" is one hover away from the exact second.
   function whenCellTag(cell, seconds, extraTip) {
@@ -4747,22 +4766,47 @@
   // is in force, and from when. Both come from the response, not from
   // `auditView`, so a server that ignored a parameter shows up as a mismatch
   // instead of a confident lie.
+  // 1.9.72: the sentence was right but one-way -- it named the key and then left
+  // you to find the pin's 放掉 in the other pane. The name is that door now: it
+  // is the same `setAuditKey("", "")` the pin runs, so there is one way to drop a
+  // key, not two that can drift.
   function usageLine(res) {
     const filters = res.filters || {};
-    let scope = "全部来源";
+    const parts = [];
     if (filters.key) {
       const label = auditView.key === filters.key && auditView.keyLabel
         ? auditView.keyLabel : filters.key.slice(0, 8);
-      scope = "只看密钥 " + label + " 的调用";
+      parts.push("只看密钥 ");
+      const door = el("button", "tiny link usage-door", label);
+      door.title = "放掉这把 key，回到全部来源";
+      door.onclick = () => {
+        setAuditKey("", "");
+        $("auditActor").value = "";
+        readAuditFilters();
+        loadUsage();
+        toast("已放掉这把 key，回到全部来源");
+      };
+      parts.push(door, " 的调用");
     } else if (filters.actor) {
-      scope = "只看 " + filters.actor + " 的调用";
+      const door = el("button", "tiny link usage-door", filters.actor);
+      door.title = "放掉这个操作人，回到全部来源";
+      door.onclick = () => {
+        $("auditActor").value = "";
+        readAuditFilters();
+        loadUsage();
+        toast("已放掉 " + filters.actor + "，回到全部来源");
+      };
+      parts.push("只看 ", door, " 的调用");
+    } else {
+      parts.push("全部来源");
     }
-    let span = "全部时间";
     if (res.since) {
-      span = res.until ? "从 " + whenText(res.since) + " 到 " + whenText(res.until)
-                       : "从 " + whenText(res.since) + " 到现在";
+      parts.push(res.until ? " · 从 " + whenClock(res.since) + " 到 " + whenClock(res.until)
+                           : " · 从 " + whenClock(res.since) + " 到现在");
+    } else {
+      parts.push(" · 全部时间");
     }
-    return scope + " · " + span;
+    return parts;
   }
 
   async function loadUsage() {
@@ -4775,7 +4819,7 @@
       $("auditSub").textContent = totals.calls + " 次调用" + (totals.errors ? " · " + totals.errors + " 次失败" : "") +
         " · " + rows.length + " 个来源";
       const line = $("usageLine");
-      line.textContent = usageLine(res);
+      line.replaceChildren.apply(line, usageLine(res));
       line.hidden = false;
       drawUsageBars(res.days || []);
       table.innerHTML = "";
