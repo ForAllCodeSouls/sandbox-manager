@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.54", 'version="1.9.54"' in MAIN and '"version": "1.9.54"' in MAIN)
+check("main.py reports 1.9.55", 'version="1.9.55"' in MAIN and '"version": "1.9.55"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.54"}, str(sorted(_versions)))
-check("index.html pins ?v=235 on both assets",
-      "app.css?v=235" in HTML and "app.js?v=235" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.55"}, str(sorted(_versions)))
+check("index.html pins ?v=236 on both assets",
+      "app.css?v=236" in HTML and "app.js?v=236" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -510,6 +510,31 @@ check("clearing the selection unpresses every square on screen",
       'document.querySelectorAll(\'button.pick[aria-pressed="true"]\')' in JS)
 check("the bar wraps instead of overflowing on a phone",
       ".bulkbar {" in CSS and "flex-wrap: wrap" in CSS.split(".bulkbar {")[1].split("}")[0])
+
+# 1.9.55: ten boxes need the same `owner=客户A` far more often than ten dialogs.
+# Two rules make a bulk edit safe: it merges (never replaces) what a box already
+# carries, and it says how many keys it wrote instead of a bare 已保存.
+check("the bulk bar carries 标签 and 备注 next to the lifecycle buttons",
+      'id="bulkLabel"' in HTML and 'id="bulkNote"' in HTML)
+check("bulk labelling merges into each box's own labels",
+      "json: { labels: Object.assign({}, item.labels || {}, add) }" in JS)
+check("...refuses a key the server would refuse, before sending anything",
+      '/^[A-Za-z0-9_.-]{1,32}$/.test(k)' in JS.split("async function bulkLabels")[1][:1400]
+      and '"标签名只能用字母、数字、点、横线或下划线：" + bad' in JS)
+check("...and says nothing happened when the box was left blank",
+      '"没有要加的标签"' in JS)
+check("bulk 备注 asks before it wipes notes off several boxes at once",
+      "原有的备注会被清空，继续？" in JS and "async function bulkNote" in JS)
+check("...and does not ask when none of them had a note",
+      '"这些沙箱本来就没有备注"' in JS)
+check("one loop and one sentence serve every bulk action",
+      "async function bulkEach(items, btn, label, fn)" in JS
+      and "function bulkSay(done, failed, verb)" in JS)
+check("...so a half-failed label pass names the box that refused",
+      'failed.join("、")' in JS and '" 台没成："' in JS)
+check("...and the loop is still one request at a time",
+      "for (const item of items) {" in JS.split("async function bulkEach")[1][:600])
+
 check("the tick square has a 22px box and a wider hit area",
       "button.pick {" in CSS and "button.pick::before" in CSS
       and 'button.pick[aria-pressed="true"] {' in CSS)
