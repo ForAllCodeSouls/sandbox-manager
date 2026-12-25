@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=238" />
+<link rel="stylesheet" href="/static/app.css?v=239" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -111,6 +111,11 @@
 </div>
 
 <div class="toast-wrap" id="toasts"></div>
+
+<!-- 1.9.58: when the bulk bar has scrolled off the top and you are still holding
+     a selection, this is the only thing left on screen that says so. Clicking it
+     goes back to the bar instead of hiding a second copy of the buttons here. -->
+<button id="pickPill" class="pick-pill" hidden>已选 <b>0</b> 台 ↑</button>
 
 <!-- ================= key modal ================= -->
 <div class="overlay" id="ovKey">
@@ -628,7 +633,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=238"></script>
+<script defer src="/static/app.js?v=239"></script>
 </body>
 </html>
 
