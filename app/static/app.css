@@ -1309,6 +1309,22 @@
      row's axis, so "box-07 ×4" reads as a name plus a tally, not as a name. */
   .notice .nx { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .notecount { margin: 0 0 8px; color: var(--dim); font-size: 12.5px; }
+  /* 1.9.89: the 全部/到期/快到期 switch. Pills, not tabs: three options do not
+     need a 40px tab strip inside a 520px dialog. */
+  .notefilter { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+  .nchip {
+    appearance: none; font: inherit; font-size: 12.5px; line-height: 1;
+    padding: 6px 12px; border-radius: 999px; cursor: pointer;
+    color: var(--muted); background: transparent; border: 1px solid var(--line);
+    transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+  }
+  .nchip:hover { color: var(--text); border-color: var(--line-strong); }
+  .nchip:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+  .nchip.on {
+    color: var(--on-accent); background: var(--cyan); border-color: var(--cyan);
+    font-weight: 600;
+  }
+  .nchip.on:hover { color: var(--on-accent); }
   .notice .nt { margin-left: auto; flex: none; font-size: 12px; color: var(--dim); }
   .notice.unread .nm { font-weight: 600; }
 

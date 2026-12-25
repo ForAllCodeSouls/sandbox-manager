@@ -39,6 +39,10 @@
     // heads-up both leave a line here (last 30, localStorage) so "which one
     // died while I was at lunch" still has an answer after the toast is gone.
     notices: [],
+    // 1.9.89: 全部 / 到期 / 快到期. Remembered per tab (sessionStorage), same
+    // rule as the audit and job filters: a filter is a view you are in, not a
+    // preference you saved.
+    noticeFilter: "all",
     soonSeeded: false,
     expiredSeeded: false,
     // 1.9.76: the names that were ticked and then stopped existing, waiting to be
@@ -1071,10 +1075,10 @@
   // runs out again produces two identical-looking lines, and after a week of
   // that the list is a wall of the same name. Grouped, the count carries the
   // repetition and the chip/time always describe the most recent event.
-  function noticeGroups() {
+  function noticeGroups(kind) {
     const seen = Object.create(null);
     const out = [];
-    state.notices.forEach((n) => {
+    state.notices.filter((n) => !kind || kind === "all" || n.k === kind).forEach((n) => {
       const g = seen[n.n];
       if (g) {
         g.count += 1;
@@ -1088,6 +1092,24 @@
       out.push(fresh);
     });
     return out;
+  }
+
+  const NOTICE_FILTER_KEY = "sbx_notice_filter";
+  const NOTICE_FILTERS = [["all", "全部"], ["expired", "到期"], ["soon", "快到期"]];
+
+  function noticeFilterLabel() {
+    const hit = NOTICE_FILTERS.filter((f) => f[0] === state.noticeFilter)[0];
+    return hit ? hit[1] : "全部";
+  }
+
+  function setNoticeFilter(kind) {
+    state.noticeFilter = kind;
+    try {
+      if (kind === "all") sessionStorage.removeItem(NOTICE_FILTER_KEY);
+      else sessionStorage.setItem(NOTICE_FILTER_KEY, kind);
+    } catch (e) {
+      /* private mode: the filter just will not survive a reload */
+    }
   }
 
   function noticesPanel() {
@@ -1132,12 +1154,34 @@
         bodyBox.appendChild(emptyBox("还没有提醒", "有沙箱到期、或快到期时，会记在这里"));
         return;
       }
-      const groups = noticeGroups();
-      const total = state.notices.length;
+      const bar = el("div", "notefilter");
+      NOTICE_FILTERS.forEach(([kind, label]) => {
+        const chip = el("button", "nchip" + (state.noticeFilter === kind ? " on" : ""), label);
+        chip.type = "button";
+        chip.setAttribute("aria-pressed", state.noticeFilter === kind ? "true" : "false");
+        chip.onclick = () => {
+          if (state.noticeFilter === kind) return;
+          setNoticeFilter(kind);
+          paint();
+        };
+        bar.appendChild(chip);
+      });
+      bodyBox.appendChild(bar);
+
+      const filtered = state.noticeFilter !== "all";
+      const groups = noticeGroups(state.noticeFilter);
+      const total = groups.reduce((sum, g) => sum + g.count, 0);
+      if (!groups.length) {
+        bodyBox.appendChild(emptyBox("这里没有" + noticeFilterLabel(),
+          filtered ? "换一个筛选，或点「全部」" : "有沙箱到期、或快到期时，会记在这里"));
+        return;
+      }
       bodyBox.appendChild(el("p", "dlg-text notecount",
-        groups.length === total
-          ? "共 " + total + " 条，点一行跳到那台"
-          : "共 " + total + " 条，合并成 " + groups.length + " 台；点一行跳到那台"));
+        filtered
+          ? noticeFilterLabel() + " " + total + " 条 · " + groups.length + " 台，点一行跳到那台"
+          : (groups.length === total
+            ? "共 " + total + " 条，点一行跳到那台"
+            : "共 " + total + " 条，合并成 " + groups.length + " 台；点一行跳到那台")));
       const list = el("div", "noticelist");
       groups.forEach((g) => {
         const row = el("button", "notice" + (g.unread ? " unread" : ""));
@@ -5615,6 +5659,12 @@
   $("auditWindow").addEventListener("change", reloadAuditView);
   $("btnNotices").onclick = () => noticesPanel();
 state.notices = loadNotices();
+try {
+  const nf = sessionStorage.getItem(NOTICE_FILTER_KEY);
+  if (nf === "expired" || nf === "soon") state.noticeFilter = nf;
+} catch (e) {
+  /* nothing stored, nothing to restore */
+}
 paintNotices();
 $("btnTheme").onclick = () => cycleTheme();
 

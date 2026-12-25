@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.88", 'version="1.9.88"' in MAIN and '"version": "1.9.88"' in MAIN)
+check("main.py reports 1.9.89", 'version="1.9.89"' in MAIN and '"version": "1.9.89"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.88"}, str(sorted(_versions)))
-check("index.html pins ?v=269 on both assets",
-      "app.css?v=269" in HTML and "app.js?v=269" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.89"}, str(sorted(_versions)))
+check("index.html pins ?v=270 on both assets",
+      "app.css?v=270" in HTML and "app.js?v=270" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=268", "?v=267", "?v=266", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=269", "?v=268", "?v=267", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -1376,7 +1376,7 @@ check("reading the list is what clears the count",
 # 1.9.88: the list groups by sandbox -- a box that runs out, gets renewed and
 # runs out again is one line with a tally, not two identical lines.
 check("the list is grouped by name, newest event first",
-      "function noticeGroups()" in JS and "const seen = Object.create(null);" in JS)
+      "function noticeGroups(kind)" in JS and "const seen = Object.create(null);" in JS)
 check("...the tally is the count, the chip the newest kind",
       'if (g.count > 1) row.appendChild(el("span", "nx", "×" + g.count));' in JS
       and "// kind stays the newest one" in JS)
@@ -1384,6 +1384,22 @@ check("...and any unread event keeps the whole group unread",
       "if (!n.r) g.unread = true;" in JS and "const fresh = { name: n.n, k: n.k, t: n.t, r: n.r, count: 1, unread: !n.r };" in JS)
 check("the header says how many were merged",
       "合并成 " in JS and 'el("p", "dlg-text notecount"' in JS)
+
+# 1.9.89: 全部 / 到期 / 快到期 inside the panel. The filter narrows the events,
+# not the groups -- "到期" must not show a box whose newest event is 快到期.
+check("three pills, one of them on",
+      'NOTICE_FILTERS = [["all", "全部"], ["expired", "到期"], ["soon", "快到期"]]' in JS
+      and 'el("button", "nchip" + (state.noticeFilter === kind ? " on" : ""), label)' in JS)
+check("the filter narrows events before grouping",
+      'noticeGroups(state.noticeFilter)' in JS
+      and 'state.notices.filter((n) => !kind || kind === "all" || n.k === kind)' in JS)
+check("it is a view per tab, not a saved preference",
+      'const NOTICE_FILTER_KEY = "sbx_notice_filter"' in JS
+      and 'sessionStorage.removeItem(NOTICE_FILTER_KEY)' in JS)
+check("an empty result says so instead of going blank",
+      '"这里没有" + noticeFilterLabel()' in JS and "换一个筛选" in JS)
+check("the count line speaks the filter's language",
+      'noticeFilterLabel() + " " + total + " 条 · "' in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
