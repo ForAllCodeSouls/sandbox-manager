@@ -26,7 +26,12 @@
     busy: false,
     down: false,
     loading: false,
-    filter: ""
+    filter: "",
+    // 1.9.59: what the last batch could not do, and what it was trying to do.
+    // Kept as rows instead of one glued sentence so the pill can count them and
+    // the dialog can lay name / id / reason out on their own lines.
+    bulkFail: [],
+    bulkFailVerb: ""
   };
   // History navigation starts at the newest entry; -1 made the first ArrowUp
   // jump to the oldest command instead of the last one typed.
@@ -2085,6 +2090,12 @@
     const n = pickedItems().length;
     pill.hidden = !n || barInView;
     if (n) pill.querySelector("b").textContent = n;
+    // 1.9.59: a failure report is on the bar too, so the pill carries the same
+    // news. One dot, amber, no words -- scrolling away should not feel like the
+    // half-failed batch never happened.
+    const bad = (state.bulkFail || []).length;
+    pill.classList.toggle("has-fail", !!bad);
+    pill.title = bad ? bad + " 台上次没成，点回批量条看原因" : "回到批量条";
   }
 
   function pickPillGo() {
@@ -2131,6 +2142,11 @@
 
   function bulkClear() {
     state.picked = {};
+    // 1.9.59: the "+ 看没成的" button rides on the selection bar, so clearing the
+    // selection clears the report with it. Nothing else can bring it back, which
+    // is intended: a stale failure list is worse than none.
+    state.bulkFail = [];
+    renderBulkFail();
     paintPicks();
     renderBulkBar();
     renderPickShown();
@@ -2171,17 +2187,53 @@
           await fn(item);
           done += 1;
         } catch (err) {
-          failed.push((item.name || item.id) + "（" + err.message + "）");
+          failed.push({ name: item.name || item.id, id: item.id, err: err.message });
         }
       }
     });
     return { done: done, failed: failed };
   }
 
+  // 1.9.59: ten names glued into one toast is a wall that vanishes in two
+  // seconds. The toast now says the count and points at the button; the detail
+  // waits behind it, where it can be read slowly and copied out.
   function bulkSay(done, failed, verb) {
-    if (!failed.length) toast(done + " 台已" + verb, "ok");
-    else if (done) toast(done + " 台已" + verb + "，" + failed.length + " 台没成：" + failed.join("、"), "warn");
-    else toast(failed.join("、"), "err");
+    state.bulkFail = failed.slice();
+    state.bulkFailVerb = verb;
+    renderBulkFail();
+    renderPickPill();
+    if (!failed.length) {
+      toast(done + " 台已" + verb, "ok");
+    } else if (done) {
+      toast(done + " 台已" + verb + "，" + failed.length + " 台没成", "warn");
+    } else {
+      toast(failed.length + " 台一台都没成", "err");
+    }
+  }
+
+  // The button only exists while there is something to show, and it says how
+  // many -- so a half-failed batch can never look like a clean one.
+  function renderBulkFail() {
+    const btn = $("bulkFail");
+    if (!btn) return;
+    const rows = state.bulkFail || [];
+    btn.hidden = !rows.length;
+    btn.textContent = "看没成的 " + rows.length + " 台";
+    btn.title = rows.length ? "上次「" + state.bulkFailVerb + "」有 " + rows.length + " 台没成" : "";
+  }
+
+  function bulkFailShow() {
+    const rows = state.bulkFail || [];
+    if (!rows.length) return;
+    const body = rows
+      .map((r) => r.name + "（" + r.id + "）\n    " + r.err)
+      .join("\n\n");
+    askRead(
+      "上次「" + state.bulkFailVerb + "」有 " + rows.length + " 台没成",
+      body +
+        "\n\n——\n成功的不在这个名单里。重试之前先看是不是同一个原因：同一台已经被别人删了、" +
+        "到期了，或者容器正忙着别的任务。"
+    );
   }
 
   async function bulkRun(kind, btn) {
@@ -2287,6 +2339,7 @@
     $("bulkNote").onclick = () => bulkNote($("bulkNote"));
     $("bulkKill").onclick = () => bulkRun("kill", $("bulkKill"));
     $("bulkPeek").onclick = () => bulkPeek();
+    $("bulkFail").onclick = () => bulkFailShow();
     $("bulkDropAway").onclick = () => bulkDropAway();
     $("bulkClear").onclick = () => bulkClear();
     $("pickPill").onclick = () => pickPillGo();
