@@ -23,6 +23,11 @@
     // A ticked box can be deleted by someone else, and then the id is all that is
     // left -- which is exactly when you need a name to say what went missing.
     picked: {},
+    // 1.9.84: ids already announced as expired, and whether the first pass has
+    // run (the first pass only takes notes -- a page opened at 03:00 with a dead
+    // sandbox in it has nothing to announce).
+    expiredSeen: {},
+    expiredSeeded: false,
     // 1.9.76: the names that were ticked and then stopped existing, waiting to be
     // mentioned once on the bar instead of subtracting one from the count in
     // silence.
@@ -947,6 +952,36 @@
         node.style.width = Math.max(0, Math.min(100, (left / total) * 100)) + "%";
       }
     });
+    watchExpiry();
+  }
+
+  // 1.9.84: the card's clock turns red on its own, but a clock you are not
+  // looking at tells you nothing -- and a sandbox expiring mid-job is the one
+  // event in this console that costs you work. So the second a box crosses into
+  // 已到期 it says so once: one toast per crossing, named, and the names that
+  // cross in the same second share one line instead of stacking four toasts.
+  // Renewal (1h) puts the box back in the future, which re-arms it.
+  function watchExpiry() {
+    const seen = state.expiredSeen;
+    const now = Date.now();
+    const just = [];
+    state.list.forEach((item) => {
+      if (!item.expires_at) { delete seen[item.id]; return; }
+      const at = new Date(item.expires_at).getTime();
+      if (!Number.isFinite(at)) { delete seen[item.id]; return; }
+      if (at > now) { delete seen[item.id]; return; }
+      if (seen[item.id]) return;
+      seen[item.id] = true;
+      just.push(item.name || item.id);
+    });
+    // First pass: remember what is already gone, say nothing about it.
+    if (!state.expiredSeeded) { state.expiredSeeded = true; return; }
+    if (!just.length || SHARE_MODE) return;
+    const head = just.slice(0, 3).join("、");
+    const more = just.length > 3 ? " 等 " + just.length + " 台" : "";
+    toast(just.length === 1
+      ? head + " 已到期，没做完的活要重来"
+      : head + more + " 已到期", "warn");
   }
 
   /* ------------------------------------------------------------ load */

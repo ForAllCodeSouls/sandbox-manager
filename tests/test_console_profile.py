@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.83", 'version="1.9.83"' in MAIN and '"version": "1.9.83"' in MAIN)
+check("main.py reports 1.9.84", 'version="1.9.84"' in MAIN and '"version": "1.9.84"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.83"}, str(sorted(_versions)))
-check("index.html pins ?v=264 on both assets",
-      "app.css?v=264" in HTML and "app.js?v=264" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.84"}, str(sorted(_versions)))
+check("index.html pins ?v=265 on both assets",
+      "app.css?v=265" in HTML and "app.js?v=265" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=263", "?v=262", "?v=261", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=264", "?v=263", "?v=262", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -1305,6 +1305,19 @@ check("...and the browser's own little × is switched off, so there is one door"
       "::-webkit-search-cancel-button" in CSS and "-webkit-appearance: none" in CSS)
 check("...and pressing it clears and keeps the caret in the box",
       re.search(r'\$\("filterClear"\)\.onclick = \(\) => \{\s*\n\s*setFilter\(""\);\s*\n\s*\$\("filterInput"\)\.focus\(\);', JS) is not None)
+
+# 1.9.84: a clock turning red is not an announcement. A box that expires while
+# you are working should say so, once, by name.
+check("tick() watches for expiry, not just for painting a clock",
+      "watchExpiry();" in JS and "function watchExpiry()" in JS)
+check("...the first pass only takes notes about boxes already gone",
+      "if (!state.expiredSeeded) { state.expiredSeeded = true; return; }" in JS)
+check("...each id is announced exactly once", "expiredSeen: {}" in JS
+      and "if (seen[item.id]) return;" in JS)
+check("...and renewal re-arms it", "if (at > now) { delete seen[item.id]; return; }" in JS)
+check("...a batch in the same second is one line, not four toasts",
+      'just.slice(0, 3).join("、")' in JS and "等 " + '" + just.length + " 台' in JS)
+check("...one box says what it cost", "已到期，没做完的活要重来" in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
