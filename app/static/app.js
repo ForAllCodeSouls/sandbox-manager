@@ -31,7 +31,10 @@
     // Kept as rows instead of one glued sentence so the pill can count them and
     // the dialog can lay name / id / reason out on their own lines.
     bulkFail: [],
-    bulkFailVerb: ""
+    bulkFailVerb: "",
+    // 1.9.62: the last reversible batch, kept so its toast can offer 撤销 until
+    // the next batch replaces it.
+    lastUndo: null
   };
   // History navigation starts at the newest entry; -1 made the first ArrowUp
   // jump to the oldest command instead of the last one typed.
@@ -130,13 +133,25 @@
     return ct.indexOf("json") >= 0 ? res.json() : res.text();
   }
 
-  function toast(message, kind) {
+  function toast(message, kind, action) {
     const wrap = $("toasts");
     if (!wrap) return;
     // Four is the point where stacked toasts start covering the toolbar; the
     // oldest one leaves instead of pushing the page down.
     while (wrap.children.length >= 4) wrap.firstElementChild.remove();
-    const node = el("div", "toast " + (kind || ""), message);
+    const node = el("div", "toast " + (kind || ""));
+    node.appendChild(el("span", "toast-text", message));
+    // 1.9.62: a toast may carry one action (「撤销」). The button stops the
+    // click from bubbling, because the toast's own job on click is to disappear.
+    if (action) {
+      const act = el("button", "toast-act", action.label);
+      act.onclick = (e) => {
+        e.stopPropagation();
+        node.remove();
+        action.run();
+      };
+      node.appendChild(act);
+    }
     node.setAttribute("role", kind === "err" ? "alert" : "status");
     node.setAttribute("aria-live", kind === "err" ? "assertive" : "polite");
     node.title = "点击关闭";
@@ -147,8 +162,10 @@
     // 1.9.30: how long a toast stays is about how much there is to do about it.
     // A red "docker 没响应，这轮没删无主容器" needs reading time; a green "已复制"
     // only needs a glance. Three seconds for both meant the error was gone before
-    // anyone finished the sentence.
-    const hold = kind === "err" ? 6000 : kind === "warn" ? 4200 : 2600;
+    // anyone finished the sentence. 1.9.62: a toast you can act on (撤销) is a
+    // decision, not a notice -- it gets a longer floor than any plain one.
+    const base = kind === "err" ? 6000 : kind === "warn" ? 4200 : 2600;
+    const hold = action ? Math.max(base, 9000) : base;
     let fade = 0;
     let drop = 0;
     const schedule = () => {
@@ -2194,6 +2211,7 @@
   // sentence is how they end up disagreeing.
   async function bulkEach(items, btn, label, fn) {
     const failed = [];
+    const ok = [];
     let done = 0;
     await withBusy(btn, label, async () => {
       // One at a time on purpose: the manager talks to a single docker socket,
@@ -2202,24 +2220,64 @@
         try {
           await fn(item);
           done += 1;
+          ok.push(item);
         } catch (err) {
           failed.push({ name: item.name || item.id, id: item.id, err: err.message });
         }
       }
     });
-    return { done: done, failed: failed };
+    return { done: done, failed: failed, ok: ok };
   }
 
   // 1.9.61: one ending for every bulk action. Store what refused, re-read the
   // list, narrow the tick to what still needs doing, then say one sentence --
   // 「续完还是十台全勾着」means the next press repeats work already done.
-  async function bulkWrap(out, verb) {
+  // 1.9.62: a clean, reversible batch also gets an 「撤销」 on that sentence. Half
+  // a batch is not offered one: undoing the half that worked while the other half
+  // refused leaves a state nobody can describe in a sentence.
+  async function bulkWrap(out, verb, undoOf) {
     state.bulkFail = out.failed.slice();
     state.bulkFailVerb = verb;
     renderBulkFail();
     await loadList(true);
     const kept = settlePicks();
-    bulkSay(out.done, out.failed, verb, kept);
+    let undo = null;
+    if (undoOf && out.ok.length && !out.failed.length) {
+      state.lastUndo = undoOf(out.ok);
+      undo = { label: "撤销", run: () => runUndo() };
+    } else {
+      state.lastUndo = null;
+    }
+    bulkSay(out.done, out.failed, verb, kept, undo);
+  }
+
+  // Walk the recorded "before" values back, one request at a time, the same way
+  // they were written. Whatever could not be put back is named, not swallowed.
+  async function runUndo() {
+    const plan = state.lastUndo;
+    state.lastUndo = null;
+    if (!plan || !plan.rows.length) return;
+    const failed = [];
+    let done = 0;
+    for (const row of plan.rows) {
+      try {
+        await plan.restore(row);
+        done += 1;
+      } catch (err) {
+        failed.push(row.name || row.id);
+      }
+    }
+    await loadList(true);
+    // Leave the boxes you just put back ticked: that is what you want to look at.
+    state.picked = {};
+    const alive = new Set(state.list.map((s) => s.id));
+    plan.rows.forEach((r) => { if (alive.has(r.id)) state.picked[r.id] = true; });
+    paintPicks();
+    renderBulkBar();
+    renderPickShown();
+    renderPickPill();
+    if (!failed.length) toast("已撤回 " + done + " 台（" + plan.what + "）", "ok");
+    else toast("撤回 " + done + " 台，" + failed.length + " 台没成：" + failed.join("、"), "warn");
   }
 
   // Keep exactly the boxes that refused and are still there; everything that
@@ -2241,11 +2299,11 @@
   // 1.9.59: ten names glued into one toast is a wall that vanishes in two
   // seconds. The toast now says the count and points at the button; the detail
   // waits behind it, where it can be read slowly and copied out.
-  function bulkSay(done, failed, verb, kept) {
+  function bulkSay(done, failed, verb, kept, undo) {
     const rest = kept === undefined ? 0 : kept;
     const tail = rest ? "（还勾着的就是这 " + rest + " 台）" : "";
     if (!failed.length) {
-      toast(done + " 台已" + verb + "，勾选已放开", "ok");
+      toast(done + " 台已" + verb + "，勾选已放开", "ok", undo || null);
     } else if (done) {
       toast(done + " 台已" + verb + "，" + failed.length + " 台没成" + tail, "warn");
     } else {
@@ -2341,7 +2399,14 @@
         await api(base + "/" + (kind === "freeze" ? "freeze" : "thaw"), { method: "POST", json: {} });
       }
     });
-    await bulkWrap(out, verb);
+    // 1.9.62: freeze and thaw are exact opposites, so the undo is the other verb.
+    // 续期 has none -- the API only ever adds time, so there is no way back.
+    await bulkWrap(out, verb, kind === "freeze" || kind === "thaw" ? (ok) => ({
+      what: kind === "freeze" ? "解冻回原样" : "冻结回原样",
+      rows: ok.map((s) => ({ id: s.id, name: s.name || s.id })),
+      restore: (row) => api("/api/sandboxes/" + encodeURIComponent(row.id) +
+        (kind === "freeze" ? "/thaw" : "/freeze"), { method: "POST", json: {} })
+    }) : null);
   }
 
   // 1.9.55: ten boxes need the same `owner=客户A` far more often than they need
@@ -2373,7 +2438,14 @@
         method: "PATCH",
         json: { labels: Object.assign({}, item.labels || {}, add) }
       }));
-    await bulkWrap(out, "加上标签（" + keys.join("、") + "）");
+    // The undo writes back each box's own previous map -- not "remove these keys",
+    // which would also drop whatever a key overwrote on the way in.
+    await bulkWrap(out, "加上标签（" + keys.join("、") + "）", (ok) => ({
+      what: "标签回到操作前",
+      rows: ok.map((s) => ({ id: s.id, name: s.name || s.id, was: s.labels || {} })),
+      restore: (row) => api("/api/sandboxes/" + encodeURIComponent(row.id),
+        { method: "PATCH", json: { labels: row.was } })
+    }));
   }
 
   async function bulkNote(btn) {
@@ -2394,7 +2466,12 @@
     }
     const out = await bulkEach(items, btn, "保存中…", (item) =>
       api("/api/sandboxes/" + encodeURIComponent(item.id), { method: "PATCH", json: { note: next } }));
-    await bulkWrap(out, next ? "更新备注" : "清空备注");
+    await bulkWrap(out, next ? "更新备注" : "清空备注", (ok) => ({
+      what: "备注回到操作前",
+      rows: ok.map((s) => ({ id: s.id, name: s.name || s.id, was: s.note || "" })),
+      restore: (row) => api("/api/sandboxes/" + encodeURIComponent(row.id),
+        { method: "PATCH", json: { note: row.was } })
+    }));
   }
 
   function wireBulk() {
