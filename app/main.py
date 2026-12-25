@@ -83,7 +83,7 @@ from .models import (
     RenameRequest,
     RenewRequest,
     SandboxInfo,
-    RestoreRequest,
+    RestoreTrashRequest,
     SandboxPatch,
     SandboxPublic,
     SessionRequest,
@@ -91,7 +91,6 @@ from .models import (
     SshInfo,
     TLSRequest,
     UpdateRequest,
-    RestoreRequest,
 )
 from .sandbox import SandboxError, manager, scrub, ssh_command
 from .store import status_bounds
@@ -1051,7 +1050,7 @@ def list_trash() -> dict:
 
 
 @app.post("/api/trash/{tid}/restore", dependencies=[Depends(require_write)])
-def restore_trash(tid: str, req: RestoreRequest, request: Request) -> dict:
+def restore_trash(tid: str, req: RestoreTrashRequest, request: Request) -> dict:
     who = getattr(request.state, "principal", None)
     info, private_key = manager.restore_deleted(
         tid, name=req.name, ttl_seconds=req.ttl_seconds, principal=who

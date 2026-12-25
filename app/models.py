@@ -83,8 +83,11 @@ class TLSRequest(BaseModel):
     regenerate: bool = Field(default=False, description="Overwrite the existing pair.")
 
 
-class RestoreRequest(BaseModel):
-    """从回收站恢复：名字可以改，寿命可以重给，其余照旧（形状来自删除时的整行）。"""
+class RestoreTrashRequest(BaseModel):
+    """从回收站恢复：名字可以改，寿命可以重给，其余照旧（形状来自删除时的整行）。
+
+    名字不能叫 `RestoreRequest`——那个已经属于「从快照还原」了，ruff 会报重定义。
+    """
 
     name: Optional[str] = Field(None, min_length=1, max_length=40)
     ttl_seconds: Optional[int] = Field(None, gt=0, le=7 * 24 * 3600)
