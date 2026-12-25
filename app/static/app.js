@@ -1749,6 +1749,9 @@
       const res = await api("/api/sandboxes/" + snaps.item.id + "/snapshots");
       const rows = res.items || [];
       if (!rows.length) { table.replaceChildren(emptyBox("还没有快照。", "在沙箱卡片上点「快照」就会出现在这里")); return; }
+      // 1.12.0 修 bug：这里原来只 append 不 clear，于是「读完 → 写备注 → 再读」
+      // 会在面板里叠出好几份表，上面还挂着一个永远转圈的「正在读快照」。
+      table.replaceChildren();
       const head = el("tr", "jobs-head");
       ["创建时间", "标签", "大小", "摘要", "操作"].forEach((text) => {
         head.appendChild(el("td", text === "大小" || text === "摘要" || text === "操作" ? "num" : "", text));
@@ -1757,7 +1760,14 @@
       rows.slice().reverse().forEach((row) => {
         const tr = el("tr");
         tr.appendChild(el("td", "name", new Date(row.created_at * 1000).toLocaleString()));
-        tr.appendChild(el("td", "", (row.label || "—") + (row.remote ? " · S3" : "")));
+        // 1.12.0：标签后面跟一句备注。备注长了在格子里截，悬停看全文。
+        const labelCell = el("td", "snap-cell", (row.label || "—") + (row.remote ? " · S3" : ""));
+        if (row.note) {
+          const note = el("span", "snap-note", row.note);
+          note.title = row.note;
+          labelCell.appendChild(note);
+        }
+        tr.appendChild(labelCell);
         tr.appendChild(el("td", "num", fmtBytes(row.size_bytes)));
         const dig = el("td", "num name", row.sha256 ? row.sha256.slice(0, 10) : "—");
         dig.title = row.sha256
@@ -1765,6 +1775,20 @@
           : "早期快照没有记录摘要，恢复时跳过校验";
         tr.appendChild(dig);
         const ops = el("td", "num");
+        const noteBtn = el("button", "tiny", row.note ? "改备注" : "备注");
+        noteBtn.onclick = async () => {
+          const text = await askText("给这份快照写一句备注（最多 200 字，留空就擦掉）", row.note || "", true);
+          if (text === null) return;
+          if (text.length > 200) { toast("备注最多 200 字", "warn"); return; }
+          noteBtn.disabled = true;
+          try {
+            await api("/api/snapshots/" + encodeURIComponent(row.id),
+                       { method: "PATCH", json: { note: text } });
+            toast(text.trim() ? "备注已保存" : "备注已清除", "ok");
+            await loadSnaps();
+          } catch (err) { toast(err.message, "err"); }
+          finally { noteBtn.disabled = false; }
+        };
         const restore = el("button", "tiny", "恢复");
         restore.onclick = async () => {
           if (!(await askConfirm("恢复会用该快照覆盖当前 /workspace 和 /home/sandbox，容器会被重启。继续？", "恢复"))) return;
@@ -1805,7 +1829,7 @@
               await loadSnaps();
             } catch (err) { toast(err.message, "err"); }
           });
-        ops.appendChild(restore); ops.appendChild(clone); ops.appendChild(del);
+        ops.appendChild(noteBtn); ops.appendChild(restore); ops.appendChild(clone); ops.appendChild(del);
         tr.appendChild(ops);
         table.appendChild(tr);
       });
@@ -2082,11 +2106,19 @@
         table.replaceChildren(emptyBox("还没有备份", "点上面的「立即备份」，或等每天那次自动备份"));
         return;
       }
-      res.items.forEach((row) => {
+      res.items.forEach((row, index) => {
         const tr = el("tr");
-        tr.appendChild(el("td", "name", row.name));
+        const nameCell = el("td", "name", row.name);
+        if (index === 0) nameCell.appendChild(el("span", "snap-note", "最新"));
+        tr.appendChild(nameCell);
         tr.appendChild(el("td", "", fmtBytes(row.bytes)));
         tr.appendChild(el("td", "", new Date(row.created_at * 1000).toLocaleString()));
+        const ops = el("td", "num");
+        const dl = el("button", "tiny", "下载");
+        dl.onclick = () => withBusy(dl, "下载中…", () =>
+          downloadArchive("/api/maintenance/backups/" + encodeURIComponent(row.name), row.name));
+        ops.appendChild(dl);
+        tr.appendChild(ops);
         table.appendChild(tr);
       });
     } catch (err) {
@@ -2107,6 +2139,37 @@
     });
   $("btnBackupList").onclick = () =>
     withBusy($("btnBackupList"), "读取中…", () => loadBackups());
+
+  // 1.12.0：按日备份不重复写文件；下载最近一份不用先去列表里翻；
+  // 审计单独导出，免得为了一张表去下一整个整包。
+  $("btnBackupDaily").onclick = () =>
+    withBusy($("btnBackupDaily"), "写入中…", async () => {
+      try {
+        const row = await api("/api/maintenance/backup/daily", { method: "POST", json: {} });
+        $("backupOut").textContent = (row.skipped
+          ? "今天已经备份过：" + row.name + " · " + fmtBytes(row.bytes || 0) + "（没有再写一个文件）"
+          : "已写入 " + row.name + " · " + fmtBytes(row.bytes || 0) +
+            (row.pruned && row.pruned.length ? " · 轮转掉 " + row.pruned.length + " 份" : ""));
+        toast(row.skipped ? "今天那份已经在，就用它" : "已按日备份", row.skipped ? "warn" : "ok");
+        await loadBackups();
+      } catch (err) { $("backupOut").textContent = "失败：" + err.message; }
+    });
+
+  $("btnBackupLatest").onclick = () =>
+    withBusy($("btnBackupLatest"), "准备中…", async () => {
+      try {
+        const res = await api("/api/maintenance/backups");
+        if (!res.items || !res.items.length) { toast("还没有备份，先做一份", "warn"); return; }
+        await downloadArchive("/api/maintenance/backups/" + encodeURIComponent(res.items[0].name),
+                              res.items[0].name);
+      } catch (err) { toast(err.message, "err"); }
+    });
+
+  $("btnExportAudit").onclick = () =>
+    withBusy($("btnExportAudit"), "导出中…", async () => {
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
+      await downloadArchive("/api/maintenance/export/audit", "audit-" + stamp + ".csv");
+    });
 
   async function loadRecordings() {
     const table = $("recTable");
@@ -3873,6 +3936,20 @@
     } finally {
       drop.querySelector("div").innerHTML = "<b>点击或拖拽文件到这里</b>";
     }
+  }
+
+  /** 带鉴权地把一个归档/CSV 拉下来存成文件。api() 的 raw 模式给的是 Response。 */
+  async function downloadArchive(path, name) {
+    try {
+      const res = await api(path, { raw: true, admin: !SHARE_MODE });
+      const blob = await res.blob();
+      const a = el("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = name || "download";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast("已下载 " + a.download, "ok");
+    } catch (err) { toast(err.message, "err"); }
   }
 
   async function downloadRemote(path) {

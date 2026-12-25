@@ -1480,3 +1480,40 @@ html[data-density="dense"] .note { margin: -2px 0 10px; }
 .trash-acts .sc-btn { padding: 6px 11px; font-size: 12.5px; }
 .trash-acts .sc-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .trash-warn { margin: 10px 0 0; color: var(--amber); }
+
+/* 1.12.0：快照备注、备份「最新」标记共用的一个小胶囊。
+   备注可能很长，格子里截断 + 悬停看全文，而不是把整行撑成两行。 */
+.snap-cell { white-space: normal; }
+.snap-note {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+@media (max-width: 720px) {
+  .snap-note { max-width: 140px; margin-left: 6px; }
+
+  /* 1.12.0：快照行多了一个「备注」按钮，320 上五列挤一行会把按钮顶出屏幕。
+     窄屏就让它换行：一行一台，四个动作独占最后一行，谁都不用横着找。 */
+  /* 窄屏一行一台，列名会挤成两行「创建时间/标签/大小/摘要」再接一行「操作」，
+     反而更难读，所以表头直接不显示——每格自己看得懂。 */
+  #snapTable tr.jobs-head { display: none; }
+  #snapTable tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+  #snapTable td { flex: 0 1 auto; text-align: left; }
+  #snapTable tr td:last-child {
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: flex-start;
+  }
+}

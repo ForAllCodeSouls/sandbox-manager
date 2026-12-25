@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=277" />
+<link rel="stylesheet" href="/static/app.css?v=278" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -344,10 +344,14 @@
       </div>
       <div class="hint" id="driftOut" style="margin-top:8px"></div>
       <div class="field" style="margin-top:16px">
-        <label>数据库备份</label>
+        <label>数据库备份
+          <button id="btnBackupList" class="tiny" style="margin-left:8px" title="重新读一遍磁盘上的备份文件">刷新列表</button>
+        </label>
         <div class="row">
           <button id="btnBackup" class="primary">立即备份</button>
-          <button id="btnBackupList" class="ghost">刷新列表</button>
+          <button id="btnBackupDaily" class="ghost" title="一天只留一份库拷贝：今天已经有就指向那份，不再多写一个文件">按日备份</button>
+          <button id="btnBackupLatest" class="ghost" title="下载最近一份归档（库拷贝或整包）">下载最近一份</button>
+          <button id="btnExportAudit" class="ghost" title="把审计表单独导成 CSV，不用先下整包再解压">导出审计 CSV</button>
         </div>
         <div class="stat-table" id="backupTable" style="margin-top:10px"></div>
         <div class="hint" style="margin-top:8px" id="backupOut"></div>
@@ -666,7 +670,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=277"></script>
+<script defer src="/static/app.js?v=278"></script>
 </body>
 </html>
 
