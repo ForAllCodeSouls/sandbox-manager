@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.60", 'version="1.9.60"' in MAIN and '"version": "1.9.60"' in MAIN)
+check("main.py reports 1.9.61", 'version="1.9.61"' in MAIN and '"version": "1.9.61"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.60"}, str(sorted(_versions)))
-check("index.html pins ?v=241 on both assets",
-      "app.css?v=241" in HTML and "app.js?v=241" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.61"}, str(sorted(_versions)))
+check("index.html pins ?v=242 on both assets",
+      "app.css?v=242" in HTML and "app.js?v=242" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -508,7 +508,7 @@ check("bulk destroy names the boxes before it deletes anything",
 check("the batch runs one request at a time, not twelve at once",
       "for (const item of items) {" in JS and "delete state.picked[item.id];" in JS)
 check("a half-failed batch says how many failed, not a wall of names",
-      '" 台没成", "warn");' in JS and "failed.join(" not in JS)
+      '" 台没成" + tail, "warn");' in JS and "failed.join(" not in JS)
 check("clearing the selection unpresses every square on screen",
       "function bulkClear()" in JS
       and "state.picked = {};" in JS.split("function bulkClear()")[1][:420]
@@ -534,10 +534,10 @@ check("...and does not ask when none of them had a note",
       '"这些沙箱本来就没有备注"' in JS)
 check("one loop and one sentence serve every bulk action",
       "async function bulkEach(items, btn, label, fn)" in JS
-      and "function bulkSay(done, failed, verb)" in JS)
+      and "function bulkSay(done, failed, verb, kept)" in JS)
 check("...so a half-failed label pass keeps the box that refused, by name",
       "failed.push({ name: item.name || item.id, id: item.id, err: err.message });" in JS
-      and "state.bulkFail = failed.slice();" in JS)
+      and "state.bulkFail = out.failed.slice();" in JS)
 check("...and the loop is still one request at a time",
       "for (const item of items) {" in JS.split("async function bulkEach")[1][:600])
 
@@ -656,6 +656,30 @@ check("...then repaints every square and the bar in one go",
           ("paintPicks();", "renderBulkBar();", "renderPickShown();", "renderPickPill();")))
 check("...and a three-button footer wraps instead of touching the edges",
       "flex-wrap: wrap" in CSS.split(".modal-foot {")[1].split("}")[0])
+
+# 1.9.61: after a batch the tick used to stay exactly as wide as before -- ten
+# boxes ticked, eight already renewed, and the next press repeats that work.
+# Every action now ends the same way: store, re-read, narrow the tick, say one line.
+check("every bulk action ends through one wrapper",
+      "async function bulkWrap(out, verb)" in JS
+      and JS.count("await bulkWrap(out") == 3
+      and JS.count("bulkSay(") == 2)
+check("...which narrows the tick to what still needs doing",
+      "function settlePicks()" in JS
+      and "const keep = rows.filter((r) => alive.has(r.id));" in JS
+      and JS.split("function settlePicks()")[1][:600].count("state.picked = {};") == 1)
+check("...only after the list has been re-read, so it counts what still exists",
+      "await loadList(true);\n    const kept = settlePicks();" in JS)
+check("a clean batch lets the selection go and says so",
+      "，勾选已放开" in JS)
+check("...a half-failed one keeps the rest ticked and says which",
+      "（还勾着的就是这 " + '" + rest + "' in JS)
+check("the bar outlives the selection when something refused",
+      "bar.hidden = !n && !(state.bulkFail || []).length;" in JS)
+check("...but 「看名单」about nothing is not offered",
+      '$("bulkPeek").hidden = !n;' in JS)
+check("...nor the three actions that can only scold an empty selection",
+      '["bulkLabel", "bulkNote", "bulkKill"].forEach((id) => { $(id).hidden = !n; });' in JS)
 
 check("the stats row is one compact line on a phone",
       ".hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;" in CSS
