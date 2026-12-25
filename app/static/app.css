@@ -760,6 +760,25 @@
   .bulkbar button#bulkClear { color: var(--muted); }
   .bulkbar button#bulkClear:hover { color: var(--text); }
 
+  /* 1.9.58: 40 cards later the bulk bar is far above the fold, and the selection
+     it describes only exists on that bar. This pill is not a second toolbar --
+     it says how many are held and takes you back to the one bar that has the
+     buttons. Fixed above the toast strip, under dialogs (z 90 vs 100/200). */
+  .pick-pill {
+    position: fixed; right: 16px; bottom: 76px; z-index: 90;
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 9px 14px; border-radius: 999px;
+    border: 1px solid var(--line-strong); background: var(--panel-solid);
+    color: var(--text); font: inherit; font-size: 12.5px;
+    box-shadow: 0 12px 30px -14px rgba(0,0,0,0.8);
+    backdrop-filter: blur(12px);
+    transition: transform .16s ease, border-color .16s ease, color .16s ease;
+  }
+  .pick-pill b { color: var(--cyan); font-variant-numeric: tabular-nums; }
+  .pick-pill:hover { border-color: var(--cyan); transform: translateY(-1px); }
+  .pick-pill:active { transform: translateY(0); }
+  @media (max-width: 420px) { .pick-pill { right: 12px; bottom: 70px; } }
+
   /* One square at the head of a card. Same 22px everywhere so a column of
      cards lines up, and 28px of hit area on a phone via the pseudo-element. */
   button.pick {

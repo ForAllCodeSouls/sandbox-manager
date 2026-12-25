@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.57", 'version="1.9.57"' in MAIN and '"version": "1.9.57"' in MAIN)
+check("main.py reports 1.9.58", 'version="1.9.58"' in MAIN and '"version": "1.9.58"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.57"}, str(sorted(_versions)))
-check("index.html pins ?v=238 on both assets",
-      "app.css?v=238" in HTML and "app.js?v=238" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.58"}, str(sorted(_versions)))
+check("index.html pins ?v=239 on both assets",
+      "app.css?v=239" in HTML and "app.js?v=239" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -544,7 +544,7 @@ check("the tick square has a 22px box and a wider hit area",
       "button.pick {" in CSS and "button.pick::before" in CSS
       and 'button.pick[aria-pressed="true"] {' in CSS)
 
-# 1.9.57: the filter is a question asked once. It is remembered per tab, said out
+# 1.9.58: the filter is a question asked once. It is remembered per tab, said out
 # loud when it comes back, and doubles as a selection ("pick the twelve that
 # match") so the bulk bar from 1.9.54 can act on what you just filtered to.
 check("the filter lives in sessionStorage, not localStorage",
@@ -573,7 +573,7 @@ check("...counting exactly what the filter shows, not the whole list",
 check("...and it is only there while a filter is actually on",
       "btn.hidden = !query || !ids.length;" in JS)
 
-# 1.9.57: picks outlive the filter that made them. Narrow the filter afterwards
+# 1.9.58: picks outlive the filter that made them. Narrow the filter afterwards
 # and the bar still counts a box that is not on screen -- 销毁 would take
 # something you can no longer see. So the bar counts them out loud, can drop
 # just those, and can list all names without hovering.
@@ -592,6 +592,26 @@ check("the one irreversible confirm also names what is off screen",
 check("「已选 N 台」can be read out as names, not hovered",
       'id="bulkPeek"' in HTML and "function bulkPeek()" in JS
       and "askRead(" in JS.split("function bulkPeek()")[1][:300])
+
+# 1.9.58: forty cards down, the bar that owns the selection is above the fold.
+# The pill reports the count and takes you back to that one bar -- it is not a
+# second toolbar (a second copy of 销毁 that far from the list would be worse).
+check("a floating pill admits a selection is still held off screen",
+      'id="pickPill"' in HTML and "已选 <b>0</b> 台 ↑" in HTML)
+check("...driven by an IntersectionObserver, not a scroll handler",
+      "new IntersectionObserver(" in JS and "io.observe($(\"bulkBar\"))" in JS
+      and "addEventListener(\"scroll\", () => renderPickPill" not in JS)
+check("...hidden whenever the bar itself is on screen",
+      "pill.hidden = !n || barInView;" in JS)
+check("...and clicking it scrolls to the bar instead of duplicating its buttons",
+      "function pickPillGo()" in JS
+      and "bar.scrollIntoView({ block: \"center\"" in JS
+      and "focus({ preventScroll: true })" in JS)
+check("...respecting reduced motion",
+      "(prefers-reduced-motion: reduce)" in JS.split("function pickPillGo()")[1][:300])
+check("...and it sits under dialogs and above content, never over a toast",
+      ".pick-pill {" in CSS and "position: fixed" in CSS.split(".pick-pill {")[1].split("}")[0]
+      and "z-index: 90" in CSS.split(".pick-pill {")[1].split("}")[0])
 
 check("the stats row is one compact line on a phone",
       ".hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;" in CSS

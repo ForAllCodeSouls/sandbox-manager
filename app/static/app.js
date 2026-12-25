@@ -2066,6 +2066,36 @@
     return items.filter((s) => !shown.has(s.id));
   }
 
+  // 1.9.58: 40 cards later the bar is far above the fold and the selection lives
+  // only on it. An IntersectionObserver says when it is out of view, so the pill
+  // costs nothing while you scroll -- no scroll handler, no reflow per frame.
+  let barInView = true;
+  function watchBulkBar() {
+    if (SHARE_MODE || !window.IntersectionObserver) return;
+    const io = new IntersectionObserver((rows) => {
+      barInView = rows[0].isIntersecting;
+      renderPickPill();
+    }, { threshold: 0 });
+    io.observe($("bulkBar"));
+  }
+
+  function renderPickPill() {
+    const pill = $("pickPill");
+    if (!pill) return;
+    const n = pickedItems().length;
+    pill.hidden = !n || barInView;
+    if (n) pill.querySelector("b").textContent = n;
+  }
+
+  function pickPillGo() {
+    const bar = $("bulkBar");
+    if (!bar || bar.hidden) return;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    bar.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+    const first = [...bar.querySelectorAll("button")].find((b) => !b.hidden && b.id !== "bulkClear");
+    if (first) first.focus({ preventScroll: true });
+  }
+
   function renderBulkBar() {
     const bar = $("bulkBar");
     if (!bar) return;
@@ -2081,6 +2111,7 @@
     drop.hidden = !away.length;
     drop.textContent = "放掉看不见的 " + away.length + " 台";
     drop.title = away.length ? away.map((s) => s.name).join("、") : "";
+    renderPickPill();
     [["bulkRenew", "renew", "续 1h"], ["bulkFreeze", "freeze", "冻结"], ["bulkThaw", "thaw", "解冻"]].forEach(
       ([id, kind, label]) => {
         const btn = $(id);
@@ -2258,6 +2289,7 @@
     $("bulkPeek").onclick = () => bulkPeek();
     $("bulkDropAway").onclick = () => bulkDropAway();
     $("bulkClear").onclick = () => bulkClear();
+    $("pickPill").onclick = () => pickPillGo();
   }
 
   /* ------------------------------------------------------------ bookkeeping */
@@ -4492,6 +4524,7 @@
     if (state.apiKey) toast("已保存 API Key", "ok");  };
   $("btnNew").onclick = () => open("ovNew");
   wireBulk();
+  watchBulkBar();
   // Same dialog from the empty state: the first thing a new install shows
   // should be a button, not only a sentence telling you where the button is.
   $("btnFirstSandbox").onclick = () => open("ovNew");
