@@ -3796,6 +3796,58 @@
     return Math.max(1, score);
   }
 
+  // 1.9.78: the palette could only find *commands*. `/` then typing a sandbox
+  // name was the most natural thing to try -- 「box-07 在哪一屏」 -- and it came
+  // back with 「没有匹配的命令」. The list is already in memory, so the boxes are
+  // entries now: kind `sbox`, the id on the right, and Enter scrolls that card
+  // into view instead of opening anything (a palette that can start a terminal
+  // by accident is a palette you learn not to use).
+  function paletteBoxes() {
+    if (SHARE_MODE) return [];
+    return (state.list || []).map((item) => ({
+      label: item.name || item.id,
+      kind: "sbox",
+      hint: item.id,
+      aliases: [item.id, item.note || ""].concat(Object.keys(item.labels || {})),
+      item: item,
+      run: () => revealCard(item),
+    }));
+  }
+
+  // Scroll the card into view and let it say "this one" for a moment. No request,
+  // no state change -- except the one case below, where the card is not on
+  // screen *because of the filter you left on*.
+  function revealCard(item) {
+    const find = () => {
+      const all = document.querySelectorAll("button.pick[data-pick]");
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].dataset.pick === item.id) return all[i].closest(".card");
+      }
+      return null;
+    };
+    let node = find();
+    if (!node) {
+      const still = (state.list || []).some((s) => s.id === item.id);
+      if (!still) {
+        toast((item.name || item.id) + " 已经不在列表里了", "warn");
+        return;
+      }
+      // Filtered away: the palette promised to show you where it is, so take the
+      // filter off rather than answering "not here" about a sandbox that is here.
+      setFilter("");
+      toast("已清掉筛选，好让你看见 " + (item.name || item.id), "warn");
+      node = find();
+      if (!node) return;
+    }
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    node.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+    node.classList.remove("flash");
+    // Re-adding in a new task restarts the state even on a card that is already
+    // flashing; a nested rAF would also work but is harder to read.
+    setTimeout(() => node.classList.add("flash"), 0);
+    setTimeout(() => node.classList.remove("flash"), 1200);
+  }
+
   function scoreCommand(query, cmd) {
     let best = fuzzyScore(query, cmd.label);
     (cmd.aliases || []).forEach((alias) => { best = Math.max(best, fuzzyScore(query, alias)); });
@@ -3811,22 +3863,36 @@
   }
 
   function renderPalette(query) {
-    const matched = paletteCommands()
+    // Nine is the right cap for a *query*: past that the hits are noise. An
+    // empty query is the index itself, and capping it at nine silently hid the
+    // tail of the table -- 主题 / 帮助 / 审计 sat behind nine rows nobody could
+    // scroll to. The list already scrolls (max-height 52vh).
+    const rank = (rows, cap) => rows
       .map((cmd) => ({ cmd: cmd, score: scoreCommand(query, cmd) }))
       .filter((row) => row.score > 0)
       .sort((a, b) => b.score - a.score)
-      // Nine is the right cap for a *query*: past that the hits are noise. An
-      // empty query is the index itself, and capping it at nine silently hid the
-      // tail of the table -- 主题 / 帮助 / 审计 sat behind nine rows nobody could
-      // scroll to. The list already scrolls (max-height 52vh).
-      .slice(0, query ? 9 : 40)
-      .map((row) => row.cmd);
+      .slice(0, cap);
+    let matched;
+    if (!query) {
+      // The index: commands only. Forty sandbox names under it would bury it.
+      matched = rank(paletteCommands(), 40).map((row) => row.cmd);
+    } else {
+      // One ranked list, not two blocks: 「终端 · box-07」 is a command that
+      // happens to mention the name (score 995), while the card itself is an
+      // exact hit (1000) -- so 找到它 comes before 操作它, which is the order you
+      // meant when you typed the name. Boxes are capped at four so that a query
+      // like "b" cannot push every command off the list.
+      const merged = rank(paletteCommands(), 40).concat(rank(paletteBoxes(), 4));
+      merged.sort((a, b) => b.score - a.score);
+      matched = merged.slice(0, 9).map((row) => row.cmd);
+    }
     palette.items = matched;
     if (palette.index >= matched.length) palette.index = 0;
     const list = $("paletteList");
     list.innerHTML = "";
     if (!matched.length) {
-      list.appendChild(el("div", "palette-empty", "没有匹配的命令 · 试试 n / 监控 / 快照"));
+      list.appendChild(el("div", "palette-empty",
+        "没有匹配的命令或沙箱 · 试试 n / 监控 / 快照"));
       return;
     }
     matched.forEach((cmd, i) => {
@@ -3837,7 +3903,7 @@
       row.appendChild(el("span", "p-label", cmd.label));
       if (cmd.hint) {
         const keys = el("span", "p-key");
-        keys.appendChild(el("kbd", "", cmd.hint));
+        keys.appendChild(el("kbd", cmd.kind === "sbox" ? "sid" : "", cmd.hint));
         row.appendChild(keys);
       }
       row.onclick = () => runPalette(cmd);
