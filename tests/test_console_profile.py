@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.76", 'version="1.9.78"' in MAIN and '"version": "1.9.78"' in MAIN)
+check("main.py reports 1.9.79", 'version="1.9.79"' in MAIN and '"version": "1.9.79"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.78"}, str(sorted(_versions)))
-check("index.html pins ?v=257 on both assets",
-      "app.css?v=259" in HTML and "app.js?v=259" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.79"}, str(sorted(_versions)))
+check("index.html pins ?v=260 on both assets",
+      "app.css?v=260" in HTML and "app.js?v=260" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -1218,6 +1218,23 @@ check("...and it cannot squeeze the name out of the row",
       re.search(r"\.palette-item kbd\.sid \{[^}]*max-width: 14ch", CSS) is not None)
 check("the empty palette now names both things it can find",
       "没有匹配的命令或沙箱" in JS)
+
+# 1.9.79: the sbox row said where the card is; it now also says how much time
+# that card has left -- two sandboxes with different remaining time, one already
+# past its expiry, so the three texts are all reachable.
+check("a sandbox row carries its remaining time",
+      "function leftText(item)" in JS and "sub: leftText(item)," in JS)
+check("...in the same words as the card's own clock",
+      '"剩 " + fmtDuration(left)' in JS and '"永久"' in JS and '"已过期"' in JS)
+check("...painted only on rows that have one, so commands keep their row",
+      'if (cmd.sub) {' in JS
+      and 'row.appendChild(el("span", "p-sub" + (cmd.sub === "已过期" ? " expired" : ""), cmd.sub));' in JS)
+check("...with the time as the part that cannot be squeezed away",
+      re.search(r"\.palette-item \.p-sub \{[^}]*flex: 0 0 auto", CSS) is not None
+      and re.search(r"\.palette-item \.p-label \{[^}]*text-overflow: ellipsis", CSS) is not None)
+check("...and an expired one in red, not in the same grey as the id",
+      re.search(r"\.p-sub\.expired \{[^}]*color: var\(--red\)", CSS) is not None
+      and re.search(r"\.p-sub\.expired \{[^}]*font-weight: 600", CSS) is not None)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)

@@ -3796,6 +3796,18 @@
     return Math.max(1, score);
   }
 
+  // 1.9.79: a sandbox row used to answer only *where* the card is. 「剩 1h 06m」
+  // beside the name answers whether walking over is worth it, and 「已过期」
+  // answers a question the flash ring cannot. Same words as the card's own
+  // clock (fmtDuration / 永久), so the row and the card never disagree.
+  function leftText(item) {
+    if (!item.expires_at) return "永久";
+    const left = Math.floor((new Date(item.expires_at).getTime() - Date.now()) / 1000);
+    if (!Number.isFinite(left)) return "永久";
+    if (left <= 0) return "已过期";
+    return "剩 " + fmtDuration(left);
+  }
+
   // 1.9.78: the palette could only find *commands*. `/` then typing a sandbox
   // name was the most natural thing to try -- 「box-07 在哪一屏」 -- and it came
   // back with 「没有匹配的命令」. The list is already in memory, so the boxes are
@@ -3808,6 +3820,7 @@
       label: item.name || item.id,
       kind: "sbox",
       hint: item.id,
+      sub: leftText(item),
       aliases: [item.id, item.note || ""].concat(Object.keys(item.labels || {})),
       item: item,
       run: () => revealCard(item),
@@ -3901,6 +3914,10 @@
       row.setAttribute("aria-selected", i === palette.index ? "true" : "false");
       row.appendChild(el("span", "p-kind", cmd.kind || "act"));
       row.appendChild(el("span", "p-label", cmd.label));
+      // 1.9.79: only sandbox rows carry `sub`; commands keep the row they had.
+      if (cmd.sub) {
+        row.appendChild(el("span", "p-sub" + (cmd.sub === "已过期" ? " expired" : ""), cmd.sub));
+      }
       if (cmd.hint) {
         const keys = el("span", "p-key");
         keys.appendChild(el("kbd", cmd.kind === "sbox" ? "sid" : "", cmd.hint));
