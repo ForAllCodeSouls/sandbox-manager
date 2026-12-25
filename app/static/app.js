@@ -27,6 +27,10 @@
     // run (the first pass only takes notes -- a page opened at 03:00 with a dead
     // sandbox in it has nothing to announce).
     expiredSeen: {},
+    // 1.9.85: counts down to a heads-up two minutes out, keyed by the id's
+    // expires_at so 续 1h re-arms it without any bookkeeping.
+    soonSeen: {},
+    soonSeeded: false,
     expiredSeeded: false,
     // 1.9.76: the names that were ticked and then stopped existing, waiting to be
     // mentioned once on the bar instead of subtracting one from the count in
@@ -953,6 +957,44 @@
       }
     });
     watchExpiry();
+    watchSoon();
+  }
+
+  // 1.9.85: 1.9.84 says something when a box is already gone, which is honest
+  // and one minute too late -- by then the work in it is gone too. This one
+  // fires two minutes out, while 续 1h still helps, and a single box carries
+  // that button inside the toast: the moment you learn it is about to die is the
+  // moment you can save it. Keyed by expires_at, so renewing re-arms it.
+  const SOON_SECONDS = 120;
+
+  function watchSoon() {
+    const seen = state.soonSeen;
+    const now = Date.now();
+    const due = [];
+    state.list.forEach((item) => {
+      if (!item.expires_at) return;
+      const at = new Date(item.expires_at).getTime();
+      if (!Number.isFinite(at) || at <= now) return;
+      const key = String(item.expires_at);
+      if (seen[item.id] === key) return;
+      if (at - now > SOON_SECONDS * 1000) return;
+      seen[item.id] = key;
+      due.push(item);
+    });
+    if (!state.soonSeeded) { state.soonSeeded = true; return; }
+    if (!due.length || SHARE_MODE) return;
+    if (due.length === 1) {
+      const item = due[0];
+      const mins = Math.max(1, Math.round((new Date(item.expires_at).getTime() - now) / 60000));
+      toast((item.name || item.id) + " 还剩 " + mins + " 分钟", "warn", {
+        label: "续 1h",
+        run: () => renewCore(item),
+      });
+      return;
+    }
+    const names = due.slice(0, 3).map((i) => i.name || i.id).join("、");
+    const more = due.length > 3 ? " 等 " + due.length + " 台" : "";
+    toast(names + more + " 快到期了（不到 2 分钟）", "warn");
   }
 
   // 1.9.84: the card's clock turns red on its own, but a clock you are not
@@ -2136,14 +2178,23 @@
     });
   }
 
+  // 1.9.85: the same errand now starts from two places -- the card's button and
+  // the heads-up toast, which has no button of its own to put a spinner in. So
+  // the work moved into renewCore() and the card keeps the busy state around it.
+  async function renewCore(item) {
+    try {
+      await api("/api/sandboxes/" + item.id + "/renew", { method: "POST", json: { ttl_seconds: 3600 } });
+      toast("已延长 1 小时", "ok");
+      await loadList(true);
+      return true;
+    } catch (err) {
+      toast(err.message, "err");
+      return false;
+    }
+  }
+
   function renewSandbox(item, btn) {
-    return withBusy(btn, "续期中…", async () => {
-      try {
-        await api("/api/sandboxes/" + item.id + "/renew", { method: "POST", json: { ttl_seconds: 3600 } });
-        toast("已延长 1 小时", "ok");
-        await loadList(true);
-      } catch (err) { toast(err.message, "err"); }
-    });
+    return withBusy(btn, "续期中…", () => renewCore(item));
   }
 
   function destroySandbox(item, btn) {
