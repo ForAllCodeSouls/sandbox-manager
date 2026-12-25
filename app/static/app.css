@@ -642,6 +642,25 @@
   .toast.warn { border-color: rgba(251,191,36,0.5); color: var(--amber); }
   /* A docker error can be three lines long; it must be readable, not clipped. */
   .toast { max-height: 40vh; overflow: auto; }
+  /* 1.9.62: a toast can carry one action (「撤销」). The sentence keeps the toast's
+     own colour; the button borrows the accent so it reads as a control, not as
+     more sentence. Still one line tall until the text needs to wrap. */
+  .toast { display: flex; align-items: center; gap: 12px; }
+  .toast .toast-text { min-width: 0; flex: 1 1 auto; }
+  .toast .toast-act {
+    flex: 0 0 auto; min-height: 26px; padding: 2px 10px; font: inherit; font-size: 12.5px;
+    border: 1px solid color-mix(in srgb, var(--cyan) 40%, transparent); border-radius: 8px;
+    background: color-mix(in srgb, var(--cyan) 12%, transparent); color: var(--cyan); cursor: pointer;
+    transition: border-color .16s ease, background .16s ease;
+  }
+  .toast .toast-act:hover { border-color: var(--cyan); background: color-mix(in srgb, var(--cyan) 20%, transparent); }
+  /* 320: side by side squeezes the sentence into three or four short lines, so
+     the button drops below it and the text gets the whole row. */
+  @media (max-width: 420px) {
+    .toast { flex-wrap: wrap; row-gap: 8px; }
+    .toast .toast-text { flex: 1 1 100%; }
+    .toast .toast-act { margin-left: auto; }
+  }
   @keyframes toastIn { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: none } }
 
   .footnote { margin-top: 34px; color: var(--dim); font-size: 12px; text-align: center; }
