@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.55", 'version="1.9.55"' in MAIN and '"version": "1.9.55"' in MAIN)
+check("main.py reports 1.9.56", 'version="1.9.56"' in MAIN and '"version": "1.9.56"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.55"}, str(sorted(_versions)))
-check("index.html pins ?v=236 on both assets",
-      "app.css?v=236" in HTML and "app.js?v=236" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.56"}, str(sorted(_versions)))
+check("index.html pins ?v=237 on both assets",
+      "app.css?v=237" in HTML and "app.js?v=237" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -485,9 +485,12 @@ check("...and the square is painted back from state after a poll rebuilds the ca
       "picked: {}," in JS and "const on = !!state.picked[item.id];" in JS)
 check("a share link never shows the square at all",
       "if (!SHARE_MODE) {" in JS.split('el("button", "pick", "")')[0][-400:])
-check("picking paints only that square, not the whole grid",
+check("picking paints the squares from state, not the whole grid",
       "function pickSandbox(id, on)" in JS
-      and 'document.querySelector(\'button.pick[data-pick="\' + cssEsc(id) + \'"]\')' in JS)
+      and "function paintPicks()" in JS
+      and 'document.querySelectorAll("button.pick[data-pick]")' in JS)
+check("...through one painter, so twelve ticks and one tick agree",
+      JS.count("paintPicks();") >= 3)
 check("an id the poll no longer returns is dropped from the count",
       "if (item) out.push(item);" in JS and "else delete state.picked[id];" in JS)
 check("each action only counts the sandboxes it can actually reach",
@@ -507,7 +510,9 @@ check("the batch runs one request at a time, not twelve at once",
 check("a half-failed batch says which ones failed and why",
       '" 台没成："' in JS and 'toast(failed.join("、"), "err");' in JS)
 check("clearing the selection unpresses every square on screen",
-      'document.querySelectorAll(\'button.pick[aria-pressed="true"]\')' in JS)
+      "function bulkClear()" in JS
+      and "state.picked = {};" in JS.split("function bulkClear()")[1][:200]
+      and "paintPicks();" in JS.split("function bulkClear()")[1][:200])
 check("the bar wraps instead of overflowing on a phone",
       ".bulkbar {" in CSS and "flex-wrap: wrap" in CSS.split(".bulkbar {")[1].split("}")[0])
 
@@ -538,6 +543,35 @@ check("...and the loop is still one request at a time",
 check("the tick square has a 22px box and a wider hit area",
       "button.pick {" in CSS and "button.pick::before" in CSS
       and 'button.pick[aria-pressed="true"] {' in CSS)
+
+# 1.9.56: the filter is a question asked once. It is remembered per tab, said out
+# loud when it comes back, and doubles as a selection ("pick the twelve that
+# match") so the bulk bar from 1.9.54 can act on what you just filtered to.
+check("the filter lives in sessionStorage, not localStorage",
+      'const FILTER_KEY = "sbx_filter";' in JS
+      and "sessionStorage.setItem(FILTER_KEY" in JS
+      and "sessionStorage.removeItem(FILTER_KEY)" in JS
+      and "localStorage.setItem(FILTER_KEY" not in JS)
+check("...and a storage that throws is not a broken console",
+      "function readFilter()" in JS and "catch (e) { return \"\"; }" in JS)
+check("every way of changing the filter goes through setFilter()",
+      "function setFilter(text)" in JS
+      and JS.count("state.filter = ") == 2)
+check("...including the label chip, the empty-state clear and Esc",
+      'chip.onclick = () => setFilter(key + "=" + value);' in JS
+      and "if (state.filter) setFilter(\"\");" in JS
+      and JS.count("setFilter(\"\")") >= 3)
+check("a restored filter says so, because a short list otherwise looks broken",
+      '"已恢复上次筛选：" + kept + "（Esc 清空）"' in JS)
+check("the filterbar offers to tick everything it shows",
+      'id="btnPickShown"' in HTML and "function pickShown()" in JS)
+check("...and the same button offers the way back out",
+      '"取消勾选这 " + ids.length + " 台"' in JS)
+check("...counting exactly what the filter shows, not the whole list",
+      "function shownIds()" in JS
+      and "function shownIds()" in JS.split("function renderPickShown")[0])
+check("...and it is only there while a filter is actually on",
+      "btn.hidden = !query || !ids.length;" in JS)
 
 check("the stats row is one compact line on a phone",
       ".hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;" in CSS
