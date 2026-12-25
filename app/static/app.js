@@ -2378,34 +2378,77 @@
     btn.title = rows.length ? "上次「" + state.bulkFailVerb + "」有 " + rows.length + " 台没成" : "";
   }
 
+  // 1.9.64: the report could only leave this page through the clipboard, and the
+  // sentence this file usually travels with is "this one refuses, look for
+  // yourself" -- which wants a file, not a paste. One builder feeds the dialog,
+  // 复制全文 and the download, so the three can never disagree.
+  function bulkFailText() {
+    const rows = state.bulkFail || [];
+    const head =
+      "Sandbox Console · 批量「" + state.bulkFailVerb + "」失败记录\n" +
+      "失败：" + rows.length + " 台" +
+      (state.bulkFailAt
+        ? "　跑完于 " + fullStamp(state.bulkFailAt / 1000) + "（" + reportAge(state.bulkFailAt) + "）"
+        : "") + "\n";
+    const body = rows.map((r) => r.name + "（" + r.id + "）\n    " + r.err).join("\n\n");
+    return head + "\n" + body +
+      "\n\n——\n成功的不在这个名单里。重试之前先看是不是同一个原因：同一台已经被别人删了、" +
+      "到期了，或者容器正忙着别的任务。\n";
+  }
+
+  // sandbox-report-20261225-1423.txt
+  function reportName(at) {
+    const d = new Date(at || Date.now());
+    const p = (n) => String(n).padStart(2, "0");
+    return "sandbox-report-" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) +
+      "-" + p(d.getHours()) + p(d.getMinutes()) + ".txt";
+  }
+
+  // Blob + a temporary <a download>: no server round trip, no new endpoint, and
+  // nothing to clean up on the host. The toast names the file, because a download
+  // that lands in some folder you did not pick is easy to miss.
+  function downloadText(name, text) {
+    let url = "";
+    try {
+      url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast("已存为 " + name, "ok");
+      return true;
+    } catch (e) {
+      toast("浏览器不让下载，先「复制全文」也一样", "err");
+      return false;
+    } finally {
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 4000);
+    }
+  }
+
   function bulkFailShow() {
     const rows = state.bulkFail || [];
     if (!rows.length) return;
-    const body = rows
-      .map((r) => r.name + "（" + r.id + "）\n    " + r.err)
-      .join("\n\n");
     // 1.9.60: reading the report almost always ends in "so try those again".
     // That move lives in the report itself, so you never re-tick ten squares by
     // hand to retry the two that refused.
     const alive = new Set(state.list.map((s) => s.id));
     const back = rows.filter((r) => alive.has(r.id)).length;
-    const actions = back
-      ? [{
-          label: back === rows.length ? "只勾回这 " + back + " 台" : "只勾回还在的 " + back + " 台",
-          run: (close) => { close(); repickFailed(); }
-        }]
-      : [];
-    // A report that survived a reload has to say so, or it reads as something
-    // that just happened (and its 「只勾回」 would look like a live task).
-    const stamp = state.bulkFailAt
-      ? "这批跑完于 " + fullStamp(state.bulkFailAt / 1000) + "（" + reportAge(state.bulkFailAt) + "）。\n"
-      : "";
+    const actions = [];
+    if (back) {
+      actions.push({
+        label: back === rows.length ? "只勾回这 " + back + " 台" : "只勾回还在的 " + back + " 台",
+        run: (close) => { close(); repickFailed(); }
+      });
+    }
+    actions.push({
+      label: "存成 txt",
+      run: (close) => { downloadText(reportName(state.bulkFailAt), bulkFailText()); close(); }
+    });
     askRead(
       "上次「" + state.bulkFailVerb + "」有 " + rows.length + " 台没成",
-      body +
-        "\n\n——\n" + stamp +
-        "成功的不在这个名单里。重试之前先看是不是同一个原因：同一台已经被别人删了、" +
-        "到期了，或者容器正忙着别的任务。",
+      bulkFailText(),
       actions
     );
   }
