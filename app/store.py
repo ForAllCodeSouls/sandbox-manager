@@ -159,6 +159,20 @@ CREATE TABLE IF NOT EXISTS snapshots (
 );
 CREATE INDEX IF NOT EXISTS idx_snap_sandbox ON snapshots(sandbox_id);
 
+-- 1.11.0 回收站：删掉一台不等于必须立刻失去它。这里存删除那一刻的整行
+-- （record 是 JSON），加上删除前自动快照的 id；纪录在,就能原样建回来。
+CREATE TABLE IF NOT EXISTS trash (
+    id          TEXT PRIMARY KEY,
+    sandbox_id  TEXT NOT NULL,
+    name        TEXT,
+    deleted_at  INTEGER NOT NULL,
+    snapshot_id TEXT,
+    record      TEXT NOT NULL,
+    restored_at INTEGER,                 -- 恢复成功后写一笔，行留着当凭据
+    restored_as TEXT                     -- 恢复出来的新 id
+);
+CREATE INDEX IF NOT EXISTS idx_trash_deleted ON trash(deleted_at);
+
 CREATE TABLE IF NOT EXISTS jobs (
     id          TEXT PRIMARY KEY,
     kind        TEXT NOT NULL,
@@ -363,6 +377,102 @@ class Store:
         ok = verdict == ["ok"]
         detail = "通过" if ok else "；".join(verdict)[:200]
         return {"ok": ok, "detail": detail, "size_bytes": size, "counts": counts}
+
+    # ------------------------------------------------------------- 回收站
+    def add_trash(
+        self,
+        sandbox_id: str,
+        record: dict,
+        snapshot_id: Optional[str] = None,
+        deleted_at: Optional[int] = None,
+    ) -> dict:
+        """Park a deleted sandbox so it can be built back from its snapshot.
+
+        The row is the *whole* record, not a reference: the sandbox row is about
+        to be deleted, and rebuilding needs the shape (cpus, memory, template,
+        labels) that will no longer exist anywhere else.
+        """
+        row = {
+            "id": secrets.token_hex(6),
+            "sandbox_id": sandbox_id,
+            "name": record.get("name"),
+            "deleted_at": int(deleted_at or time.time()),
+            "snapshot_id": snapshot_id,
+            "record": dict(record),
+        }
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO trash (id, sandbox_id, name, deleted_at, snapshot_id, record)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    row["id"],
+                    row["sandbox_id"],
+                    row["name"],
+                    row["deleted_at"],
+                    row["snapshot_id"],
+                    json.dumps(row["record"], ensure_ascii=False),
+                ),
+            )
+            self._conn.commit()
+        return row
+
+    def trashes(self, limit: int = 200) -> list[dict]:
+        """Newest first, restored ones left out -- the list is "what I can undo"."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, sandbox_id, name, deleted_at, snapshot_id, restored_at,"
+                " restored_as FROM trash WHERE restored_at IS NULL"
+                " ORDER BY deleted_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_trash(self, trash_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM trash WHERE id = ?", (trash_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        try:
+            item["record"] = json.loads(item["record"])
+        except (TypeError, ValueError):
+            item["record"] = {}
+        return item
+
+    def mark_trash_restored(self, trash_id: str, new_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE trash SET restored_at = ?, restored_as = ? WHERE id = ?",
+                (int(time.time()), new_id, trash_id),
+            )
+            self._conn.commit()
+
+    def drop_trash(self, trash_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM trash WHERE id = ?", (trash_id,))
+            self._conn.commit()
+
+    def prune_trash(self, keep: int) -> int:
+        """Keep the newest `keep` rows; older ones are dropped.
+
+        Two lists, not one: rows still restorable are ranked among themselves, and
+        restored receipts are capped separately. Mixing them would let one restore
+        push a still-undoable row out of the bin, which is the wrong thing to lose.
+        Snapshots are not touched here -- snapshot retention owns those files.
+        """
+        gone = 0
+        with self._lock:
+            for state in ("restored_at IS NULL", "restored_at IS NOT NULL"):
+                gone += self._conn.execute(
+                    "DELETE FROM trash WHERE " + state + " AND id NOT IN ("
+                    " SELECT id FROM trash WHERE " + state +
+                    " ORDER BY deleted_at DESC LIMIT ?)",
+                    (int(keep),),
+                ).rowcount or 0
+            self._conn.commit()
+        return max(0, int(gone))
 
     def delete(self, sandbox_id: str) -> None:
         with self._lock:

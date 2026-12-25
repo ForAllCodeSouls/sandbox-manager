@@ -83,6 +83,7 @@ from .models import (
     RenameRequest,
     RenewRequest,
     SandboxInfo,
+    RestoreRequest,
     SandboxPatch,
     SandboxPublic,
     SessionRequest,
@@ -158,7 +159,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.10.0",
+    version="1.11.0",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -628,7 +629,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.10.0",
+        "version": "1.11.0",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1029,6 +1030,42 @@ def delete_sandbox(sid: str) -> Response:
     health.forget(sid)  # a re-created id must not inherit the old verdict
     metrics.inc("sandbox_manager_sandboxes_deleted_total")
     return Response(status_code=204)
+
+
+# ------------------------------------------------------------------ 回收站
+# 1.11.0: deleting used to be the one action with no way back. The bin keeps the
+# shape of what was deleted (and the pre-delete snapshot when the operator runs
+# with SANDBOX_SNAPSHOT_ON_DELETE); restoring builds a *new* sandbox with the old
+# files, because a container that was torn down cannot be resurrected.
+@app.get("/api/trash", dependencies=[Depends(require_read)])
+def list_trash() -> dict:
+    items = manager.trash()
+    return {
+        "items": items,
+        "count": len(items),
+        # Say why 恢复 is grey instead of letting the operator discover it by
+        # clicking and reading an error.
+        "snapshot_on_delete": bool(config.SNAPSHOT_ON_DELETE),
+        "keep": int(config.TRASH_MAX),
+    }
+
+
+@app.post("/api/trash/{tid}/restore", dependencies=[Depends(require_write)])
+def restore_trash(tid: str, req: RestoreRequest, request: Request) -> dict:
+    who = getattr(request.state, "principal", None)
+    info, private_key = manager.restore_deleted(
+        tid, name=req.name, ttl_seconds=req.ttl_seconds, principal=who
+    )
+    metrics.inc("sandbox_manager_sandboxes_restored_total")
+    payload = _rehost(info, request).model_dump()
+    if payload.get("ssh") and private_key:
+        payload["ssh"]["private_key"] = private_key
+    return payload
+
+
+@app.delete("/api/trash/{tid}", dependencies=[Depends(require_admin)])
+def purge_trash(tid: str) -> dict:
+    return manager.purge_trash(tid)
 
 
 @app.post(

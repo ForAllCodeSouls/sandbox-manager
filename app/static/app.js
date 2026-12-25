@@ -2635,6 +2635,160 @@
   // the confirm box opened *before* anything was disabled, so a double click
   // opened two boxes and the second DELETE came back 404 right after the green
   // 「已销毁」. The confirm now lives inside the hold, so it can only be asked once.
+  /* ------------------------------------------------------------ 回收站 */
+  // 1.11.0: 删除以前是唯一没有回头路的动作。这里只有一件事——把「删错了」从
+  // 事故变成一次点击。能恢复的前提是删除时留了快照（SANDBOX_SNAPSHOT_ON_DELETE），
+  // 没留的话按钮是灰的并写明原因，而不是点下去才报错。
+  let trashOpen = false;
+
+  function trashRow(item, reload) {
+    const row = el("div", "trash-row");
+    const main = el("div", "trash-main");
+    main.appendChild(el("span", "trash-name", item.name || item.sandbox_id));
+    const meta = el("span", "trash-meta");
+    // 时间戳坏了就别算出「20812 天前」这种鬼话，直说不知道。
+    const stamp = Number(item.deleted_at) > 0
+      ? agoLabel(Math.max(0, Math.floor(Date.now() / 1000) - item.deleted_at)) + "删除"
+      : "删除时间未知";
+    meta.textContent = stamp + " · " + (item.template || "自定义镜像");
+    main.appendChild(meta);
+    row.appendChild(main);
+
+    const acts = el("div", "trash-acts");
+    const back = el("button", "sc-btn", "恢复");
+    back.type = "button";
+    if (!item.restorable) {
+      back.disabled = true;
+      back.title = item.snapshot_id
+        ? "它的删除前快照已经不在了（保留期过了）"
+        : "删除时没有留快照：打开 SANDBOX_SNAPSHOT_ON_DELETE 之后删的才能还原";
+    }
+    back.onclick = async () => {
+      back.disabled = true;
+      const was = back.textContent;
+      back.textContent = "恢复中…";
+      try {
+        const made = await api("/api/trash/" + encodeURIComponent(item.id) + "/restore", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        toast("已恢复成 " + (made.name || made.id), "ok");
+        const key = made.ssh && made.ssh.private_key;
+        if (key) copyAndSay(key, "新私钥已复制（旧的不能再用）");
+        reload();
+      } catch (err) {
+        toast(err.message || "没恢复成功", "err");
+        back.disabled = false;
+        back.textContent = was;
+      }
+    };
+    acts.appendChild(back);
+
+    const gone = el("button", "sc-btn danger", "彻底删除");
+    gone.type = "button";
+    gone.onclick = async () => {
+      const yes = await askConfirm(
+        "彻底删除「" + (item.name || item.sandbox_id)
+          + "」？这条记录和它的删除前快照都会删掉，之后无法恢复。",
+        "彻底删除",
+      );
+      if (!yes) return;
+      gone.disabled = true;
+      try {
+        const out = await api("/api/trash/" + encodeURIComponent(item.id), { method: "DELETE" });
+        toast(out.snapshots_deleted ? "已删除（连同 1 份快照）" : "已删除", "ok");
+        reload();
+      } catch (err) {
+        toast(err.message || "没删掉", "err");
+        gone.disabled = false;
+      }
+    };
+    acts.appendChild(gone);
+    row.appendChild(acts);
+    return row;
+  }
+
+  async function trashPanel() {
+    if (trashOpen) return;
+    trashOpen = true;
+    const opener = document.activeElement;
+    const ov = el("div", "overlay open dlg");
+    const box = el("div", "modal");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.setAttribute("aria-label", "回收站");
+    box.style.width = "min(560px, 100%)";
+    const head = el("div", "modal-head");
+    head.appendChild(el("h2", "", "回收站"));
+    const x = el("button", "close", "×");
+    head.appendChild(x);
+    const bodyBox = el("div", "modal-body");
+    const note = el("p", "hint trash-note", "");
+    const list = el("div", "trash-list");
+    bodyBox.appendChild(note);
+    bodyBox.appendChild(list);
+    const foot = el("div", "modal-foot");
+    const done = el("button", "primary", "关闭");
+    foot.appendChild(done);
+    box.appendChild(head);
+    box.appendChild(bodyBox);
+    box.appendChild(foot);
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+
+    const close = () => {
+      document.removeEventListener("keydown", onKey, true);
+      ov.remove();
+      trashOpen = false;
+      if (opener && opener.focus) opener.focus();
+    };
+    trapTab(box);
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        close();
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    x.onclick = close;
+    done.onclick = close;
+    ov.onclick = (e) => {
+      if (e.target === ov) close();
+    };
+
+    const reload = async () => {
+      list.textContent = "";
+      list.appendChild(loadingBox("读取回收站…"));
+      try {
+        const data = await api("/api/trash");
+        const items = Array.isArray(data.items) ? data.items : [];
+        note.textContent = items.length
+          ? "保留最近 " + (data.keep || 0) + " 条；恢复会建一台新沙箱（新 id、新私钥），文件是删除那一刻的。"
+          : "";
+        list.textContent = "";
+        if (!items.length) {
+          list.appendChild(emptyBox("回收站是空的", "删除的沙箱会在这里留一条，能不能还原取决于删除时有没有留快照。"));
+          return;
+        }
+        items.forEach((item) => list.appendChild(trashRow(item, reload)));
+        if (!data.snapshot_on_delete) {
+          const warn = el(
+            "p",
+            "hint trash-warn",
+            "现在没开 SANDBOX_SNAPSHOT_ON_DELETE，所以这些条目只有形状、没有文件，恢复按钮是灰的。",
+          );
+          list.appendChild(warn);
+        }
+        const first = box.querySelector(".trash-acts button:not([disabled])");
+        if (first) first.focus();
+      } catch (err) {
+        list.textContent = "";
+        list.appendChild(failedBox(err));
+      }
+    };
+    reload();
+  }
+
   /* ------------------------------------------------------------ self-check */
   // 1.10.0: the three things that have actually gone wrong in the field are a
   // corrupt sqlite page, a full data volume, and a docker socket that stopped
@@ -5974,6 +6128,7 @@ $("btnTheme").onclick = () => cycleTheme();
   if ($("btnDensity")) $("btnDensity").onclick = () => cycleDensity();
   if ($("btnAccent")) $("btnAccent").onclick = () => cycleAccent();
   if ($("btnSelfCheck")) $("btnSelfCheck").onclick = () => runSelfCheck();
+  if ($("btnTrash")) $("btnTrash").onclick = () => trashPanel();
   applyAccent(accentNow(), false);
   applyDensity(densityNow(), false);
 

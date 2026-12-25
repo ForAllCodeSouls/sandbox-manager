@@ -118,6 +118,11 @@ jobs:
       - name: Forget (per-sandbox tables are reclaimed on delete)
         run: python3 tests/test_forget.py
 
+      # 1.11.0: the recycle bin's bookkeeping -- no docker, no symlink, so it runs
+      # on every platform including a plain developer box.
+      - name: Recycle bin (parked rows, cap, restore marks the line used)
+        run: python3 tests/test_trash.py
+
       - name: Proxy budget (the throttle table is capped)
         run: python3 tests/test_proxy_budget.py
 

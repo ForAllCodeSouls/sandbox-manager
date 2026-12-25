@@ -1460,3 +1460,23 @@ html[data-density="dense"] .note { margin: -2px 0 10px; }
   .tb-actions > .ghost { padding: 8px 9px; }
   .tb-actions > button.icon { padding: 8px 9px; min-width: 0; }
 }
+
+/* 1.11.0 回收站：一行一台，名字在上、什么时候删的在下，两个动作钉在右侧。
+   窄屏时动作换到第二行（flex-wrap），不挤压名字也不出框。 */
+.trash-note { margin: 0 0 10px; }
+.trash-list { display: flex; flex-direction: column; gap: 8px; }
+.trash-row {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--card);
+}
+.trash-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 180px; }
+.trash-name {
+  font-size: 14px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.trash-meta { font-size: 12px; color: var(--muted); }
+.trash-acts { display: flex; gap: 8px; margin-left: auto; }
+.trash-acts .sc-btn { padding: 6px 11px; font-size: 12.5px; }
+.trash-acts .sc-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.trash-warn { margin: 10px 0 0; color: var(--amber); }

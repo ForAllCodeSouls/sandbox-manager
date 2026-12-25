@@ -1931,18 +1931,35 @@ class SandboxManager:
             raise SandboxError(f"cannot move {source}: {out.strip()[:200]}", 400)
         return {"from": source, "to": target}
 
-    def delete(self, sid: str) -> None:
+    def delete(self, sid: str, trash: bool = True) -> None:
+        """Tear the sandbox down; by default leave a line in the recycle bin.
+
+        `trash=False` is for internal rollbacks (a clone or a restore that failed
+        halfway): those shells were never the operator's, and parking them would
+        grow the bin with things nobody asked to keep.
+        """
         record = self.store.get(sid)
         if record is None:
             raise SandboxError(f"sandbox {sid} not found", 404)
+        snap_id: Optional[str] = None
         if config.SNAPSHOT_ON_DELETE:
             try:
-                self.snapshot_create(sid, f"pre-delete-{int(time.time())}")
+                made = self.snapshot_create(sid, f"pre-delete-{int(time.time())}")
+                snap_id = made.get("id")
                 log.info("pre-delete snapshot stored for %s", sid)
             except Exception as exc:  # noqa: BLE001 - deleting must still work
+                # The bin keeps the row anyway: the shape is still worth
+                # remembering, and "no snapshot" is what the console greys out.
                 log.warning("pre-delete snapshot failed for %s: %s", sid, exc)
         leftovers = self._teardown(record)
         self.store.delete(sid)
+        if trash:
+            try:
+                self.store.add_trash(sid, record, snap_id)
+                if config.TRASH_MAX > 0:
+                    self.store.prune_trash(int(config.TRASH_MAX))
+            except Exception as exc:  # noqa: BLE001 - the delete already succeeded
+                log.warning("could not park %s in the recycle bin: %s", sid, exc)
         if leftovers:
             # The record is gone on purpose: the container is gone too, so the
             # only thing left to clean is disk. `drift` reports orphan volumes,
@@ -2741,9 +2758,124 @@ class SandboxManager:
         log.info("cloned sandbox %s from %s snapshot %s", info.id, sid, snap_id)
         return self._to_info(self._must_get(info.id), include_key=False), private_key
 
+    # ------------------------------------------------------------- recycle bin
+    def trash(self) -> list[dict]:
+        """What the console lists: the shape of the gone sandbox, not its files.
+
+        `restorable` is the honest flag -- a row whose pre-delete snapshot is
+        gone (retention took it, or the copy failed) cannot be *restored*, and
+        the button has to say so instead of failing after the click.
+        """
+        out = []
+        for row in self.store.trashes():
+            snap = self.store.get_snapshot(row["snapshot_id"]) if row.get("snapshot_id") else None
+            full = self.store.get_trash(row["id"]) or {}
+            rec = full.get("record") or {}
+            out.append({
+                "id": row["id"],
+                "sandbox_id": row["sandbox_id"],
+                "name": row.get("name"),
+                "deleted_at": int(row["deleted_at"]),
+                "snapshot_id": row.get("snapshot_id"),
+                "restorable": bool(snap and snap.get("path")),
+                "template": rec.get("template"),
+                "cpus": rec.get("cpus"),
+                "memory": rec.get("memory"),
+                "expires_at": rec.get("expires_at"),
+            })
+        return out
+
+    def restore_deleted(
+        self,
+        trash_id: str,
+        name: Optional[str] = None,
+        ttl_seconds: Optional[int] = None,
+        principal: Optional[object] = None,
+    ) -> tuple[SandboxInfo, Optional[str]]:
+        """Build the sandbox back from the bin: same shape, same files.
+
+        A new id, a new container, a new ssh key -- unavoidable, and also the
+        point: what comes back is a fresh sandbox holding the old files, not a
+        resurrected process.
+        """
+        row = self.store.get_trash(trash_id)
+        if row is None:
+            raise SandboxError(f"trash entry {trash_id} not found", 404)
+        if row.get("restored_at"):
+            raise SandboxError("this one was already restored", 409)
+        rec = row.get("record") or {}
+        if not row.get("snapshot_id"):
+            raise SandboxError(
+                "this sandbox was deleted without a snapshot, so there is nothing to "
+                "restore; create a new sandbox instead",
+                409,
+            )
+        snap = self.store.get_snapshot(row["snapshot_id"])
+        if snap is None:
+            raise SandboxError("its pre-delete snapshot is gone (retention keeps a window)", 409)
+        template = rec.get("template")
+        if not template or template not in config.TEMPLATES:
+            raise SandboxError(
+                "it was built from a custom image, not a named template; restoring needs a template",
+                400,
+            )
+        owner = getattr(principal, "label", None) or rec.get("requested_by")
+        label = (name or "").strip() or str(rec.get("name") or "") or f"restored-{row['id'][:4]}"
+        req = CreateSandboxRequest(
+            name=label[:40],
+            ttl_seconds=ttl_seconds,
+            cpus=float(rec.get("cpus") or 1.0),
+            memory=str(rec.get("memory") or "512m"),
+            pids_limit=int(rec.get("pids_limit") or 512),
+            network="default",
+            ssh=bool(rec.get("ssh_port")),
+            template=template,
+            requested_by=owner,
+            labels={"restored_from": row["sandbox_id"], "snapshot": row["snapshot_id"]},
+        )
+        info, private_key = self.create(req, principal=principal)
+        try:
+            fresh = self._must_get(info.id)
+            lock = self._snapshot_slot(info.id)
+            try:
+                snapshots.restore(
+                    self.client, fresh, snap,
+                    self_id=self._self_id(), archive_owner=row["sandbox_id"],
+                )
+            finally:
+                lock.release()
+        except snapshots.SnapshotError as exc:
+            self._rollback_clone(info.id)
+            raise SandboxError(
+                f"restore failed while unpacking the snapshot: {exc}", exc.status_code
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - never leave the hollow shell
+            self._rollback_clone(info.id)
+            raise SandboxError(f"restore failed: {scrub(exc)}", 500) from exc
+        finally:
+            self._invalidate_status()
+        self.store.mark_trash_restored(trash_id, info.id)
+        log.info("restored %s from bin entry %s as %s", row["sandbox_id"], trash_id, info.id)
+        return self._to_info(self._must_get(info.id), include_key=False), private_key
+
+    def purge_trash(self, trash_id: str, drop_snapshot: bool = True) -> dict:
+        """Throw the line away for good; optionally delete its pre-delete snapshot."""
+        row = self.store.get_trash(trash_id)
+        if row is None:
+            raise SandboxError(f"trash entry {trash_id} not found", 404)
+        dropped = 0
+        if drop_snapshot and row.get("snapshot_id"):
+            try:
+                self.snapshot_delete(row["snapshot_id"])
+                dropped = 1
+            except SandboxError:
+                dropped = 0
+        self.store.drop_trash(trash_id)
+        return {"purged": trash_id, "snapshots_deleted": dropped}
+
     def _rollback_clone(self, sid: str) -> None:
         try:
-            self.delete(sid)
+            self.delete(sid, trash=False)
         except Exception:  # noqa: BLE001 - the original error is the useful one
             log.warning("clone rollback failed for %s", sid, exc_info=True)
 

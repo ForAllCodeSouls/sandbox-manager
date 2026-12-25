@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=276" />
+<link rel="stylesheet" href="/static/app.css?v=277" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -310,6 +310,7 @@
       <div class="stat-table" id="maintTable"></div>
       <!-- 1.10.0: 数据库 / 磁盘 / docker 三件事一次查完，失败的那条直接说原因 -->
       <div class="row" style="margin-top:12px">
+        <button id="btnTrash" class="ghost" title="删掉的沙箱在这里留一条，能还原的就还原">回收站</button>
         <button id="btnSelfCheck" class="ghost" title="数据库完整性 / 数据盘余量 / docker 连通，一次查完">自检</button>
         <span class="hint" id="selfCheckSum"></span>
       </div>
@@ -665,7 +666,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=276"></script>
+<script defer src="/static/app.js?v=277"></script>
 </body>
 </html>
 
