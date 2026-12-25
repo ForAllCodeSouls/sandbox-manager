@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.67", 'version="1.9.67"' in MAIN and '"version": "1.9.67"' in MAIN)
+check("main.py reports 1.9.68", 'version="1.9.68"' in MAIN and '"version": "1.9.68"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.67"}, str(sorted(_versions)))
-check("index.html pins ?v=248 on both assets",
-      "app.css?v=248" in HTML and "app.js?v=248" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.68"}, str(sorted(_versions)))
+check("index.html pins ?v=249 on both assets",
+      "app.css?v=249" in HTML and "app.js?v=249" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -802,6 +802,26 @@ check("the dialog and the file both carry the older batches",
 check("clearing walks back one entry at a time instead of wiping the shelf",
       "state.reports.shift();\n      syncHead();" in JS
       and '"收起一份，还剩 " + state.reports.length + " 份更早的"' in JS)
+
+# 1.9.68: the jobs sheet forgot its filter the moment it closed -- and "keep an
+# eye on the failed ones" is exactly the errand you re-select every five minutes.
+check("the jobs sheet remembers its filter too",
+      'const JOB_FILTER_KEY = "sbx_job_filter";' in JS
+      and "function saveJobFilter()" in JS
+      and "function restoreJobFilter()" in JS)
+check("...including the page size",
+      "filter: jobsView.filter, size: jobsView.size" in JS
+      and "if (PAGE_SIZES.indexOf(size) >= 0) jobsView.size = size;" in JS)
+check("...but not which page you were on",
+      "jobsView.page = 1;\n    return jobsView.filter !== \"all\"" in JS)
+check("every way into the filter writes it down",
+      "jobsView.filter = key;\n    jobsView.page = 1;\n    saveJobFilter();" in JS
+      and "onSize: (n) => { jobsView.size = n; jobsView.page = 1; saveJobFilter(); loadJobs(); }," in JS)
+check("nothing narrowed means no note left behind",
+      'if (!on) { sessionStorage.removeItem(JOB_FILTER_KEY); return; }' in JS)
+check("the sheet puts the question back once, and says what it was",
+      "if (!jobsRestored) {" in JS
+      and 'toast("已恢复上次的任务筛选：" + words.join(" · "), "ok");' in JS)
 
 # 1.9.67: the sandbox list has remembered its filter since 1.9.56; the audit panel
 # forgot everything the moment you closed it, so 「状态 404 · 最近 1 小时」 was a

@@ -3778,6 +3778,44 @@
   ];
   const jobsView = { filter: "all", page: 1, size: 40, timer: null };
 
+  // 1.9.68: the jobs sheet forgot its filter the moment it closed -- exactly what
+  // the audit panel did until 1.9.67 and the sandbox list did until 1.9.56. And the
+  // errand it is used for ("keep an eye on the failed ones") is precisely the one
+  // you re-select every five minutes. Same tab, same errand, same storage.
+  const JOB_FILTER_KEY = "sbx_job_filter";
+  let jobsRestored = false;
+
+  function saveJobFilter() {
+    try {
+      const on = jobsView.filter !== "all" || jobsView.size !== 40;
+      if (!on) { sessionStorage.removeItem(JOB_FILTER_KEY); return; }
+      sessionStorage.setItem(JOB_FILTER_KEY, JSON.stringify({
+        filter: jobsView.filter, size: jobsView.size
+      }));
+    } catch (e) { /* private mode or full: it just forgets again */ }
+  }
+
+  // Paging is deliberately *not* restored: page 3 of 失败 is a position inside a
+  // list that has moved on since (jobs finish while the sheet is closed), so the
+  // restored panel starts at the top of the same question instead of a stale page.
+  function restoreJobFilter() {
+    let data = null;
+    try { data = JSON.parse(sessionStorage.getItem(JOB_FILTER_KEY) || "null"); } catch (e) { data = null; }
+    if (!data || typeof data !== "object") return false;
+    if (data.filter && JOB_FILTERS.some((f) => f.key === data.filter)) jobsView.filter = data.filter;
+    const size = Number(data.size);
+    if (PAGE_SIZES.indexOf(size) >= 0) jobsView.size = size;
+    jobsView.page = 1;
+    return jobsView.filter !== "all" || jobsView.size !== 40;
+  }
+
+  function jobFilterWords() {
+    const bits = [];
+    if (jobsView.filter !== "all") bits.push("只看「" + jobFilterLabel(jobsView.filter) + "」");
+    if (jobsView.size !== 40) bits.push("每页 " + jobsView.size + " 条");
+    return bits;
+  }
+
   function stopJobsTimer() {
     if (jobsView.timer) { clearInterval(jobsView.timer); jobsView.timer = null; }
   }
@@ -3795,6 +3833,7 @@
   function runJobFilter(key) {
     jobsView.filter = key;
     jobsView.page = 1;
+    saveJobFilter();
     loadJobs();
   }
 
@@ -4021,7 +4060,7 @@
         table.appendChild(pagerBar({
           total: matched.length, page, pageSize: size,
           onPage: (n) => { jobsView.page = n; loadJobs(); },
-          onSize: (n) => { jobsView.size = n; jobsView.page = 1; loadJobs(); },
+          onSize: (n) => { jobsView.size = n; jobsView.page = 1; saveJobFilter(); loadJobs(); },
         }));
       }
     } catch (err) {
@@ -4062,6 +4101,16 @@
 
   $("btnJobs").onclick = () => {
     open("ovJobs");
+    // 1.9.68: put last visit's question back before the first read, once per page,
+    // and only when there is something to put back -- "已恢复" over an untouched
+    // panel is a notification about nothing.
+    if (!jobsRestored) {
+      jobsRestored = true;
+      if (restoreJobFilter()) {
+        const words = jobFilterWords();
+        if (words.length) toast("已恢复上次的任务筛选：" + words.join(" · "), "ok");
+      }
+    }
     loadJobs();
     stopJobsTimer();
     jobsView.timer = poll(() => { if ($("ovJobs").classList.contains("open")) loadJobs(); else stopJobsTimer(); }, 5000);
