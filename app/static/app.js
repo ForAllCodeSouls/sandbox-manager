@@ -1784,6 +1784,20 @@
   /* ------------------------------------------------------------ keys */
   const KEY_LABELS = ["名称", "前缀", "权限", "最近使用"];
 
+  // 1.9.52: one copy button, for the two places on this panel where text is
+  // meant to leave the browser -- the key you will never see again, and the
+  // prefix you paste into a CI variable or grep for in a 401 log. `cls` lets the
+  // prefix wear the quiet link style while keeping the same handler.
+  function copyBtn(text, what, cls, label) {
+    const btn = el("button", "tiny" + (cls ? " " + cls : ""), label || "复制");
+    btn.title = "复制" + what;
+    btn.onclick = async () => {
+      await copyText(text);
+      toast("已复制" + what, "ok");
+    };
+    return btn;
+  }
+
   async function loadKeys() {
     const table = $("keyTable");
     beginLoad(table, "正在读 API key");
@@ -1793,7 +1807,20 @@
       (res.items || []).forEach((row) => {
         const tr = el("tr");
         tr.appendChild(el("td", "name", row.label + (row.bootstrap ? " ★" : "")));
-        tr.appendChild(el("td", "", row.prefix));
+        // 1.9.52: the prefix is the half of a key that is safe to keep, and it is
+        // what a 401 in the log is matched against -- so it goes to the clipboard
+        // in one click instead of being dragged across with a mouse.
+        const preCell = el("td", "");
+        if (row.prefix) {
+          // label is the prefix itself: the value is the thing being copied, and
+          // a button that only said "复制" would make four rows look identical.
+          const pre = copyBtn(row.prefix, "前缀 " + row.prefix, "link key-prefix", row.prefix);
+          pre.title = "复制前缀 " + row.prefix + "（日志和审计里用它认这把 key）";
+          preCell.appendChild(pre);
+        } else {
+          preCell.textContent = "—";
+        }
+        tr.appendChild(preCell);
         tr.appendChild(el("td", "", row.scope));
         // 1.9.38: this was the last cell still calling `toLocaleString()` -- it
         // printed "12/25/2026, 4:50:40 AM" in a console where every other time
@@ -1840,10 +1867,16 @@
       const res = await api("/api/keys", { method: "POST", json: { label: label, scope: $("keyScope").value } });
       $("keyLabel").value = "";
       $("newKeyBox").innerHTML = "";
-      const code = el("code", "", res.key);
-      code.style.cssText = "display:block;padding:10px;border:1px solid var(--line-strong);border-radius:10px;word-break:break-all;background:rgba(255,255,255,0.04)";
-      $("newKeyBox").appendChild(el("div", "", "只显示这一次，复制保存好："));
-      $("newKeyBox").appendChild(code);
+      // 1.9.52: this panel said "只显示这一次，复制保存好" and then handed over
+      // twenty centimetres of wraps-everywhere monospace with no button. Losing
+      // it means minting again, so the button belongs in the sentence.
+      const note = el("div", "newkey-note");
+      note.appendChild(el("span", "", "只显示这一次，复制保存好："));
+      const cp = copyBtn(res.key, "这串 key");
+      cp.classList.add("primary");
+      note.appendChild(cp);
+      $("newKeyBox").appendChild(note);
+      $("newKeyBox").appendChild(el("code", "key-code", res.key));
       await loadKeys();
     } catch (err) { toast(err.message, "err"); }
   };

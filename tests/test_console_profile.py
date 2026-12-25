@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.51", 'version="1.9.51"' in MAIN and '"version": "1.9.51"' in MAIN)
+check("main.py reports 1.9.52", 'version="1.9.52"' in MAIN and '"version": "1.9.52"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.51"}, str(sorted(_versions)))
-check("index.html pins ?v=232 on both assets",
-      "app.css?v=232" in HTML and "app.js?v=232" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.52"}, str(sorted(_versions)))
+check("index.html pins ?v=233 on both assets",
+      "app.css?v=233" in HTML and "app.js?v=233" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -420,6 +420,33 @@ check("...and its time went through the shared formatter",
       and "whenCellTag(el(\"td\", \"num\"), row.last_used_at)" in JS)
 check("reading links are a thumb-sized target on a phone",
       "button.tiny.link { min-height: 28px;" in CSS)
+# 1.9.52: two pieces of text on the key panel are meant to leave the browser --
+# the key that is shown once, and the prefix a 401 in the log is matched against.
+# Both are one click now, through one helper, with the shared success toast.
+check("one copy button helper, used by both places",
+      "function copyBtn(text, what, cls, label)" in JS and JS.count("copyBtn(") == 3)
+check("...that actually writes to the clipboard and says so",
+      "await copyText(text);" in JS and 'toast("已复制" + what, "ok")' in JS)
+check("the freshly minted key can be copied without selecting it by hand",
+      'copyBtn(res.key, "这串 key")' in JS
+      and '$("newKeyBox").appendChild(el("code", "key-code", res.key))' in JS)
+check("...and the sentence that says 只显示这一次 sits next to that button",
+      "newkey-note" in JS and 'el("span", "", "只显示这一次，复制保存好：")' in JS)
+check("...with the key styled by a rule, not twenty inline characters",
+      ".key-code {" in CSS and "code.style.cssText" not in JS)
+check("...selectable in one gesture and wrapping at 320",
+      "user-select: all" in CSS
+      and "word-break: break-all" in CSS.split(".key-code {")[1].split("}")[0])
+check("the prefix in the key table is a copy door",
+      'copyBtn(row.prefix, "前缀 " + row.prefix, "link key-prefix", row.prefix)' in JS
+      and "已复制" in JS)
+check("...that wears the value's own text, not the word 复制 four times",
+      'label || "复制"' in JS and "key-prefix" in CSS)
+check("...that says what the prefix is for", "日志和审计里用它认这把 key" in JS)
+check("...and stands out only on hover, like every other value-length link",
+      "button.tiny.link.key-prefix {" in CSS and "button.tiny.link.key-prefix:hover" in CSS)
+check("a row with no prefix says so instead of printing null",
+      'preCell.textContent = "—";' in JS)
 check("a long dialog title wraps instead of breaking mid-word",
       ".modal-head h2 { white-space: nowrap; }" in CSS)
 
