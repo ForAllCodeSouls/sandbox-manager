@@ -393,6 +393,23 @@
   // 1.9.34: `null` used to mean both "cancelled" and "typed nothing", so the two
   // callers that promise 「留空则清除」 could never actually clear anything. allowEmpty
   // makes Enter/确定 hand back "" -- cancel still hands back null.
+  // 1.9.91: Tab must not walk out of a modal and land on the page behind it --
+  // and once 1.9.90 made the 提醒 panel drivable from the keyboard, "behind it"
+  // stopped being a theoretical place. One helper, three callers: dialog(),
+  // askRead() and noticesPanel().
+  function trapTab(box) {
+    box.addEventListener("keydown", (e) => {
+      if (e.key !== "Tab") return;
+      const items = Array.from(box.querySelectorAll("button, input, textarea, select"))
+        .filter((node) => !node.disabled && node.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+  }
+
   function dialog({ title, body, value, okText, danger, allowEmpty }) {
     return new Promise((resolve) => {
       const opener = document.activeElement;
@@ -445,17 +462,7 @@
           done(input.value.trim() || (allowEmpty ? "" : null));
         }
       };
-      // Tab must not walk out of a modal and land on the page behind it.
-      box.addEventListener("keydown", (e) => {
-        if (e.key !== "Tab") return;
-        const items = Array.from(box.querySelectorAll("button, input, textarea, select"))
-          .filter((node) => !node.disabled && node.offsetParent !== null);
-        if (!items.length) return;
-        const first = items[0];
-        const last = items[items.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-      });
+      trapTab(box);
       x.onclick = () => done(value !== undefined ? null : false);
       cancel.onclick = () => done(value !== undefined ? null : false);
       ok.onclick = () => done(value !== undefined
@@ -516,6 +523,7 @@
     const onKey = (e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(); }
     };
+    trapTab(box);
     copy.onclick = () => copyAndSay(text, "已复制全文");
     x.onclick = done;
     shut.onclick = done;
@@ -1239,6 +1247,7 @@
       bodyBox.appendChild(list);
     };
 
+    trapTab(box);
     x.onclick = close;
     done.onclick = close;
     ov.onclick = (e) => {

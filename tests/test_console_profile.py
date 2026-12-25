@@ -192,12 +192,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.90", 'version="1.9.90"' in MAIN and '"version": "1.9.90"' in MAIN)
+check("main.py reports 1.9.91", 'version="1.9.91"' in MAIN and '"version": "1.9.91"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.90"}, str(sorted(_versions)))
-check("index.html pins ?v=271 on both assets",
-      "app.css?v=271" in HTML and "app.js?v=271" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.91"}, str(sorted(_versions)))
+check("index.html pins ?v=272 on both assets",
+      "app.css?v=272" in HTML and "app.js?v=272" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=269", "?v=268", "?v=267", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
@@ -1419,6 +1419,16 @@ check("the hint sits in the pill row, not a second copy elsewhere",
 check("m opens the panel and the help sheet lists it",
       '{ key: "m", label: "到期提醒", admin: true, run: () => noticesPanel() },' in JS
       and "function renderHelp()" in JS)
+
+# 1.9.91: one Tab trap, three panels. It was copy-pasted inside dialog() only,
+# so askRead() and (after 1.9.90) the 提醒 panel let Tab walk out behind them.
+check("one shared Tab trap",
+      "function trapTab(box)" in JS and JS.count("trapTab(box);") == 3)
+check("...it wraps both ways and skips hidden or disabled controls",
+      "if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }" in JS
+      and "!node.disabled && node.offsetParent !== null" in JS)
+check("...and dialog() no longer carries its own copy",
+      "// Tab must not walk out of a modal" not in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
