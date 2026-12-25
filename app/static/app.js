@@ -2635,6 +2635,54 @@
   // the confirm box opened *before* anything was disabled, so a double click
   // opened two boxes and the second DELETE came back 404 right after the green
   // 「已销毁」. The confirm now lives inside the hold, so it can only be asked once.
+  /* ------------------------------------------------------------ self-check */
+  // 1.10.0: the three things that have actually gone wrong in the field are a
+  // corrupt sqlite page, a full data volume, and a docker socket that stopped
+  // answering. The server answers it (`GET /api/selfcheck`); this only renders
+  // the answer, one row per thing, and names the failure instead of dumping a
+  // stack trace in the operator's face.
+  async function runSelfCheck() {
+    const btn = $("btnSelfCheck");
+    const box = $("selfCheckBox");
+    const sum = $("selfCheckSum");
+    if (!btn || !box) return;
+    const was = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "自检中…";
+    if (sum) sum.textContent = "";
+    try {
+      const data = await api("/api/selfcheck");
+      const items = Array.isArray(data.items) ? data.items : [];
+      box.textContent = "";
+      items.forEach((item) => {
+        const row = el("div", "sc-row" + (item.ok ? "" : " bad"));
+        row.appendChild(el("span", "sc-dot"));
+        row.appendChild(el("span", "sc-label", item.label || item.key || "—"));
+        row.appendChild(el("span", "sc-detail", item.detail || ""));
+        if (item.ms || item.ms === 0) row.appendChild(el("span", "sc-ms", item.ms + " ms"));
+        box.appendChild(row);
+      });
+      box.hidden = !items.length;
+      const bad = items.filter((item) => !item.ok);
+      if (sum) {
+        sum.textContent = !items.length ? "没有结果"
+          : bad.length
+            ? bad.length + " 项不正常：" + bad.map((i) => i.label || i.key).join("、")
+            : "都正常 · " + (data.ms || 0) + " ms";
+      }
+      if (bad.length) toast("自检发现 " + bad.length + " 项不正常", "warn");
+      else toast("自检通过", "ok");
+    } catch (err) {
+      box.textContent = "";
+      box.hidden = true;
+      if (sum) sum.textContent = "";
+      toast(err.message || "自检没跑成", "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = was;
+    }
+  }
+
   function toggleFreeze(item, btn) {
     const frozen = item.status === "paused";
     return withBusy(btn, frozen ? "解冻中…" : "冻结中…", async () => {
@@ -2667,7 +2715,14 @@
 
   function destroySandbox(item, btn) {
     return withBusy(btn, "销毁中…", async () => {
-      if (!(await askConfirm("销毁 " + item.name + "？容器和两个卷都会删除，无法恢复。", "销毁"))) return;
+      // 1.10.0: a red button is one careless click away. Typing the name is not.
+      const typed = await askText(
+        "销毁 " + item.name + "：容器和两个卷都会删除，无法恢复。\n输入 " + item.name + " 确认：", "");
+      if (typed === null) return;
+      if (typed.trim() !== item.name) {
+        toast("名字不对，没有销毁", "warn");
+        return;
+      }
       try {
         await api("/api/sandboxes/" + item.id, { method: "DELETE" });
         toast("已销毁", "ok");
@@ -4141,6 +4196,57 @@
     const next = THEME_MODES[(THEME_MODES.indexOf(themeMode()) + 1) % THEME_MODES.length];
     applyTheme(next, true);
     toast("主题：" + THEME_LABEL[next], "ok");
+  }
+
+  /* -------------------------------------------------- look: accent + density */
+  // 1.10.0: two knobs, no settings page. Both are already on <html> before first
+  // paint (the inline script in index.html), so a reload never flashes cyan and
+  // airy spacing before applying the operator's choice.
+  const ACCENTS = ["cyan", "blue", "violet"];
+  const ACCENT_LABEL = { cyan: "青", blue: "蓝", violet: "紫" };
+  const ACCENT_ICON = { cyan: "◈", blue: "◆", violet: "◇" };
+
+  function accentNow() {
+    return document.documentElement.getAttribute("data-accent") || "cyan";
+  }
+
+  function applyAccent(name, persist) {
+    const safe = ACCENTS.indexOf(name) >= 0 ? name : "cyan";
+    document.documentElement.setAttribute("data-accent", safe);
+    const icon = $("accentIcon");
+    if (icon) icon.textContent = ACCENT_ICON[safe];
+    if (persist) { try { localStorage.setItem("sbx_accent", safe); } catch (e) { /* private mode */ } }
+    // The sparklines read their colours from the CSS variables, so a new accent
+    // has to re-draw them or the curves stay the old colour until the next tick.
+    if (state.sparksDrawn) drawAllSparks();
+  }
+
+  function cycleAccent() {
+    const next = ACCENTS[(ACCENTS.indexOf(accentNow()) + 1) % ACCENTS.length];
+    applyAccent(next, true);
+    toast("强调色：" + ACCENT_LABEL[next], "ok");
+  }
+
+  const DENSITIES = ["comfortable", "dense"];
+  const DENSITY_LABEL = { comfortable: "舒适", dense: "紧凑" };
+  const DENSITY_ICON = { comfortable: "▤", dense: "▦" };
+
+  function densityNow() {
+    return document.documentElement.getAttribute("data-density") || "comfortable";
+  }
+
+  function applyDensity(name, persist) {
+    const safe = DENSITIES.indexOf(name) >= 0 ? name : "comfortable";
+    document.documentElement.setAttribute("data-density", safe);
+    const icon = $("densityIcon");
+    if (icon) icon.textContent = DENSITY_ICON[safe];
+    if (persist) { try { localStorage.setItem("sbx_density", safe); } catch (e) { /* private mode */ } }
+  }
+
+  function cycleDensity() {
+    const next = DENSITIES[(DENSITIES.indexOf(densityNow()) + 1) % DENSITIES.length];
+    applyDensity(next, true);
+    toast("列表密度：" + DENSITY_LABEL[next], "ok");
   }
 
   /* ------------------------------------------------------------ sparklines */
@@ -5861,6 +5967,11 @@ try {
 }
 paintNotices();
 $("btnTheme").onclick = () => cycleTheme();
+  if ($("btnDensity")) $("btnDensity").onclick = () => cycleDensity();
+  if ($("btnAccent")) $("btnAccent").onclick = () => cycleAccent();
+  if ($("btnSelfCheck")) $("btnSelfCheck").onclick = () => runSelfCheck();
+  applyAccent(accentNow(), false);
+  applyDensity(densityNow(), false);
 
   /* ------------------------------------------------------------ shortcuts */
   function typingInField(target) {

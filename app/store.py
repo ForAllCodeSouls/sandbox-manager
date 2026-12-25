@@ -334,6 +334,36 @@ class Store:
             )
             self._conn.commit()
 
+    def quick_check(self) -> dict:
+        """One read-only pass over the database for the self-check panel.
+
+        `quick_check` is the cheap half of `integrity_check`: same page-level
+        verdict, a fraction of the time, and it is meant to be run while the
+        manager is serving. Nothing here writes, so calling it twice a minute is
+        harmless.
+        """
+        with self._lock:
+            try:
+                verdict = [row[0] for row in self._conn.execute("PRAGMA quick_check")]
+            except Exception as exc:  # noqa: BLE001 - report, never raise
+                return {"ok": False, "detail": f"quick_check 失败：{exc}"}
+            size = 0
+            try:
+                size = os.path.getsize(self._path)
+            except OSError:
+                size = 0
+            counts = {}
+            for table in ("sandboxes", "snapshots", "audit", "jobs", "api_keys"):
+                try:
+                    counts[table] = self._conn.execute(
+                        f"SELECT COUNT(*) FROM {table}"
+                    ).fetchone()[0]
+                except Exception:  # noqa: BLE001 - a missing table is the answer
+                    counts[table] = -1
+        ok = verdict == ["ok"]
+        detail = "通过" if ok else "；".join(verdict)[:200]
+        return {"ok": ok, "detail": detail, "size_bytes": size, "counts": counts}
+
     def delete(self, sandbox_id: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM sandboxes WHERE id = ?", (sandbox_id,))

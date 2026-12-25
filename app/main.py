@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlsplit
 import re
 import io
 import logging
+import os
 import secrets
 import threading
 import time
@@ -157,7 +158,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.94",
+    version="1.10.0",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -627,7 +628,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.94",
+        "version": "1.10.0",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1531,6 +1532,137 @@ async def maintenance_docker() -> dict:
     from .dockerapi import DockerAPI
 
     return await asyncio.to_thread(DockerAPI().probe)
+
+
+def human_bytes(value) -> str:
+    """Bytes as the console would say them (KB / MB / GB, one decimal).
+
+    The front end has `fmtBytes`; this is the same rounding on the server so the
+    self-check page and the cards never disagree about how big 1.5 GB is.
+    """
+    size = float(value or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(size) < 1024 or unit == "TB":
+            return ("%d %s" % (size, unit)) if unit == "B" else ("%.1f %s" % (size, unit))
+        size /= 1024.0
+    return "0 B"
+
+
+@app.get("/api/selfcheck", dependencies=[Depends(require_admin)])
+async def selfcheck() -> dict:
+    """数据库 / 磁盘 / docker 三件事，一次查完，给一句人话结论。
+
+    Every item on this page answers the same question -- "is this thing still
+    able to do its job?" -- and each one is something that has actually gone
+    wrong in the field: a corrupt sqlite page, a full data volume, a docker
+    socket that stopped answering. It is read-only, so a caller can hammer it
+    while troubleshooting; nothing here writes a row, touches a container, or
+    creates a file.
+    """
+    from shutil import disk_usage
+
+    from .dockerapi import DockerAPI
+
+    items: list[dict] = []
+    started = time.time()
+
+    began = time.time()
+    db = await asyncio.to_thread(manager.store.quick_check)
+    counts = db.get("counts") or {}
+    items.append({
+        "key": "database",
+        "label": "数据库",
+        "ok": bool(db.get("ok")),
+        "detail": "%s · %s · %s 台沙箱" % (
+            db.get("detail"),
+            human_bytes(db.get("size_bytes") or 0),
+            counts.get("sandboxes", 0),
+        ),
+        "ms": int((time.time() - began) * 1000),
+    })
+
+    began = time.time()
+    try:
+        root = os.path.dirname(config.DB_PATH) or "/"
+        usage = disk_usage(root)
+        percent = 100.0 - (usage.free / usage.total * 100.0) if usage.total else 0.0
+        items.append({
+            "key": "disk",
+            "label": "数据盘",
+            "ok": percent < float(config.DISK_WARN_PERCENT),
+            "detail": "%s 可用，已用 %.0f%%%s" % (
+                human_bytes(usage.free),
+                percent,
+                "" if percent < float(config.DISK_WARN_PERCENT)
+                else "（超过 %d%% 警戒线）" % config.DISK_WARN_PERCENT,
+            ),
+            "ms": int((time.time() - began) * 1000),
+        })
+    except OSError as exc:
+        items.append({
+            "key": "disk",
+            "label": "数据盘",
+            "ok": False,
+            "detail": "读不到数据盘：%s" % exc,
+            "ms": int((time.time() - began) * 1000),
+        })
+
+    began = time.time()
+    try:
+        probe = await asyncio.to_thread(DockerAPI().probe)
+        reachable = bool(probe.get("ok"))
+        items.append({
+            "key": "docker",
+            "label": "Docker",
+            "ok": reachable,
+            "detail": (
+                "%s · %s 个容器 · %s 个镜像" % (
+                    probe.get("version") or "已连通",
+                    probe.get("containers", "?"),
+                    probe.get("images", "?"),
+                )
+                if reachable else "连不上 docker：%s" % (probe.get("reason") or "没有原因")
+            ),
+            "ms": int((time.time() - began) * 1000),
+        })
+    except Exception as exc:  # noqa: BLE001 - the whole point is to report it
+        items.append({
+            "key": "docker",
+            "label": "Docker",
+            "ok": False,
+            "detail": "连不上 docker：%s" % str(exc)[:160],
+            "ms": int((time.time() - began) * 1000),
+        })
+
+    began = time.time()
+    try:
+        snap = manager.store.snapshot_stats()
+        items.append({
+            "key": "snapshots",
+            "label": "快照",
+            "ok": True,
+            "detail": "%d 份 · %s%s" % (
+                snap.get("count", 0),
+                human_bytes(snap.get("bytes", 0)),
+                "" if not snap.get("unsigned") else "（%d 份没有校验和）" % snap.get("unsigned"),
+            ),
+            "ms": int((time.time() - began) * 1000),
+        })
+    except Exception as exc:  # noqa: BLE001
+        items.append({
+            "key": "snapshots",
+            "label": "快照",
+            "ok": False,
+            "detail": "统计失败：%s" % str(exc)[:160],
+            "ms": int((time.time() - began) * 1000),
+        })
+
+    return {
+        "ok": all(item["ok"] for item in items),
+        "checked_at": int(time.time()),
+        "ms": int((time.time() - started) * 1000),
+        "items": items,
+    }
 
 
 @app.post("/api/maintenance/snapshots/repair", dependencies=[Depends(require_admin)])

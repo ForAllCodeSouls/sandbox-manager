@@ -1415,3 +1415,48 @@
 @media (max-width: 480px) {
   .modal-foot .bulk-renew { flex: 1 1 100%; order: -1; }
 }
+
+/* 1.10.0: 强调色。只换主色，语义色（绿=成功、黄=提醒、红=危险）一律不动 ——
+   否则「蓝色成功」和「青色危险」这种组合会让颜色失去意义。 */
+/* 主色是渐变的起点，--violet 是终点：两个都挪，否则「蓝色」和「紫色」只差一点点。 */
+html[data-accent="blue"] { --cyan: #60a5fa; --violet: #818cf8; --glow-1: rgba(96, 165, 250, 0.13); }
+html[data-accent="violet"] { --cyan: #c084fc; --violet: #f472b6; --glow-1: rgba(192, 132, 252, 0.13); }
+html[data-theme="light"][data-accent="blue"] { --cyan: #2563eb; --violet: #4f46e5; --glow-1: rgba(37, 99, 235, 0.1); }
+html[data-theme="light"][data-accent="violet"] { --cyan: #7c3aed; --violet: #db2777; --glow-1: rgba(124, 58, 237, 0.1); }
+
+/* 1.10.0: 密度。紧凑只收间距和内距，不改字号层级 —— 改字号会让二级信息读不清。 */
+html[data-density="dense"] .grid { gap: 10px; }
+html[data-density="dense"] .card { padding: 13px 14px; }
+html[data-density="dense"] .card h3 { margin-bottom: 6px; }
+html[data-density="dense"] .note { margin: -2px 0 10px; }
+
+/* 1.10.0: 自检结果 —— 一行一件事，左灯右字，失败的那行连原因一起给。 */
+.selfcheck { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.selfcheck[hidden] { display: none; }
+.sc-row {
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--inset);
+  font-size: 12.5px;
+}
+.sc-row .sc-label { flex: none; font-weight: 600; color: var(--text); min-width: 56px; }
+.sc-row .sc-detail { flex: 1; min-width: 0; color: var(--muted); line-height: 1.5; }
+.sc-row .sc-ms { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; font-size: 11.5px; }
+.sc-row .sc-dot {
+  flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--green);
+  align-self: center;
+}
+.sc-row.bad { border-color: rgba(248, 113, 113, 0.32); background: rgba(248, 113, 113, 0.07); }
+.sc-row.bad .sc-dot { background: var(--red); }
+.sc-row.bad .sc-detail { color: #fca5a5; }
+
+/* 1.10.0: two more icon buttons up top (密度 / 强调色) pushed the toolbar past
+   1180px at 1440 and the whole group fell to a second line under the title.
+   Eight buttons' worth of padding is what pays for them: 9px sides and an 8px
+   gap, and the icons lose their 38px floor -- that floor exists for a thumb, and
+   there is no thumb at 721px and up. Back to one 77px row. */
+@media (min-width: 721px) {
+  .tb-actions { gap: 8px; }
+  .tb-actions > .ghost { padding: 8px 9px; }
+  .tb-actions > button.icon { padding: 8px 9px; min-width: 0; }
+}
