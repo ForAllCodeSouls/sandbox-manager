@@ -145,10 +145,37 @@
   // says it now -- and every one of the three carries the same single way back
   // out: a filter restored without being asked for is only acceptable if
   // dropping it is one click, not a hunt through five controls.
+  // 1.9.73: a restored filter is news about a state, and that state ends the
+  // moment you touch the same controls by hand. Leaving the notice up for its
+  // full nine seconds then reads as "this is still what is in force" -- and its
+  // 放掉 button offers to undo something you already changed.
+  let restoreNote = null;
+
   function restoredToast(what, words, drop) {
     if (!words || !words.length) return;
-    toast("已恢复上次的" + what + "：" + words.join(" · "), "ok",
-          { label: "放掉", run: drop });
+    const node = toast("已恢复上次的" + what + "：" + words.join(" · "), "ok",
+                       { label: "放掉", run: drop });
+    if (!node) return;
+    restoreNote = { what: what, node: node, armed: false };
+    // The restore finishes by re-reading, and re-reading saves -- the very call
+    // that would retire this notice. So it is armed on the next task, not now:
+    // anything that writes a filter in this same turn is still the restore
+    // itself, and anything after it is the user.
+    setTimeout(() => {
+      if (restoreNote && restoreNote.node === node) restoreNote.armed = true;
+    }, 0);
+  }
+
+  // Called by the same code that writes those filters, so "the notice is gone"
+  // and "the condition changed" are one event, not two that can drift apart.
+  function retireRestoreNote(what) {
+    if (!restoreNote || restoreNote.what !== what || !restoreNote.armed) return;
+    const node = restoreNote.node;
+    restoreNote = null;
+    if (!node || !node.parentNode) return;
+    node.style.opacity = "0";
+    node.style.transition = "opacity .18s";
+    setTimeout(() => node.remove(), 200);
   }
 
   function toast(message, kind, action) {
@@ -195,6 +222,7 @@
     node.addEventListener("mouseenter", () => { clearTimeout(fade); clearTimeout(drop); });
     node.addEventListener("mouseleave", schedule);
     schedule();
+    return node;
   }
 
   // ---------------------------------------------------------------- busy buttons
@@ -747,6 +775,7 @@
       if (state.filter) sessionStorage.setItem(FILTER_KEY, state.filter);
       else sessionStorage.removeItem(FILTER_KEY);
     } catch (e) { /* private mode or storage full: the filter just is not sticky */ }
+    retireRestoreNote("筛选");
     renderGrid();
   }
 
@@ -3798,13 +3827,18 @@
   let jobsRestored = false;
 
   function saveJobFilter() {
+    const on = jobsView.filter !== "all" || jobsView.size !== 40;
+    const text = on ? JSON.stringify({
+      filter: jobsView.filter, size: jobsView.size
+    }) : null;
+    let stored = null;
+    try { stored = sessionStorage.getItem(JOB_FILTER_KEY); } catch (e) { stored = null; }
+    if (stored === text) return;
     try {
-      const on = jobsView.filter !== "all" || jobsView.size !== 40;
-      if (!on) { sessionStorage.removeItem(JOB_FILTER_KEY); return; }
-      sessionStorage.setItem(JOB_FILTER_KEY, JSON.stringify({
-        filter: jobsView.filter, size: jobsView.size
-      }));
+      if (text === null) sessionStorage.removeItem(JOB_FILTER_KEY);
+      else sessionStorage.setItem(JOB_FILTER_KEY, text);
     } catch (e) { /* private mode or full: it just forgets again */ }
+    retireRestoreNote("任务筛选");
   }
 
   // Paging is deliberately *not* restored: page 3 of 失败 is a position inside a
@@ -4187,16 +4221,26 @@
   let auditRestored = false;
 
   function saveAuditFilters() {
+    // 1.9.73: this runs on every pane switch (setAuditMode reads the boxes), and a
+    // write that writes the same bytes is not a change. Skipping it keeps the
+    // stored blob stable -- and, since the restored notice is retired here, stops
+    // merely looking at the other pane from dismissing the notice that explains
+    // what you are looking at.
+    const windowSeconds = parseInt($("auditWindow").value || "0", 10) || 0;
+    const on = !!(auditFilterQuery() || auditView.method || windowSeconds);
+    const text = on ? JSON.stringify({
+      actor: auditView.actor, req: auditView.req, status: auditView.status,
+      method: auditView.method, key: auditView.key, keyLabel: auditView.keyLabel,
+      window: windowSeconds, limit: auditView.limit
+    }) : null;
+    let stored = null;
+    try { stored = sessionStorage.getItem(AUDIT_FILTER_KEY); } catch (e) { stored = null; }
+    if (stored === text) return;
     try {
-      const windowSeconds = parseInt($("auditWindow").value || "0", 10) || 0;
-      const on = !!(auditFilterQuery() || auditView.method || windowSeconds);
-      if (!on) { sessionStorage.removeItem(AUDIT_FILTER_KEY); return; }
-      sessionStorage.setItem(AUDIT_FILTER_KEY, JSON.stringify({
-        actor: auditView.actor, req: auditView.req, status: auditView.status,
-        method: auditView.method, key: auditView.key, keyLabel: auditView.keyLabel,
-        window: windowSeconds, limit: auditView.limit
-      }));
+      if (text === null) sessionStorage.removeItem(AUDIT_FILTER_KEY);
+      else sessionStorage.setItem(AUDIT_FILTER_KEY, text);
     } catch (e) { /* private mode or full: the panel just forgets again */ }
+    retireRestoreNote("审计筛选");
   }
 
   function restoreAuditFilters() {

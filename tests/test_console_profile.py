@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.72", 'version="1.9.72"' in MAIN and '"version": "1.9.72"' in MAIN)
+check("main.py reports 1.9.73", 'version="1.9.73"' in MAIN and '"version": "1.9.73"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.72"}, str(sorted(_versions)))
-check("index.html pins ?v=253 on both assets",
-      "app.css?v=253" in HTML and "app.js?v=253" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.73"}, str(sorted(_versions)))
+check("index.html pins ?v=254 on both assets",
+      "app.css?v=254" in HTML and "app.js?v=254" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -803,6 +803,24 @@ check("clearing walks back one entry at a time instead of wiping the shelf",
       "state.reports.shift();\n      syncHead();" in JS
       and '"收起一份，还剩 " + state.reports.length + " 份更早的"' in JS)
 
+# 1.9.73: a restored-filter notice outlived the state it described, and kept
+# offering to undo a condition the user had already replaced by hand.
+check("a notice can be retired once its state changes",
+      "function retireRestoreNote(what)" in JS)
+check("...from the same code that writes the filters",
+      JS.count('retireRestoreNote("审计筛选")') == 1
+      and 'retireRestoreNote("筛选")' in JS and 'retireRestoreNote("任务筛选")' in JS)
+check("...and only when that write actually changed something",
+      "    if (stored === text) return;" in JS
+      and JS.count("if (stored === text) return;") == 2)
+check("...dropping the notice only on the task after it is posted",
+      "restoreNote = { what: what, node: node, armed: false };" in JS
+      and "if (!restoreNote || restoreNote.what !== what || !restoreNote.armed) return;" in JS)
+check("...and toast() hands back its node so it can",
+      "    schedule();\n    return node;" in JS)
+check("...while the restored words themselves are unchanged",
+      'toast("已恢复上次的" + what + "：" + words.join(" · "), "ok",' in JS)
+
 # 1.9.72: the sentence named the key and then left you to find the pin's 放掉 in
 # the other pane -- a correct label with no way out of the state it describes.
 check("the key named in the totals line is a door",
@@ -870,7 +888,7 @@ check("every way into the filter writes it down",
       "jobsView.filter = key;\n    jobsView.page = 1;\n    saveJobFilter();" in JS
       and "onSize: (n) => { jobsView.size = n; jobsView.page = 1; saveJobFilter(); loadJobs(); }," in JS)
 check("nothing narrowed means no note left behind",
-      'if (!on) { sessionStorage.removeItem(JOB_FILTER_KEY); return; }' in JS)
+      "if (text === null) sessionStorage.removeItem(JOB_FILTER_KEY);" in JS)
 check("the sheet puts the question back once, and says what it was",
       "if (!jobsRestored) {" in JS
       and 'restoredToast("任务筛选", words, dropJobFilter);' in JS
@@ -892,7 +910,7 @@ check("...storing the window as \"how far back\", never as an absolute timestamp
 check("...an exact status code gets pinned back into the class-only select",
       'pinAuditCode(/^\\d{3}$/.test(data.status) ? data.status : "");' in JS)
 check("nothing narrows the panel when there is nothing to remember",
-      "if (!on) { sessionStorage.removeItem(AUDIT_FILTER_KEY); return; }" in JS
+      "if (text === null) sessionStorage.removeItem(AUDIT_FILTER_KEY);" in JS
       and "auditView.method = \"\";\n    saveAuditFilters();" in JS)
 check("the restore happens once, before the first read, and says so",
       "if (!keepFilters && !auditRestored) {" in JS
