@@ -2037,6 +2037,34 @@
     renderBulkBar();
   }
 
+  // 1.9.55: one sequential loop, one verdict sentence, shared by every bulk
+  // action. bulkRun grew a second caller the moment 标签/备注 wanted the same
+  // "two went, one refused, here is its name" sentence, and two copies of that
+  // sentence is how they end up disagreeing.
+  async function bulkEach(items, btn, label, fn) {
+    const failed = [];
+    let done = 0;
+    await withBusy(btn, label, async () => {
+      // One at a time on purpose: the manager talks to a single docker socket,
+      // and a dozen parallel calls is how you make it look hung.
+      for (const item of items) {
+        try {
+          await fn(item);
+          done += 1;
+        } catch (err) {
+          failed.push((item.name || item.id) + "（" + err.message + "）");
+        }
+      }
+    });
+    return { done: done, failed: failed };
+  }
+
+  function bulkSay(done, failed, verb) {
+    if (!failed.length) toast(done + " 台已" + verb, "ok");
+    else if (done) toast(done + " 台已" + verb + "，" + failed.length + " 台没成：" + failed.join("、"), "warn");
+    else toast(failed.join("、"), "err");
+  }
+
   async function bulkRun(kind, btn) {
     let items = pickedItems().filter((s) => bulkApplies(kind, s));
     if (!items.length) {
@@ -2049,33 +2077,75 @@
       const more = items.length > 5 ? " 等 " + items.length + " 台" : "";
       if (!(await askConfirm("销毁 " + items.length + " 台沙箱（" + names + more + "）？容器和两个卷都会删除，无法恢复。", "全部销毁"))) return;
     }
-    const failed = [];
-    let done = 0;
-    await withBusy(btn, verb + "中…", async () => {
-      // One at a time on purpose: the manager talks to a single docker socket,
-      // and a dozen parallel DELETEs is how you make it look hung.
-      for (const item of items) {
-        try {
-          if (kind === "kill") {
-            await api("/api/sandboxes/" + encodeURIComponent(item.id), { method: "DELETE" });
-            delete state.picked[item.id];
-          } else if (kind === "renew") {
-            await api("/api/sandboxes/" + encodeURIComponent(item.id) + "/renew", {
-              method: "POST", json: { ttl_seconds: 3600 }
-            });
-          } else {
-            const path = kind === "freeze" ? "freeze" : "thaw";
-            await api("/api/sandboxes/" + encodeURIComponent(item.id) + "/" + path, { method: "POST", json: {} });
-          }
-          done += 1;
-        } catch (err) {
-          failed.push((item.name || item.id) + "（" + err.message + "）");
-        }
+    const out = await bulkEach(items, btn, verb + "中…", async (item) => {
+      const base = "/api/sandboxes/" + encodeURIComponent(item.id);
+      if (kind === "kill") {
+        await api(base, { method: "DELETE" });
+        delete state.picked[item.id];
+      } else if (kind === "renew") {
+        await api(base + "/renew", { method: "POST", json: { ttl_seconds: 3600 } });
+      } else {
+        await api(base + "/" + (kind === "freeze" ? "freeze" : "thaw"), { method: "POST", json: {} });
       }
     });
-    if (!failed.length) toast(done + " 台已" + verb, "ok");
-    else if (done) toast(done + " 台已" + verb + "，" + failed.length + " 台没成：" + failed.join("、"), "warn");
-    else toast(failed.join("、"), "err");
+    bulkSay(out.done, out.failed, verb);
+    await loadList(true);
+    renderBulkBar();
+  }
+
+  // 1.9.55: ten boxes need the same `owner=客户A` far more often than they need
+  // ten dialogs. Merge, never replace: a box may already carry `env=debug`, and
+  // a bulk tagging pass that quietly wipes it is the bug people only find later.
+  async function bulkLabels(btn) {
+    const items = pickedItems();
+    if (!items.length) {
+      toast("先勾几台沙箱", "warn");
+      return;
+    }
+    const text = await askText(
+      "给这 " + items.length + " 台加标签：写成 owner=客户A, env=debug（同名的键以这次为准，其他标签保留）",
+      "", true);
+    if (text === null) return;
+    const add = textToLabels(text);
+    const keys = Object.keys(add);
+    if (!keys.length) {
+      toast("没有要加的标签", "warn");
+      return;
+    }
+    const bad = keys.find((k) => !/^[A-Za-z0-9_.-]{1,32}$/.test(k));
+    if (bad) {
+      toast("标签名只能用字母、数字、点、横线或下划线：" + bad, "err");
+      return;
+    }
+    const out = await bulkEach(items, btn, "加标签中…", (item) =>
+      api("/api/sandboxes/" + encodeURIComponent(item.id), {
+        method: "PATCH",
+        json: { labels: Object.assign({}, item.labels || {}, add) }
+      }));
+    bulkSay(out.done, out.failed, "加上标签（" + keys.join("、") + "）");
+    await loadList(true);
+    renderBulkBar();
+  }
+
+  async function bulkNote(btn) {
+    const items = pickedItems();
+    if (!items.length) {
+      toast("先勾几台沙箱", "warn");
+      return;
+    }
+    const next = await askText("给这 " + items.length + " 台写同一句备注（留空则清空它们的备注）", "", true);
+    if (next === null) return;
+    if (!next) {
+      const had = items.filter((s) => s.note).length;
+      if (!had) {
+        toast("这些沙箱本来就没有备注", "warn");
+        return;
+      }
+      if (!(await askConfirm("这 " + had + " 台原有的备注会被清空，继续？", "清空备注"))) return;
+    }
+    const out = await bulkEach(items, btn, "保存中…", (item) =>
+      api("/api/sandboxes/" + encodeURIComponent(item.id), { method: "PATCH", json: { note: next } }));
+    bulkSay(out.done, out.failed, next ? "更新备注" : "清空备注");
     await loadList(true);
     renderBulkBar();
   }
@@ -2085,6 +2155,8 @@
     $("bulkRenew").onclick = () => bulkRun("renew", $("bulkRenew"));
     $("bulkFreeze").onclick = () => bulkRun("freeze", $("bulkFreeze"));
     $("bulkThaw").onclick = () => bulkRun("thaw", $("bulkThaw"));
+    $("bulkLabel").onclick = () => bulkLabels($("bulkLabel"));
+    $("bulkNote").onclick = () => bulkNote($("bulkNote"));
     $("bulkKill").onclick = () => bulkRun("kill", $("bulkKill"));
     $("bulkClear").onclick = () => bulkClear();
   }
