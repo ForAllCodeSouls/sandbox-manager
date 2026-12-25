@@ -192,12 +192,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.93", 'version="1.9.93"' in MAIN and '"version": "1.9.93"' in MAIN)
+check("main.py reports 1.9.94", 'version="1.9.94"' in MAIN and '"version": "1.9.94"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.93"}, str(sorted(_versions)))
-check("index.html pins ?v=274 on both assets",
-      "app.css?v=274" in HTML and "app.js?v=274" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.94"}, str(sorted(_versions)))
+check("index.html pins ?v=275 on both assets",
+      "app.css?v=275" in HTML and "app.js?v=275" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=269", "?v=268", "?v=267", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
@@ -1436,8 +1436,8 @@ check("the 续 1h button sits beside the row, not inside it",
       'const line = el("div", "nrow");' in JS and "line.appendChild(row);" in JS
       and "line.appendChild(rn);" in JS and "list.appendChild(line);" in JS)
 check("it is offered for 快到期 rows whose sandbox is still on the board",
-      'const live = g.k === "soon"' in JS
-      and '(state.list || []).find((s) => (s.name || s.id) === g.name) : null;' in JS)
+      'const live = g.k === "soon" ? renewTarget(g.name) : null;' in JS
+      and '(state.list || []).find((s) => (s.name || s.id) === name);' in JS)
 check("...the click renews without also jumping",
       "e.stopPropagation();" in JS
       and 'withBusy(rn, "续期中…", () => renewCore(live))' in JS)
@@ -1462,6 +1462,34 @@ check("opening a history keeps the focus on the switch",
 check("clearing the history clears the expansions with it",
       'state.notices = [];' in JS
       and JS.count("state.expandedNotices = Object.create(null);") == 2)
+
+# 1.9.94: renew every 快到期 sandbox from the panel, with one confirm.
+check("the bulk button only shows up for two or more",
+      'renewAll.hidden = soon.length < 2;' in JS
+      and '"全部续 1h（" + soon.length + "）"' in JS)
+check("...it confirms once for the whole batch, and names them",
+      'askDo("给 " + who + " 各续 1 小时？", "续 1h")' in JS
+      and 'targets.map((t) => t.name || t.id).join("、")' in JS)
+check("...with a calm button, since renewing takes nothing away",
+      "function askDo(body, okText) {" in JS
+      and 'okText: okText || "继续", danger: false' in JS)
+check("...and writes one at a time, counting what worked",
+      'for (const item of targets) {' in JS
+      and 'await api("/api/sandboxes/" + item.id + "/renew",' in JS
+      and '" 台没成：" + bad.join' in JS)
+check("...targets are recomputed at click time, not trusted from the paint",
+      'const targets = noticeGroups("soon")' in JS)
+check("a renewed line stops offering 续 1h until a newer 快到期 lands",
+      "function renewTarget(name)" in JS
+      and 'return newest && newest.k === "soon" ? item : null;' in JS)
+check("a renewal is written down as its own fact, already seen",
+      'recordNotice("renewed", item.name || item.id, true);' in JS
+      and 'recordNotice("renewed", g.name, true);' in JS
+      and "state.notices.unshift({ k: kind, n: name, t: Date.now(), r: !!seen });" in JS)
+check("...so the row wears 已续 1h in green, not 快到期 in amber",
+      'NOTICE_KIND_LABEL = { expired: "到期", soon: "快到期", renewed: "已续 1h" }' in JS
+      and 'kind === "renewed" ? " live" : ""' in JS
+      and ".notice .nk.live {" in CSS and ".nhevent .nk.live {" in CSS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)

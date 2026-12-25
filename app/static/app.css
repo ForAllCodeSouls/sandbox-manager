@@ -1318,6 +1318,12 @@
     color: var(--red); border-color: rgba(248, 113, 113, 0.38);
     background: rgba(248, 113, 113, 0.1);
   }
+  /* 1.9.94: a box you just gave an hour back is not in trouble -- it reads green
+     for the same reason a saved form does. */
+  .notice .nk.live {
+    color: var(--green); border-color: rgba(74, 222, 128, 0.36);
+    background: rgba(74, 222, 128, 0.1);
+  }
   .notice .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* 1.9.88: the repeat count. Dimmer than the name and on its own line of the
      row's axis, so "box-07 ×4" reads as a name plus a tally, not as a name. */
@@ -1349,6 +1355,10 @@
   .nhevent .nk.dead {
     color: var(--red); border-color: rgba(248, 113, 113, 0.3);
     background: rgba(248, 113, 113, 0.08);
+  }
+  .nhevent .nk.live {
+    color: var(--green); border-color: rgba(74, 222, 128, 0.28);
+    background: rgba(74, 222, 128, 0.08);
   }
   .nhevent .nht { margin-left: auto; font-variant-numeric: tabular-nums; }
   .notecount { margin: 0 0 8px; color: var(--dim); font-size: 12.5px; }
@@ -1398,3 +1408,10 @@
   @media (min-width: 1024px) {
     .tb-actions { gap: 6px; }
   }
+
+/* 1.9.94: on a phone the panel footer now has three buttons, and 全部续 1h is
+   the one that wants room. Give it the whole first row and let the two smaller
+   ones share the second -- no reaching for a button that wrapped out of the box. */
+@media (max-width: 480px) {
+  .modal-foot .bulk-renew { flex: 1 1 100%; order: -1; }
+}
