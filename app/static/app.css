@@ -733,6 +733,19 @@
     color: var(--dim); max-width: 14ch; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap;
   }
+  /* 1.9.79: the name now shares its row with a short 「剩 1h 06m」/「已过期」.
+     The name is the part that may shrink (ellipsis) and the time is the part
+     that may not, so a long name never pushes 「已过期」 off a 320px screen. */
+  .palette-item .p-label {
+    flex: 0 1 auto; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .palette-item .p-sub {
+    flex: 0 0 auto; font-size: 11.5px; color: var(--dim); white-space: nowrap;
+  }
+  /* 11.5px red on a dark panel reads as maroon; the weight is what makes it a
+     warning rather than a faded label. */
+  .palette-item .p-sub.expired { color: var(--red); font-weight: 600; }
   .palette-item.on, .palette-item:hover { background: var(--glass); }
   .palette-item.on .p-label { color: var(--cyan); }
   .palette-empty { padding: 18px 14px; color: var(--dim); font-size: 13px; text-align: center; }
