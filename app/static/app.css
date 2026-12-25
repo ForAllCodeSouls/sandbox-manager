@@ -803,6 +803,27 @@
   }
   .filterbar input:focus { outline: none; border-color: var(--cyan); }
   .filterbar .hint { font-size: 11.5px; }
+  /* 1.9.83: the × lives above the input's right padding; the wrapper exists only
+     to hold it there, so the input keeps its 420px cap and nothing else moves. */
+  .filterbox { flex: 1 1 240px; min-width: 0; max-width: 420px; display: flex; position: relative; }
+  .filterbox input { width: 100%; max-width: none; padding-right: 38px; }
+  .filterclear {
+    position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+    width: 26px; height: 26px; padding: 0; border-radius: 8px;
+    display: grid; place-items: center;
+    border: 1px solid transparent; background: transparent;
+    color: var(--muted); font-size: 15px; line-height: 1;
+  }
+  .filterclear:hover { color: var(--text); background: var(--glass-strong); border-color: var(--line); }
+  /* Chromium already paints its own × inside type="search" -- no hit padding, no
+     focus ring, invisible until the box has focus, and absent in Firefox. Left
+     alone you get two ✕ side by side. One door: ours. */
+  .filterbox input[type="search"]::-webkit-search-cancel-button,
+  .filterbox input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; display: none; }
+  .filterclear:active { transform: translateY(-50%); }
+  .filterclear:focus-visible { outline: none; border-color: var(--cyan); color: var(--text); }
+  /* The keyboard hint is for people who have a keyboard. */
+  @media (max-width: 720px) { .kbdhint { display: none; } }
   /* 1.9.56: "勾选筛出的 N 台" rides beside the count on a desktop, and takes its
      own line under the box on a phone instead of squeezing the count to nothing. */
   .filterbar #btnPickShown {
@@ -1223,6 +1244,7 @@
   @media (max-width: 560px) {
     .filterbar { row-gap: 6px; }
     .filterbar input { flex-basis: 100%; max-width: none; }
+    .filterbox { flex-basis: 100%; max-width: none; }
   }
 
   /* 1.9.82: 1.9.81 had to scroll *around* the sticky header, because on a 320px

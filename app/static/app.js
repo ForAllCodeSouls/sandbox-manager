@@ -788,6 +788,16 @@
     try { return sessionStorage.getItem(FILTER_KEY) || ""; } catch (e) { return ""; }
   }
 
+  // 1.9.83: the filter box said "f 聚焦，Esc 清空" -- which is advice for someone
+  // with a keyboard. On a phone there is neither, so the box gets a door you can
+  // press: a × inside its right edge, shown exactly when there is something to
+  // clear. It clears and leaves the caret in the box, the same errand the empty
+  // state's 「清除筛选」 button runs.
+  function syncFilterClear() {
+    const btn = $("filterClear");
+    if (btn) btn.hidden = !state.filter;
+  }
+
   function setFilter(text) {
     state.filter = text || "";
     if ($("filterInput").value !== state.filter) $("filterInput").value = state.filter;
@@ -847,6 +857,9 @@
       : state.list;
     $("filters").hidden = !state.list.length;
     $("filterCount").textContent = query ? visible.length + " / " + state.list.length + " 个匹配" : "";
+    // renderGrid runs on every list/filter change, restore included, so the
+    // × can never disagree with the box it sits in.
+    syncFilterClear();
     // The bulk bar is a property of the list, not of the cards: it must drop ids
     // that were destroyed (or that the poll no longer returns) before it can
     // claim a count.
@@ -5388,6 +5401,10 @@
     setFilter("");
     e.target.blur();
   });
+  $("filterClear").onclick = () => {
+    setFilter("");
+    $("filterInput").focus();
+  };
   $("btnPickShown").onclick = () => pickShown();
 
   async function loadInfo() {
