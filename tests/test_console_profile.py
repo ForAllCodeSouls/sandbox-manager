@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.62", 'version="1.9.62"' in MAIN and '"version": "1.9.62"' in MAIN)
+check("main.py reports 1.9.63", 'version="1.9.63"' in MAIN and '"version": "1.9.63"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.62"}, str(sorted(_versions)))
-check("index.html pins ?v=243 on both assets",
-      "app.css?v=243" in HTML and "app.js?v=243" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.63"}, str(sorted(_versions)))
+check("index.html pins ?v=244 on both assets",
+      "app.css?v=244" in HTML and "app.js?v=244" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -710,6 +710,30 @@ check("...撤回之后那几台重新被勾上，好让人看见",
       "plan.rows.forEach((r) => { if (alive.has(r.id)) state.picked[r.id] = true; });" in JS)
 check("...and on a phone the button drops below the sentence, not beside it",
       "flex-wrap: wrap; row-gap: 8px;" in CSS.split("@media (max-width: 420px)")[1][:200])
+
+# 1.9.63: the report of a half-failed batch lived in memory, so the Ctrl-R you
+# press the moment something refuses ("did it really?") wiped it. Now it is kept
+# per tab with an age on it, and a clean batch erases it.
+check("the failure list of a batch survives a reload", 
+      'const REPORT_KEY = "sbx_bulk_report";' in JS
+      and "function saveBulkReport()" in JS
+      and "function readBulkReport()" in JS)
+check("...written the moment the batch ends, and erased when it comes back clean",
+      "const rows = state.bulkFail || [];\n      if (!rows.length) { sessionStorage.removeItem(REPORT_KEY); return; }" in JS
+      and "state.bulkFailAt = out.failed.length ? Date.now() : 0;\n    saveBulkReport();" in JS)
+check("...a report older than half an hour is dropped, not posed as news",
+      "const REPORT_TTL = 30 * 60 * 1000;" in JS
+      and "if (!at || Date.now() - at > REPORT_TTL) { clearBulkReport(); return null; }" in JS)
+check("...and rows that no longer look like rows are dropped, not rendered as undefined",
+      '.filter((r) => r && typeof r.id === "string" && r.id)' in JS)
+check("clearing the selection clears the saved report too",
+      "state.bulkFailAt = 0;\n    clearBulkReport();" in JS)
+check("on boot it comes back on the bar and says out loud how old it is",
+      "function restoreBulkReport()" in JS
+      and '"），点批量条能看",' in JS.replace("\n", "")
+      and "restoreBulkReport();\n\n  if (SHARE_MODE) {" in JS)
+check("the report itself wears its age, so 只勾回 is not mistaken for a live task",
+      '"这批跑完于 " + fullStamp(state.bulkFailAt / 1000) + "（" + reportAge(state.bulkFailAt) + "）。' in JS)
 
 check("the stats row is one compact line on a phone",
       ".hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;" in CSS

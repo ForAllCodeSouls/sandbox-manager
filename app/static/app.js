@@ -32,6 +32,9 @@
     // the dialog can lay name / id / reason out on their own lines.
     bulkFail: [],
     bulkFailVerb: "",
+    // 1.9.63: when that batch ran, so a report that outlived the page can say
+    // how old it is instead of posing as this minute's news.
+    bulkFailAt: 0,
     // 1.9.62: the last reversible batch, kept so its toast can offer 撤销 until
     // the next batch replaces it.
     lastUndo: null
@@ -2179,6 +2182,8 @@
     // selection clears the report with it. Nothing else can bring it back, which
     // is intended: a stale failure list is worse than none.
     state.bulkFail = [];
+    state.bulkFailAt = 0;
+    clearBulkReport();
     renderBulkFail();
     paintPicks();
     renderBulkBar();
@@ -2238,6 +2243,8 @@
   async function bulkWrap(out, verb, undoOf) {
     state.bulkFail = out.failed.slice();
     state.bulkFailVerb = verb;
+    state.bulkFailAt = out.failed.length ? Date.now() : 0;
+    saveBulkReport();
     renderBulkFail();
     await loadList(true);
     const kept = settlePicks();
@@ -2311,6 +2318,55 @@
     }
   }
 
+  // 1.9.63: the report of a half-failed batch lived only in memory, so the Ctrl-R
+  // you press the moment something refuses ("did it really?") erased the only
+  // record of which ones and why -- exactly when you need it most. sessionStorage,
+  // same reasoning as the filter, plus a shelf life: a report from this morning is
+  // not a task, it is archaeology.
+  const REPORT_KEY = "sbx_bulk_report";
+  const REPORT_TTL = 30 * 60 * 1000;
+
+  function reportAge(at) {
+    const ms = Date.now() - (Number(at) || 0);
+    if (!at || ms < 60000) return "刚刚";
+    if (ms < 3600000) return Math.floor(ms / 60000) + " 分钟前";
+    if (ms < 86400000) return Math.floor(ms / 3600000) + " 小时前";
+    return "更早";
+  }
+
+  function saveBulkReport() {
+    try {
+      const rows = state.bulkFail || [];
+      if (!rows.length) { sessionStorage.removeItem(REPORT_KEY); return; }
+      sessionStorage.setItem(
+        REPORT_KEY,
+        JSON.stringify({ verb: state.bulkFailVerb, at: state.bulkFailAt || Date.now(), rows: rows })
+      );
+    } catch (e) { /* private mode or full: the report just does not outlive the page */ }
+  }
+
+  function clearBulkReport() {
+    try { sessionStorage.removeItem(REPORT_KEY); } catch (e) { /* nothing to clean */ }
+  }
+
+  function readBulkReport() {
+    let raw = "";
+    try { raw = sessionStorage.getItem(REPORT_KEY) || ""; } catch (e) { return null; }
+    if (!raw) return null;
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { return null; }
+    if (!data || !Array.isArray(data.rows) || !data.rows.length) return null;
+    const at = Number(data.at) || 0;
+    if (!at || Date.now() - at > REPORT_TTL) { clearBulkReport(); return null; }
+    // Anything that no longer looks like a row is dropped rather than rendered
+    // as "undefined（undefined）" -- an old page's leftovers must not break this one.
+    const rows = data.rows
+      .filter((r) => r && typeof r.id === "string" && r.id)
+      .map((r) => ({ id: r.id, name: String(r.name || r.id), err: String(r.err || "") }));
+    if (!rows.length) { clearBulkReport(); return null; }
+    return { verb: String(data.verb || "上次的操作"), at: at, rows: rows };
+  }
+
   // The button only exists while there is something to show, and it says how
   // many -- so a half-failed batch can never look like a clean one.
   function renderBulkFail() {
@@ -2339,10 +2395,16 @@
           run: (close) => { close(); repickFailed(); }
         }]
       : [];
+    // A report that survived a reload has to say so, or it reads as something
+    // that just happened (and its 「只勾回」 would look like a live task).
+    const stamp = state.bulkFailAt
+      ? "这批跑完于 " + fullStamp(state.bulkFailAt / 1000) + "（" + reportAge(state.bulkFailAt) + "）。\n"
+      : "";
     askRead(
       "上次「" + state.bulkFailVerb + "」有 " + rows.length + " 台没成",
       body +
-        "\n\n——\n成功的不在这个名单里。重试之前先看是不是同一个原因：同一台已经被别人删了、" +
+        "\n\n——\n" + stamp +
+        "成功的不在这个名单里。重试之前先看是不是同一个原因：同一台已经被别人删了、" +
         "到期了，或者容器正忙着别的任务。",
       actions
     );
@@ -4843,6 +4905,23 @@
     }
   };
 
+  // 1.9.63: put a fresh-but-real report back on the bar after a reload. Said out
+  // loud, with its age, because a silent button that says "看没成的 2 台" on a page
+  // you just opened reads as two failures you have somehow already caused.
+  function restoreBulkReport() {
+    const rep = readBulkReport();
+    if (!rep) return;
+    state.bulkFail = rep.rows;
+    state.bulkFailVerb = rep.verb;
+    state.bulkFailAt = rep.at;
+    renderBulkFail();
+    renderBulkBar();
+    toast(
+      "上次「" + rep.verb + "」有 " + rep.rows.length + " 台没成（" + reportAge(rep.at) + "），点批量条能看",
+      "warn"
+    );
+  }
+
   /* ------------------------------------------------------------ boot */
   renderHelp();
   applyTheme(themeMode(), false);
@@ -4852,6 +4931,8 @@
     if (query.addEventListener) query.addEventListener("change", onChange);
     else if (query.addListener) query.addListener(onChange);
   }
+
+  restoreBulkReport();
 
   if (SHARE_MODE) {
     $("btnNew").hidden = true;
