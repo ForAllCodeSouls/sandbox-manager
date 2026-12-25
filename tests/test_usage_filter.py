@@ -92,6 +92,16 @@ def main() -> None:
     check("/api/usage honours key=", _by_key(page) == {OLD: 2}, _by_key(page))
     check("...and says which conditions it applied",
           page.get("filters", {}).get("key") == OLD, page.get("filters"))
+    # 1.9.71: the pane prints "from <when> to now", so the window it was handed
+    # has to come back with the answer -- a total without its start time is a
+    # number you cannot act on.
+    windowed = api.get("/api/usage", headers=AUTH,
+                       params={"key": NEW, "since": 1_800_000_004}).json()
+    check("...and the window it was given",
+          windowed.get("since") == 1_800_000_004 and windowed.get("until") is None,
+          {"since": windowed.get("since"), "until": windowed.get("until")})
+    check("...narrowing the numbers as well",
+          windowed["totals"]["calls"] == 2, windowed["totals"])
     check("...an actor filter comes back as one", 
           _by_key(api.get("/api/usage", headers=AUTH, params={"actor": "ci-bot"}).json())
           == {OLD: 2, NEW: 1})

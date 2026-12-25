@@ -4743,6 +4743,28 @@
     axis.appendChild(el("span", "", dayLabel(days[days.length - 1].ts)));
   }
 
+  // The sentence under the hint says two things a total cannot: which condition
+  // is in force, and from when. Both come from the response, not from
+  // `auditView`, so a server that ignored a parameter shows up as a mismatch
+  // instead of a confident lie.
+  function usageLine(res) {
+    const filters = res.filters || {};
+    let scope = "全部来源";
+    if (filters.key) {
+      const label = auditView.key === filters.key && auditView.keyLabel
+        ? auditView.keyLabel : filters.key.slice(0, 8);
+      scope = "只看密钥 " + label + " 的调用";
+    } else if (filters.actor) {
+      scope = "只看 " + filters.actor + " 的调用";
+    }
+    let span = "全部时间";
+    if (res.since) {
+      span = res.until ? "从 " + whenText(res.since) + " 到 " + whenText(res.until)
+                       : "从 " + whenText(res.since) + " 到现在";
+    }
+    return scope + " · " + span;
+  }
+
   async function loadUsage() {
     const table = $("usageTable");
     beginLoad(table, "正在读用量");
@@ -4752,6 +4774,9 @@
       const totals = res.totals || { calls: 0, errors: 0 };
       $("auditSub").textContent = totals.calls + " 次调用" + (totals.errors ? " · " + totals.errors + " 次失败" : "") +
         " · " + rows.length + " 个来源";
+      const line = $("usageLine");
+      line.textContent = usageLine(res);
+      line.hidden = false;
       drawUsageBars(res.days || []);
       table.innerHTML = "";
       if (!rows.length) {

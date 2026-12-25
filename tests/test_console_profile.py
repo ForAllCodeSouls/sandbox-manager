@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.70", 'version="1.9.70"' in MAIN and '"version": "1.9.70"' in MAIN)
+check("main.py reports 1.9.71", 'version="1.9.71"' in MAIN and '"version": "1.9.71"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.70"}, str(sorted(_versions)))
-check("index.html pins ?v=251 on both assets",
-      "app.css?v=251" in HTML and "app.js?v=251" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.71"}, str(sorted(_versions)))
+check("index.html pins ?v=252 on both assets",
+      "app.css?v=252" in HTML and "app.js?v=252" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -802,6 +802,18 @@ check("the dialog and the file both carry the older batches",
 check("clearing walks back one entry at a time instead of wiping the shelf",
       "state.reports.shift();\n      syncHead();" in JS
       and '"收起一份，还剩 " + state.reports.length + " 份更早的"' in JS)
+
+# 1.9.71: 1.9.70 taught the server to say which conditions it applied; the pane
+# still did not say them back, so "9 次调用" could be nine calls by this key or
+# nine by everyone in a window you forgot you set.
+check("the totals pane has a line for what it is counting",
+      'id="usageLine"' in HTML and "function usageLine(res)" in JS)
+check("...written from the server's answer, not from our own intent",
+      'const filters = res.filters || {};' in JS and "if (filters.key) {" in JS)
+check("...and it names the window it was given",
+      'res.until ? "从 " + whenText(res.since) + " 到 " + whenText(res.until)' in JS)
+check("...while an unfiltered read says so plainly",
+      '"全部来源" ' in JS or 'let scope = "全部来源";' in JS)
 
 # 1.9.70: the totals pane could only be narrowed by the window, so "how much has
 # this key been calling" -- the question the keys panel sends you there for -- had

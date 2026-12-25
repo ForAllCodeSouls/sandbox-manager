@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=251" />
+<link rel="stylesheet" href="/static/app.css?v=252" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -607,6 +607,10 @@
       <div class="stat-table" id="auditTable" style="margin-top:10px"></div>
       </div>
       <div id="auditUsagePane" hidden>
+        <!-- 1.9.71: since 1.9.70 the server says which conditions it applied, but the
+             pane never said them back -- so "9 次调用" could be nine calls by this
+             key or nine by everyone in a window you forgot you set. -->
+        <div class="hint" id="usageLine" hidden></div>
         <div class="hint" id="usageHint">按密钥汇总调用次数、失败数和耗时；没有密钥的调用（bootstrap、OIDC 登录、单次票据）按 actor 单列，不会被藏起来。</div>
         <div class="usage-bars" id="usageBars" aria-hidden="true"></div>
         <div class="usage-axis" id="usageAxis"></div>
@@ -634,7 +638,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=251"></script>
+<script defer src="/static/app.js?v=252"></script>
 </body>
 </html>
 
