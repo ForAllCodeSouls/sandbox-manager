@@ -30,6 +30,11 @@
     // 1.9.85: counts down to a heads-up two minutes out, keyed by the id's
     // expires_at so 续 1h re-arms it without any bookkeeping.
     soonSeen: {},
+    // 1.9.86: a toast you were not looking at is a note slipped into a drawer.
+    // While the tab is hidden these buckets collect the same news; the one
+    // summary is delivered when you come back.
+    awayExpired: [],
+    awaySoon: [],
     soonSeeded: false,
     expiredSeeded: false,
     // 1.9.76: the names that were ticked and then stopped existing, waiting to be
@@ -983,6 +988,13 @@
     });
     if (!state.soonSeeded) { state.soonSeeded = true; return; }
     if (!due.length || SHARE_MODE) return;
+    if (document.visibilityState === "hidden") {
+      due.forEach((item) => state.awaySoon.push({
+        name: item.name || item.id,
+        expires_at: item.expires_at,
+      }));
+      return;
+    }
     if (due.length === 1) {
       const item = due[0];
       const mins = Math.max(1, Math.round((new Date(item.expires_at).getTime() - now) / 60000));
@@ -996,6 +1008,42 @@
     const more = due.length > 3 ? " 等 " + due.length + " 台" : "";
     toast(names + more + " 快到期了（不到 2 分钟）", "warn");
   }
+
+  // 1.9.86: what the hidden tab kept, said once when you come back. Anything
+  // that expired during the gap is reported as expired (it is), anything still
+  // in the window says how long is left *now*, not how long it had then -- a
+  // summary that quotes a stale number is worse than none.
+  function flushAway() {
+    const expired = state.awayExpired.slice();
+    const soon = state.awaySoon.slice();
+    state.awayExpired = [];
+    state.awaySoon = [];
+    if (!expired.length && !soon.length) return;
+    if (expired.length) {
+      const names = expired.slice(0, 3).join("、");
+      const more = expired.length > 3 ? " 等 " + expired.length + " 台" : "";
+      toast(expired.length === 1
+        ? "你不在时 " + names + " 到期了，没做完的活要重来"
+        : "你不在时 " + expired.length + " 台到期：" + names + more, "warn");
+    }
+    const now = Date.now();
+    const left = soon
+      .map((s) => {
+        const at = new Date(s.expires_at).getTime();
+        return { name: s.name, mins: Math.max(0, Math.round((at - now) / 60000)) };
+      })
+      .filter((s) => s.mins > 0);
+    if (!left.length) return;
+    const parts = left.slice(0, 3).map((s) => s.name + " 剩 " + s.mins + " 分钟").join("、");
+    const more = left.length > 3 ? " 等 " + left.length + " 台" : "";
+    toast(left.length === 1
+      ? parts + " 就要到期了"
+      : parts + more + " 就要到期了", "warn");
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") flushAway();
+  });
 
   // 1.9.84: the card's clock turns red on its own, but a clock you are not
   // looking at tells you nothing -- and a sandbox expiring mid-job is the one
@@ -1019,6 +1067,11 @@
     // First pass: remember what is already gone, say nothing about it.
     if (!state.expiredSeeded) { state.expiredSeeded = true; return; }
     if (!just.length || SHARE_MODE) return;
+    // Hidden tab: keep the news, do not spend it on nobody.
+    if (document.visibilityState === "hidden") {
+      just.forEach((name) => state.awayExpired.push(name));
+      return;
+    }
     const head = just.slice(0, 3).join("、");
     const more = just.length > 3 ? " 等 " + just.length + " 台" : "";
     toast(just.length === 1
