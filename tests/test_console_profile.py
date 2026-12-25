@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.82", 'version="1.9.82"' in MAIN and '"version": "1.9.82"' in MAIN)
+check("main.py reports 1.9.83", 'version="1.9.83"' in MAIN and '"version": "1.9.83"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.82"}, str(sorted(_versions)))
-check("index.html pins ?v=263 on both assets",
-      "app.css?v=263" in HTML and "app.js?v=263" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.83"}, str(sorted(_versions)))
+check("index.html pins ?v=264 on both assets",
+      "app.css?v=264" in HTML and "app.js?v=264" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=262", "?v=261", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=263", "?v=262", "?v=261", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -1285,6 +1285,26 @@ check("...and 6px gaps, because 8px bought a fifth toolbar row",
       re.search(r"@media \(max-width: 480px\) \{[^@]*\.tb-actions \{ gap: 6px; \}", CSS) is not None)
 check("...and the block comes last, so no 720px rule silently wins over it",
       CSS.index("@media (max-width: 480px)") > CSS.index("@media (max-width: 720px)"))
+
+# 1.9.83: the filter box advertised "f 聚焦，Esc 清空" -- neither exists on a
+# phone. Now the keys are a hint you can lose and the box has a door to press.
+check("the filter box carries a clear button",
+      'id="filterClear"' in HTML and 'class="filterclear"' in HTML
+      and 'aria-label="清空筛选"' in HTML)
+check("...it starts hidden, because an empty box needs no door",
+      re.search(r'id="filterClear" class="filterclear" type="button" hidden', HTML) is not None)
+check("...and the keyboard advice is its own line, not placeholder text",
+      "· f 聚焦，Esc 清空" not in HTML
+      and re.search(r'<span class="hint kbdhint">f 聚焦 · Esc 清空</span>', HTML) is not None)
+check("...hidden on a phone by the same 720px rule as the rest",
+      re.search(r"@media \(max-width: 720px\) \{ \.kbdhint \{ display: none; \} \}", CSS) is not None)
+check("syncFilterClear() rides on renderGrid, so a restored filter shows it too",
+      "function syncFilterClear()" in JS
+      and re.search(r"syncFilterClear\(\);\s*\n\s*// The bulk bar", JS) is not None)
+check("...and the browser's own little × is switched off, so there is one door",
+      "::-webkit-search-cancel-button" in CSS and "-webkit-appearance: none" in CSS)
+check("...and pressing it clears and keeps the caret in the box",
+      re.search(r'\$\("filterClear"\)\.onclick = \(\) => \{\s*\n\s*setFilter\(""\);\s*\n\s*\$\("filterInput"\)\.focus\(\);', JS) is not None)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)

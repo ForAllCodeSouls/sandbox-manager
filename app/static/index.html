@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=263" />
+<link rel="stylesheet" href="/static/app.css?v=264" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -59,9 +59,16 @@
     </section>
 
     <section id="filters" class="filterbar" hidden>
-      <input id="filterInput" type="search" autocomplete="off" spellcheck="false"
-             placeholder="筛选 名称 / id / 备注 / 标签 · f 聚焦，Esc 清空" aria-label="筛选沙箱" />
+      <div class="filterbox">
+        <input id="filterInput" type="search" autocomplete="off" spellcheck="false"
+               placeholder="筛选 名称 / id / 备注 / 标签" aria-label="筛选沙箱" />
+        <!-- 1.9.83: on a phone there is no f and no Esc, so the box needs a door
+             you can press. Hidden while the box is empty. -->
+        <button id="filterClear" class="filterclear" type="button" hidden
+                title="清空筛选（Esc）" aria-label="清空筛选">×</button>
+      </div>
       <span class="hint" id="filterCount"></span>
+      <span class="hint kbdhint">f 聚焦 · Esc 清空</span>
       <button id="btnPickShown" class="tiny link" hidden>勾选筛出的</button>
     </section>
 
@@ -639,7 +646,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=263"></script>
+<script defer src="/static/app.js?v=264"></script>
 </body>
 </html>
 
