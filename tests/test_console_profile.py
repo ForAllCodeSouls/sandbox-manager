@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.85", 'version="1.9.85"' in MAIN and '"version": "1.9.85"' in MAIN)
+check("main.py reports 1.9.86", 'version="1.9.86"' in MAIN and '"version": "1.9.86"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.85"}, str(sorted(_versions)))
-check("index.html pins ?v=266 on both assets",
-      "app.css?v=266" in HTML and "app.js?v=266" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.86"}, str(sorted(_versions)))
+check("index.html pins ?v=267 on both assets",
+      "app.css?v=267" in HTML and "app.js?v=267" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=265", "?v=264", "?v=263", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=266", "?v=265", "?v=264", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -1335,6 +1335,23 @@ check("...several boxes share one line instead of stacking",
 check("renewCore() is the shared errand; the card still shows its spinner",
       "async function renewCore(item)" in JS
       and 'withBusy(btn, "续期中…", () => renewCore(item))' in JS)
+
+# 1.9.86: a toast you were not looking at is a note in a drawer. Hidden tab
+# keeps the news; coming back gets one summary, in the present tense.
+check("both watchers keep quiet while the tab is hidden",
+      JS.count('document.visibilityState === "hidden"') >= 2)
+check("...and put the news in a bucket instead of dropping it",
+      "awayExpired: []" in JS and "awaySoon: []" in JS
+      and "state.awayExpired.push(name)" in JS and "state.awaySoon.push({" in JS)
+check("...which is emptied the moment you come back",
+      'document.addEventListener("visibilitychange"' in JS
+      and 'if (document.visibilityState === "visible") flushAway();' in JS)
+check("...as one line, not a replay of every toast you missed",
+      "你不在时 " in JS and '台到期：' in JS)
+check("...quoting the minutes it has left *now*",
+      "Math.round((at - now) / 60000)" in JS and ' 剩 " + s.mins + " 分钟' in JS)
+check("...and dropping the ones that expired in the gap from that list",
+      ".filter((s) => s.mins > 0)" in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
