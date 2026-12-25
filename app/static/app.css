@@ -138,6 +138,9 @@
   .brand h1 { font-size: 17px; margin: 0; letter-spacing: -0.01em; }
   .brand small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0.04em; }
 
+  .pill { padding: 5px 10px; font-size: 12px; }
+  }
+
   .pill {
     display: inline-flex; align-items: center; gap: 7px;
     padding: 6px 12px; border-radius: 999px;
@@ -1220,4 +1223,32 @@
   @media (max-width: 560px) {
     .filterbar { row-gap: 6px; }
     .filterbar input { flex-basis: 100%; max-width: none; }
+  }
+
+  /* 1.9.82: 1.9.81 had to scroll *around* the sticky header, because on a 320px
+     phone it was 269px -- 37% of the screen -- of toolbar. The header stays
+     sticky (those buttons are the only navigation this console has), so the fix
+     is to make it smaller, not different: same buttons, same order, one tap
+     each. The 720px block above already drops the strapline and trims button
+     padding; this one goes further on the widths where the header hurts most --
+     smaller logo and name, tighter gaps, less padding above and below.
+     Measured at 320x720: 269px -> 186px, same eleven buttons. */
+  @media (max-width: 480px) {
+    .topbar { padding: 10px 0 8px; gap: 8px; row-gap: 8px; margin-bottom: 12px; }
+    .brand { gap: 9px; }
+    .logo { width: 28px; height: 28px; }
+    .logo img { border-radius: 9px; }
+    .brand h1 { font-size: 15px; }
+    /* 8px here cost a whole extra toolbar row at 320 (five rows, 235px);
+       6px fits the same eleven buttons in four (186px). */
+    .tb-actions { gap: 6px; }
+    .pill { padding: 5px 10px; font-size: 12px; }
+    /* The icon button was 32x32 at every width; on a phone that is a small
+       target for the one control you press without aiming. Padding alone gave
+       37x33, so the floor is explicit: 38x38, and the glyph centres itself. */
+    button.icon {
+      padding: 9px 12px; font-size: 13px;
+      min-width: 38px; min-height: 38px;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
   }
