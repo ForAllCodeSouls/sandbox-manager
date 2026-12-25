@@ -4085,6 +4085,52 @@
   const auditView = { actor: "", status: "", req: "", method: "", since: null, limit: 100,
                       offset: 0, mode: "rows", key: "", keyLabel: "" };
 
+  // 1.9.67: what the panel is asking is worth keeping for the length of this tab --
+  // same reasoning as the sandbox list's filter (sbx_filter), so the two panels now
+  // have the same temperament instead of one remembering and one forgetting.
+  // The window is stored as "how many seconds back", never as the absolute `since`:
+  // 「近 1 小时」 found at 10:00 must still mean "the last hour" at 15:00, or the
+  // restored panel would be quietly asking about an hour nobody cares about.
+  const AUDIT_FILTER_KEY = "sbx_audit_filter";
+  let auditRestored = false;
+
+  function saveAuditFilters() {
+    try {
+      const windowSeconds = parseInt($("auditWindow").value || "0", 10) || 0;
+      const on = !!(auditFilterQuery() || auditView.method || windowSeconds);
+      if (!on) { sessionStorage.removeItem(AUDIT_FILTER_KEY); return; }
+      sessionStorage.setItem(AUDIT_FILTER_KEY, JSON.stringify({
+        actor: auditView.actor, req: auditView.req, status: auditView.status,
+        method: auditView.method, key: auditView.key, keyLabel: auditView.keyLabel,
+        window: windowSeconds, limit: auditView.limit
+      }));
+    } catch (e) { /* private mode or full: the panel just forgets again */ }
+  }
+
+  function restoreAuditFilters() {
+    let data = null;
+    try { data = JSON.parse(sessionStorage.getItem(AUDIT_FILTER_KEY) || "null"); } catch (e) { data = null; }
+    if (!data || typeof data !== "object") return false;
+    if (data.key) setAuditKey(data.key, data.keyLabel || "");
+    // The actor box doubles as the key chip's display (1.9.50), so it is filled with
+    // whichever of the two is the condition.
+    if (data.key) $("auditActor").value = data.keyLabel || "";
+    else $("auditActor").value = data.actor || "";
+    $("auditReq").value = data.req || "";
+    if (data.status) {
+      // The select only lists classes; an exact code has to be pinned back as one.
+      pinAuditCode(/^\d{3}$/.test(data.status) ? data.status : "");
+      $("auditStatus").value = data.status;
+    }
+    if (data.method) auditView.method = String(data.method);
+    if (data.window) $("auditWindow").value = String(data.window);
+    const size = Number(data.limit);
+    if (PAGE_SIZES.indexOf(size) >= 0) auditView.limit = size;
+    auditView.offset = 0;
+    readAuditFilters();
+    return true;
+  }
+
   // Only the narrowing conditions. /api/audit/export takes the same filters but
   // not the page, and it used to be handed the whole auditQuery(): "导出 CSV"
   // therefore stopped at the console's page size -- the bug that made a 200-row
@@ -4143,6 +4189,7 @@
     // New filters mean a new result set: page 4 of the old one addresses rows
     // that are no longer in it.
     auditView.offset = 0;
+    saveAuditFilters();
   }
 
   // 1.9.50: one chip, one meaning -- "these rows are this key's, not this label's".
@@ -4190,6 +4237,7 @@
     // method has no box of its own -- it is set by clicking the verb in a row,
     // and the reload puts every chip back to aria-pressed="false".
     auditView.method = "";
+    saveAuditFilters();
     reloadAuditView();
     toast("筛选已清空", "ok");
   }
@@ -4667,11 +4715,23 @@
     }
   }
 
-  function openAudit() {
+  function openAudit(keepFilters) {
     open("ovAudit");
     $("auditVerdict").textContent = "";
     $("auditAnchorLine").hidden = true;
     loadAuditAnchor();
+    // 1.9.67: the sandbox list has remembered its filter since 1.9.56, and this panel
+    // forgot everything the moment you closed it -- so 「状态 404 · 近 1 小时」 was a
+    // question you retyped every visit. Put it back before the first read, and say so.
+    // A jump in from the keys panel is a different thing: it brings its own question,
+    // so it passes keepFilters and this panel's memory is overwritten, not honoured.
+    if (!keepFilters && !auditRestored) {
+      if (restoreAuditFilters()) {
+        const names = auditInForce();
+        if (names.length) toast("已恢复上次的审计筛选：" + names.join(" · "), "ok");
+      }
+    }
+    auditRestored = true;
     setAuditMode(auditView.mode);
   }
 
@@ -4712,13 +4772,20 @@
     // The time window is the one filter that can make a key look idle: a key
     // last used this morning would show an empty panel under "近 1 小时".
     $("auditWindow").value = "";
-    openAudit();
+    // 1.9.67: the jump's question is now the panel's question, so it becomes what
+    // the panel remembers -- otherwise closing it and coming back would restore the
+    // filter the jump just replaced.
+    saveAuditFilters();
+    openAudit(true);
     toast(String(keyId || "").trim()
       ? "只看「" + name + "」这一把 key 的调用"
       : "只看 " + name + " 的调用（这个名字下没有 key 记录）", "ok");
   }
 
-  $("btnAudit").onclick = openAudit;
+  // 1.9.67: the click hands its event in as the first argument, and openAudit now
+  // reads that argument as "keep the filters I was given" -- so it must not be
+  // passed straight to the handler any more.
+  $("btnAudit").onclick = () => openAudit();
   $("btnAuditRefresh").onclick = reloadAuditView;
   $("btnAuditApply").onclick = reloadAuditView;
   $("auditMode").onclick = (ev) => {
