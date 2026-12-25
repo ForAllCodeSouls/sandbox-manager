@@ -1284,6 +1284,20 @@
     margin-top: 2px; max-height: min(54vh, 420px);
     overflow-y: auto; overscroll-behavior: contain;
   }
+  /* 1.9.92: the row plus its 续 1h button. The row keeps the width, the button
+     keeps its own size, so a long name still ellipsises instead of squeezing it. */
+  .nrow { display: flex; align-items: stretch; gap: 6px; }
+  .nrow .notice { flex: 1 1 auto; min-width: 0; }
+  .nrenew {
+    flex: none; appearance: none; font: inherit; font-size: 12px; line-height: 1;
+    padding: 0 11px; border-radius: 10px; cursor: pointer;
+    color: var(--cyan); background: transparent; border: 1px solid rgba(34, 211, 238, 0.32);
+    transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+  }
+  .nrenew:hover { background: rgba(34, 211, 238, 0.12); border-color: var(--cyan); }
+  .nrenew:active { transform: translateY(1px); }
+  .nrenew:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+  .nrenew:disabled { color: var(--dim); border-color: var(--line); cursor: default; }
   .notice {
     display: flex; align-items: center; gap: 10px; width: 100%;
     padding: 9px 11px; border-radius: 10px;

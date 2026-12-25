@@ -192,12 +192,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.91", 'version="1.9.91"' in MAIN and '"version": "1.9.91"' in MAIN)
+check("main.py reports 1.9.92", 'version="1.9.92"' in MAIN and '"version": "1.9.92"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.91"}, str(sorted(_versions)))
-check("index.html pins ?v=272 on both assets",
-      "app.css?v=272" in HTML and "app.js?v=272" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.92"}, str(sorted(_versions)))
+check("index.html pins ?v=273 on both assets",
+      "app.css?v=273" in HTML and "app.js?v=273" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=269", "?v=268", "?v=267", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
@@ -1429,6 +1429,21 @@ check("...it wraps both ways and skips hidden or disabled controls",
       and "!node.disabled && node.offsetParent !== null" in JS)
 check("...and dialog() no longer carries its own copy",
       "// Tab must not walk out of a modal" not in JS)
+
+# 1.9.92: a 快到期 row can renew right there. The button is the row's sibling --
+# a <button> inside a <button> is not a DOM shape browsers keep.
+check("the 续 1h button sits beside the row, not inside it",
+      'const line = el("div", "nrow");' in JS and "line.appendChild(row);" in JS
+      and "line.appendChild(rn);" in JS and "list.appendChild(line);" in JS)
+check("it is offered for 快到期 rows whose sandbox is still on the board",
+      'const live = g.k === "soon"' in JS
+      and '(state.list || []).find((s) => (s.name || s.id) === g.name) : null;' in JS)
+check("...the click renews without also jumping",
+      "e.stopPropagation();" in JS
+      and 'withBusy(rn, "续期中…", () => renewCore(live))' in JS)
+check("...and it settles on 已续 1h instead of inviting a second click",
+      'rn.textContent = "已续 1h";' in JS and "rn.disabled = true;" in JS
+      and ".nrenew:disabled {" in CSS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
