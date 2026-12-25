@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.80", 'version="1.9.80"' in MAIN and '"version": "1.9.80"' in MAIN)
+check("main.py reports 1.9.81", 'version="1.9.81"' in MAIN and '"version": "1.9.81"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.80"}, str(sorted(_versions)))
-check("index.html pins ?v=261 on both assets",
-      "app.css?v=261" in HTML and "app.js?v=261" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.81"}, str(sorted(_versions)))
+check("index.html pins ?v=262 on both assets",
+      "app.css?v=262" in HTML and "app.js?v=262" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=261", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -1206,10 +1206,9 @@ check("...and the id sits on the right where a shortcut would",
       'keys.appendChild(el("kbd", cmd.kind === "sbox" ? "sid" : "", cmd.hint));' in JS)
 check("picking one scrolls its card into view instead of opening anything",
       "function revealCard(item)" in JS
-      and 'node.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });' in JS)
+      and "scrollUnderHeader(node, calm);" in JS)
 check("...marking it as a state, so reduced motion still sees which one",
-      'setTimeout(() => node.classList.add("flash"), 0);' in JS
-      and ".card.flash {" in CSS)
+      "function flashCard(node)" in JS and ".card.flash {" in CSS)
 check("...and taking the filter off rather than saying a present sandbox is gone",
       '"已清掉筛选，好让你看见 "' in JS and " 已经不在列表里了" in JS)
 check("a sandbox row id is not a key cap", ".palette-item kbd.sid {" in CSS
@@ -1245,6 +1244,32 @@ check("...writing only when the words change, so nine rows cost nothing",
       "if (node.textContent !== text) node.textContent = text;" in JS)
 check("...and flipping the expired colour in the same pass",
       'node.classList.toggle("expired", text === "已到期");' in JS)
+
+# 1.9.81: the ring outlived the scroll only on short lists. It now restarts
+# when the scroll settles, and one ring at a time.
+check("the ring is restarted when the smooth scroll stops",
+      'window.addEventListener("scrollend", settle, { once: true });' in JS
+      and "setTimeout(settle, 900);" in JS)
+check("...once, so a card already in view does not get two rings",
+      "let done = false;" in JS and "if (done) return;" in JS)
+check("...and a restart really re-lights the card it is on",
+      "function flashCard(node)" in JS and "void node.offsetWidth;" in JS
+      and 'flashOff = setTimeout(() => node.classList.remove("flash"), 1500);' in JS)
+check("...one card lit at a time, with the previous timer cleared",
+      "clearTimeout(flashOff);" in JS)
+check("reduced motion still gets its single ring, without a smooth scroll",
+      'if (!calm) {' in JS)
+
+# 1.9.81: centring in the viewport put the card behind the sticky topbar on a
+# phone -- four toolbar rows tall, most of the screen.
+check("a revealed card lands under the header, not behind it",
+      "function scrollUnderHeader(node, calm)" in JS
+      and 'const bar = document.querySelector(".topbar");' in JS)
+check("...centred in the strip the header leaves, top-aligned when there is no room",
+      "const room = Math.max(0, window.innerHeight - pad);" in JS
+      and "const offset = Math.max(0, (room - rect.height) / 2);" in JS)
+check("...and it scrolls the window itself, so scrollend still tells us when",
+      "window.scrollTo({ top: top, behavior: calm ? \"auto\" : \"smooth\" });" in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
