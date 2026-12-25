@@ -15,6 +15,7 @@ Two things that are easy to ship broken and hard to see from the console:
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -104,12 +105,30 @@ def main() -> None:
               not any(bad in c for c in lowered for bad in ("hash", "secret", "token")),
               columns)
 
+        # -- cheap structural guard ---------------------------------------
+        # sandbox.py 是唯一调用 store 的地方；任何一个 self.store.x() 在 store.py
+        # 里找不到，就是上面那类“少了一段”的错，这里能当场拦住。
+        sandbox_py = (ROOT / "app" / "sandbox.py").read_text(encoding="utf-8")
+        store_py = (ROOT / "app" / "store.py").read_text(encoding="utf-8")
+        called = set(re.findall(r"self\.store\.(\w+)\(", sandbox_py))
+        defined = set(re.findall(r"^    def (\w+)\(", store_py, re.M))
+        check("every store method sandbox.py calls still exists",
+              not (called - defined), sorted(called - defined))
+
         bad = ""
         try:
             store.export_table("sqlite_master")
         except KeyError as exc:
             bad = str(exc)
         check("a table outside the whitelist is refused", "sqlite_master" in bad, bad)
+
+        # -- the archive row can still be dropped --------------------------
+        # 1.12.0 把 drop_snapshot 整段吞掉过一次：插新方法时替换范围错了，
+        # snapshot_delete 变成 AttributeError -> 500，本地没人发现，CI 的 e2e 抓到。
+        store.add_snapshot(snapshot("snap-gone"))
+        store.drop_snapshot("snap-gone")
+        check("deleting an archive really deletes it",
+              store.get_snapshot("snap-gone") is None, store.get_snapshot("snap-gone"))
 
         verdict = store.quick_check()
         check("the database is still sound after all that", verdict["ok"] is True, verdict)

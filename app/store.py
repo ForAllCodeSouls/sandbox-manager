@@ -1496,6 +1496,13 @@ class Store:
             self._conn.commit()
             return cur.rowcount > 0
 
+    # 1.12.0 追回：这一版插 set_snapshot_note 时把整段吞掉过一次，
+    # snapshot_delete 直接 AttributeError 500——e2e 才发现，本地单测照不到。
+    def drop_snapshot(self, snap_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM snapshots WHERE id = ?", (snap_id,))
+            self._conn.commit()
+
     def set_snapshot_note(
         self, snap_id: str, note: Optional[str], label: Optional[str] = None
     ) -> bool:
