@@ -2120,8 +2120,16 @@
     if (!bar) return;
     const items = pickedItems();
     const n = items.length;
-    bar.hidden = !n;
+    // 1.9.61: after a batch, the tick narrows to what still needs doing -- and if
+    // nothing is tickable any more but something did refuse, the bar stays so the
+    // report is still reachable. A hidden bar with a live failure list is a dead end.
+    bar.hidden = !n && !(state.bulkFail || []).length;
     $("bulkCount").textContent = n;
+    // 「看名单」about nothing is noise; the failure button carries the bar when n is 0.
+    $("bulkPeek").hidden = !n;
+    // 1.9.61: with an empty tick, only the report and 取消选择 mean anything --
+    // 标签/备注/销毁 on nothing would be three buttons that can only scold you.
+    ["bulkLabel", "bulkNote", "bulkKill"].forEach((id) => { $(id).hidden = !n; });
     const away = pickedAway(items);
     const said = $("bulkAway");
     said.hidden = !away.length;
@@ -2202,20 +2210,46 @@
     return { done: done, failed: failed };
   }
 
+  // 1.9.61: one ending for every bulk action. Store what refused, re-read the
+  // list, narrow the tick to what still needs doing, then say one sentence --
+  // 「续完还是十台全勾着」means the next press repeats work already done.
+  async function bulkWrap(out, verb) {
+    state.bulkFail = out.failed.slice();
+    state.bulkFailVerb = verb;
+    renderBulkFail();
+    await loadList(true);
+    const kept = settlePicks();
+    bulkSay(out.done, out.failed, verb, kept);
+  }
+
+  // Keep exactly the boxes that refused and are still there; everything that
+  // went through lets go. Replacing (never adding) is what makes the next press
+  // mean "retry those two", not "do it all again".
+  function settlePicks() {
+    const rows = state.bulkFail || [];
+    const alive = new Set(state.list.map((s) => s.id));
+    const keep = rows.filter((r) => alive.has(r.id));
+    state.picked = {};
+    keep.forEach((r) => { state.picked[r.id] = true; });
+    paintPicks();
+    renderBulkBar();
+    renderPickShown();
+    renderPickPill();
+    return keep.length;
+  }
+
   // 1.9.59: ten names glued into one toast is a wall that vanishes in two
   // seconds. The toast now says the count and points at the button; the detail
   // waits behind it, where it can be read slowly and copied out.
-  function bulkSay(done, failed, verb) {
-    state.bulkFail = failed.slice();
-    state.bulkFailVerb = verb;
-    renderBulkFail();
-    renderPickPill();
+  function bulkSay(done, failed, verb, kept) {
+    const rest = kept === undefined ? 0 : kept;
+    const tail = rest ? "（还勾着的就是这 " + rest + " 台）" : "";
     if (!failed.length) {
-      toast(done + " 台已" + verb, "ok");
+      toast(done + " 台已" + verb + "，勾选已放开", "ok");
     } else if (done) {
-      toast(done + " 台已" + verb + "，" + failed.length + " 台没成", "warn");
+      toast(done + " 台已" + verb + "，" + failed.length + " 台没成" + tail, "warn");
     } else {
-      toast(failed.length + " 台一台都没成", "err");
+      toast(failed.length + " 台一台都没成" + tail, "err");
     }
   }
 
@@ -2307,9 +2341,7 @@
         await api(base + "/" + (kind === "freeze" ? "freeze" : "thaw"), { method: "POST", json: {} });
       }
     });
-    bulkSay(out.done, out.failed, verb);
-    await loadList(true);
-    renderBulkBar();
+    await bulkWrap(out, verb);
   }
 
   // 1.9.55: ten boxes need the same `owner=客户A` far more often than they need
@@ -2341,9 +2373,7 @@
         method: "PATCH",
         json: { labels: Object.assign({}, item.labels || {}, add) }
       }));
-    bulkSay(out.done, out.failed, "加上标签（" + keys.join("、") + "）");
-    await loadList(true);
-    renderBulkBar();
+    await bulkWrap(out, "加上标签（" + keys.join("、") + "）");
   }
 
   async function bulkNote(btn) {
@@ -2364,9 +2394,7 @@
     }
     const out = await bulkEach(items, btn, "保存中…", (item) =>
       api("/api/sandboxes/" + encodeURIComponent(item.id), { method: "PATCH", json: { note: next } }));
-    bulkSay(out.done, out.failed, next ? "更新备注" : "清空备注");
-    await loadList(true);
-    renderBulkBar();
+    await bulkWrap(out, next ? "更新备注" : "清空备注");
   }
 
   function wireBulk() {
