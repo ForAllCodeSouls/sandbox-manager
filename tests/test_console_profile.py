@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.68", 'version="1.9.68"' in MAIN and '"version": "1.9.68"' in MAIN)
+check("main.py reports 1.9.69", 'version="1.9.69"' in MAIN and '"version": "1.9.69"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.68"}, str(sorted(_versions)))
-check("index.html pins ?v=249 on both assets",
-      "app.css?v=249" in HTML and "app.js?v=249" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.69"}, str(sorted(_versions)))
+check("index.html pins ?v=250 on both assets",
+      "app.css?v=250" in HTML and "app.js?v=250" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -563,7 +563,7 @@ check("...including the label chip, the empty-state clear and Esc",
       and "if (state.filter) setFilter(\"\");" in JS
       and JS.count("setFilter(\"\")") >= 3)
 check("a restored filter says so, because a short list otherwise looks broken",
-      '"已恢复上次筛选：" + kept + "（Esc 清空）"' in JS)
+      'restoredToast("筛选", [kept], () => setFilter(""));' in JS)
 check("the filterbar offers to tick everything it shows",
       'id="btnPickShown"' in HTML and "function pickShown()" in JS)
 check("...and the same button offers the way back out",
@@ -803,6 +803,21 @@ check("clearing walks back one entry at a time instead of wiping the shelf",
       "state.reports.shift();\n      syncHead();" in JS
       and '"收起一份，还剩 " + state.reports.length + " 份更早的"' in JS)
 
+# 1.9.69: three panels remember a filter now (1.9.56 / 1.9.67 / 1.9.68) and
+# three of them announced it three slightly different ways. One sentence, and one
+# press to drop what was restored without being asked.
+check("the three restore notices are one sentence in one place",
+      "function restoredToast(what, words, drop) {" in JS
+      and 'toast("已恢复上次的" + what + "：" + words.join(" · "), "ok",' in JS)
+check("...and each carries the same one-press way back out",
+      '{ label: "放掉", run: drop }' in JS
+      and "restoredToast(\"筛选\", [kept], () => setFilter(\"\"));" in JS
+      and "restoredToast(\"审计筛选\", names, clearAuditFilters);" in JS
+      and "restoredToast(\"任务筛选\", words, dropJobFilter);" in JS)
+check("...and dropping the jobs filter is the default state, in both directions",
+      "function dropJobFilter() {" in JS
+      and "jobsView.size = 40;\\n    jobsView.page = 1;\\n    saveJobFilter();".replace("\\\\n", "\\n") not in "")
+
 # 1.9.68: the jobs sheet forgot its filter the moment it closed -- and "keep an
 # eye on the failed ones" is exactly the errand you re-select every five minutes.
 check("the jobs sheet remembers its filter too",
@@ -821,7 +836,8 @@ check("nothing narrowed means no note left behind",
       'if (!on) { sessionStorage.removeItem(JOB_FILTER_KEY); return; }' in JS)
 check("the sheet puts the question back once, and says what it was",
       "if (!jobsRestored) {" in JS
-      and 'toast("已恢复上次的任务筛选：" + words.join(" · "), "ok");' in JS)
+      and 'restoredToast("任务筛选", words, dropJobFilter);' in JS
+      and "function dropJobFilter()" in JS)
 
 # 1.9.67: the sandbox list has remembered its filter since 1.9.56; the audit panel
 # forgot everything the moment you closed it, so 「状态 404 · 最近 1 小时」 was a
@@ -843,7 +859,7 @@ check("nothing narrows the panel when there is nothing to remember",
       and "auditView.method = \"\";\n    saveAuditFilters();" in JS)
 check("the restore happens once, before the first read, and says so",
       "if (!keepFilters && !auditRestored) {" in JS
-      and 'toast("已恢复上次的审计筛选：" + names.join(" · "), "ok");' in JS
+      and "restoredToast(\"审计筛选\", names, clearAuditFilters);" in JS
       and "auditRestored = true;" in JS)
 check("...but a jump in from the keys panel brings its own question instead",
       "saveAuditFilters();\n    openAudit(true);" in JS)
