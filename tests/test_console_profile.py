@@ -32,6 +32,7 @@ HTML = (STATIC / "index.html").read_text(encoding="utf-8")
 JS = (STATIC / "app.js").read_text(encoding="utf-8")
 CSS = (STATIC / "app.css").read_text(encoding="utf-8")
 MAIN = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+STORE = (ROOT / "app" / "store.py").read_text(encoding="utf-8")
 
 CHECKS = 0
 FAILED = 0
@@ -192,12 +193,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.94", 'version="1.9.94"' in MAIN and '"version": "1.9.94"' in MAIN)
+check("main.py reports 1.10.0", 'version="1.10.0"' in MAIN and '"version": "1.10.0"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.94"}, str(sorted(_versions)))
-check("index.html pins ?v=275 on both assets",
-      "app.css?v=275" in HTML and "app.js?v=275" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.10.0"}, str(sorted(_versions)))
+check("index.html pins ?v=276 on both assets",
+      "app.css?v=276" in HTML and "app.js?v=276" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=269", "?v=268", "?v=267", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
@@ -288,8 +289,8 @@ check("freeze / renew / destroy all hold their own button",
       _ACTIONS.count("return withBusy(btn, ") == 3 and
       '"解冻中…"' in _ACTIONS and '"续期中…"' in _ACTIONS and '"销毁中…"' in _ACTIONS)
 check("...and 销毁 cannot ask twice",
-      _ACTIONS.count('askConfirm("销毁 "') == 1 and
-      _ACTIONS.index("withBusy(btn, \"销毁中…\"") < _ACTIONS.index('askConfirm("销毁 "'))
+      _ACTIONS.count('askText(\n        "销毁 "') == 1 and
+      _ACTIONS.index("withBusy(btn, \"销毁中…\"") < _ACTIONS.index('askText(\n        "销毁 "'))
 check("...with no leftover hand-rolled disable in those three",
       "btn.disabled" not in _ACTIONS and "btn.textContent" not in _ACTIONS)
 
@@ -1463,7 +1464,7 @@ check("clearing the history clears the expansions with it",
       'state.notices = [];' in JS
       and JS.count("state.expandedNotices = Object.create(null);") == 2)
 
-# 1.9.94: renew every 快到期 sandbox from the panel, with one confirm.
+# 1.10.0: renew every 快到期 sandbox from the panel, with one confirm.
 check("the bulk button only shows up for two or more",
       'renewAll.hidden = soon.length < 2;' in JS
       and '"全部续 1h（" + soon.length + "）"' in JS)
@@ -1490,6 +1491,51 @@ check("...so the row wears 已续 1h in green, not 快到期 in amber",
       'NOTICE_KIND_LABEL = { expired: "到期", soon: "快到期", renewed: "已续 1h" }' in JS
       and 'kind === "renewed" ? " live" : ""' in JS
       and ".notice .nk.live {" in CSS and ".nhevent .nk.live {" in CSS)
+
+# 1.10.0 ---------------------------------------------------------------
+# Five things in one wave: accent, density, self-check, and a destroy that
+# wants the name typed. Each check below pins one decision that is easy to undo
+# by accident later.
+check("the accent only moves the main colour, never the semantic ones",
+      'html[data-accent="blue"] { --cyan:' in CSS
+      and 'html[data-theme="light"][data-accent="violet"] { --cyan:' in CSS
+      and "--green:" not in CSS.split('html[data-accent="blue"]')[1].split("}")[0])
+check("...and both accent and density land before first paint",
+      'localStorage.getItem("sbx_accent")' in HTML
+      and 'localStorage.getItem("sbx_density")' in HTML
+      and HTML.index('localStorage.getItem("sbx_accent")') < HTML.index("<body>"))
+check("...with a cycling button each, remembered in localStorage",
+      'const ACCENTS = ["cyan", "blue", "violet"];' in JS
+      and 'localStorage.setItem("sbx_accent", safe)' in JS
+      and 'const DENSITIES = ["comfortable", "dense"];' in JS
+      and 'localStorage.setItem("sbx_density", safe)' in JS)
+check("dense only tightens spacing, it does not shrink the type scale",
+      'html[data-density="dense"] .grid { gap:' in CSS
+      and 'html[data-density="dense"] .card { padding:' in CSS
+      and "font-size" not in CSS.split('html[data-density="dense"]')[1].split("/*")[0])
+check("the self-check has a real endpoint behind it",
+      '"/api/selfcheck"' in MAIN
+      and 'items.append({' in MAIN
+      and 'for table in ("sandboxes", "snapshots", "audit", "jobs", "api_keys")' in STORE)
+check("...that reports a broken thing by name instead of raising",
+      "def quick_check(self)" in STORE
+      and '"ok": False, "detail": f"quick_check 失败：{exc}"' in STORE)
+check("...and the panel says which item is unhappy, one row each",
+      'row.appendChild(el("span", "sc-label"' in JS
+      and 'it.ok ? "" : " bad"' in JS
+      and '" 项不正常：" + bad.map' in JS)
+# 1.10.0: 自检行不能用 `item.` 前缀——tests/test_console_contract.py 会把 app.js 里
+# 所有 `item.<field>` 拿去 /api/sandboxes 载荷核对，自检那条是另一个形状，
+# CI 上会判成「界面读了接口不发的字段」（本轮就是在 Linux 上被抓到的）。
+check("...and the self-check rows do not borrow the `item.` name",
+      'item.detail' not in JS and 'item.ok' not in JS)
+check("destroy now wants the name typed, not a red button clicked",
+      'if (typed.trim() !== item.name) {' in JS
+      and 'toast("名字不对，没有销毁", "warn")' in JS
+      and 'askText(' in JS)
+check("...and a single 销毁 no longer takes one click, only the bulk list does",
+      'askConfirm("销毁 " + items.length' in JS
+      and 'askConfirm("销毁 " + item.name' not in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)

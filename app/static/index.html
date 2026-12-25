@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=275" />
+<link rel="stylesheet" href="/static/app.css?v=276" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -22,6 +22,16 @@
       window.matchMedia("(prefers-color-scheme: light)").matches);
     document.documentElement.setAttribute("data-theme", light ? "light" : "dark");
     document.documentElement.setAttribute("data-theme-mode", mode);
+    // 1.10.0: 强调色与密度也在首帧前落上，否则刷新会先闪一下青色和宽松间距。
+    try {
+      document.documentElement.setAttribute("data-accent",
+        localStorage.getItem("sbx_accent") || "cyan");
+      document.documentElement.setAttribute("data-density",
+        localStorage.getItem("sbx_density") || "comfortable");
+    } catch (e) {
+      document.documentElement.setAttribute("data-accent", "cyan");
+      document.documentElement.setAttribute("data-density", "comfortable");
+    }
   })();
 </script>
 </head>
@@ -47,6 +57,8 @@
     <button id="btnAudit" class="ghost" title="审计：谁在什么时候调了什么（u）">审计</button>
     <button id="btnKey" class="ghost">API Key</button>
     <button id="btnNotices" class="ghost" title="到期和快到期会记在这里，没读就带数字">提醒</button>
+      <button id="btnDensity" class="ghost icon" title="列表密度：舒适 / 紧凑（再点一下切换）"><span id="densityIcon">▤</span></button>
+      <button id="btnAccent" class="ghost icon" title="强调色：青 / 蓝 / 紫（再点一下切换）"><span id="accentIcon">◈</span></button>
       <button id="btnTheme" class="ghost icon" title="主题：暗 / 亮 / 跟随系统（再点一下切换）"><span id="themeIcon">◐</span></button>
     <button id="btnNew" class="primary">+ 新建沙箱</button>
     </div>
@@ -296,6 +308,12 @@
     <div class="modal-head"><h2>维护</h2><span class="sub" id="maintSub"></span><button class="close" data-close>×</button></div>
     <div class="modal-body">
       <div class="stat-table" id="maintTable"></div>
+      <!-- 1.10.0: 数据库 / 磁盘 / docker 三件事一次查完，失败的那条直接说原因 -->
+      <div class="row" style="margin-top:12px">
+        <button id="btnSelfCheck" class="ghost" title="数据库完整性 / 数据盘余量 / docker 连通，一次查完">自检</button>
+        <span class="hint" id="selfCheckSum"></span>
+      </div>
+      <div class="selfcheck" id="selfCheckBox" hidden></div>
       <div class="row" style="margin-top:12px">
         <button id="btnPruneDry" class="ghost">试清理（只看）</button>
         <button id="btnPruneNow" class="primary">清理悬空镜像 + 过期快照</button>
@@ -647,7 +665,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=275"></script>
+<script defer src="/static/app.js?v=276"></script>
 </body>
 </html>
 
