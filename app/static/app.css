@@ -1131,6 +1131,11 @@
     #shareTable button { padding: 3px 8px; font-size: 12px; }
   }
 
+  /* 1.9.71: the sentence that says what the totals are counting is the one line
+     in this pane worth reading first, so it gets the body colour and a little
+     air instead of the dim hint grey it would inherit. */
+  #usageLine { color: var(--text); margin: 0 0 6px; }
+
   /* 1.9.70: a narrowed totals table is usually one row, and on a phone the six
      columns forced a sideways scroll that cut "失败" in half -- the one number
      you opened the pane for. Drop the two widest columns instead: the scope is
