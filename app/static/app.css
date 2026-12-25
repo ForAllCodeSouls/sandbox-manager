@@ -218,6 +218,13 @@
   @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
   .card:hover { border-color: var(--line-strong); }
   .card.noanim { animation: none; }
+  /* 1.9.78: a card the palette just jumped to. A state, not an animation, so
+     `prefers-reduced-motion` still gets the ring -- the point is "this one",
+     not the movement. */
+  .card.flash {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 2px var(--cyan), var(--card-shadow);
+  }
   .card.pending { opacity: .6; }
 
   /* `flex-wrap`: two chips plus a name plus `running` do not fit on a 390px card,
@@ -717,6 +724,14 @@
   .palette-item .p-kind {
     font-family: var(--mono); font-size: 10px; color: var(--dim);
     border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; text-transform: uppercase;
+  }
+  /* 1.9.78: a sandbox row's right-hand text is its id, not a key you can press --
+     same monospace, no key cap, and it can never push the name out of the row.
+     `margin: 0` because it also matches the generic `.sid` line on a card. */
+  .palette-item kbd.sid {
+    border: 0; background: transparent; padding: 0; margin: 0;
+    color: var(--dim); max-width: 14ch; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
   }
   .palette-item.on, .palette-item:hover { background: var(--glass); }
   .palette-item.on .p-label { color: var(--cyan); }

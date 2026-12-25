@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.76", 'version="1.9.77"' in MAIN and '"version": "1.9.77"' in MAIN)
+check("main.py reports 1.9.76", 'version="1.9.78"' in MAIN and '"version": "1.9.78"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.77"}, str(sorted(_versions)))
+check("no older version string is left in main.py", _versions <= {"1.9.78"}, str(sorted(_versions)))
 check("index.html pins ?v=257 on both assets",
-      "app.css?v=258" in HTML and "app.js?v=258" in HTML)
+      "app.css?v=259" in HTML and "app.js?v=259" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -990,8 +990,10 @@ check("the palette carries the two keys that were keyboard-only",
 check("Escape closes the overlay on top, not the first in the DOM",
       'const all = document.querySelectorAll(".overlay.open");' in JS
       and "const ov = openQuerySelector" not in JS)
+# 1.9.78: same promise, different expression -- the two caps are now one `rank()`
+# helper with the box entries merged in for a real query only.
 check("an empty palette is the whole index, not the first nine",
-      ".slice(0, query ? 9 : 40)" in JS
+      "matched = rank(paletteCommands(), 40).map((row) => row.cmd);" in JS
       and ".palette-list { max-height:" in CSS)
 check("a sandbox with no name does not print undefined",
       "const boxLabel = (item) => item.name || item.id" in JS
@@ -1189,6 +1191,33 @@ check("...a long id ellipsises instead of pushing the card wide",
       re.search(r"button\.sid \{[^}]*text-overflow: ellipsis", CSS) is not None)
 check("...hover and keyboard focus both show it is clickable",
       "button.sid:hover" in CSS and "button.sid:focus-visible" in CSS)
+
+# 1.9.78: `/` then a sandbox name was the most natural thing to type, and the
+# palette answered "没有匹配的命令" -- the list was already in memory.
+check("the palette has sandbox entries, not only commands",
+      "function paletteBoxes()" in JS and 'kind: "sbox"' in JS)
+check("...found by name, id, note and label keys",
+      "aliases: [item.id, item.note || \"\"].concat(Object.keys(item.labels || {}))" in JS)
+check("...merged only into a real query, so the index stays an index",
+      "rank(paletteCommands(), 40).concat(rank(paletteBoxes(), 4))" in JS)
+check("...in one ranked list, so an exact name beats a command mentioning it",
+      "merged.sort((a, b) => b.score - a.score);" in JS)
+check("...and the id sits on the right where a shortcut would",
+      'keys.appendChild(el("kbd", cmd.kind === "sbox" ? "sid" : "", cmd.hint));' in JS)
+check("picking one scrolls its card into view instead of opening anything",
+      "function revealCard(item)" in JS
+      and 'node.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });' in JS)
+check("...marking it as a state, so reduced motion still sees which one",
+      'setTimeout(() => node.classList.add("flash"), 0);' in JS
+      and ".card.flash {" in CSS)
+check("...and taking the filter off rather than saying a present sandbox is gone",
+      '"已清掉筛选，好让你看见 "' in JS and " 已经不在列表里了" in JS)
+check("a sandbox row id is not a key cap", ".palette-item kbd.sid {" in CSS
+      and re.search(r"\.palette-item kbd\.sid \{[^}]*border: 0", CSS) is not None)
+check("...and it cannot squeeze the name out of the row",
+      re.search(r"\.palette-item kbd\.sid \{[^}]*max-width: 14ch", CSS) is not None)
+check("the empty palette now names both things it can find",
+      "没有匹配的命令或沙箱" in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
