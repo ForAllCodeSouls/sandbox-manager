@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=267" />
+<link rel="stylesheet" href="/static/app.css?v=268" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -46,7 +46,8 @@
     <button id="btnLogs" class="ghost">日志</button>
     <button id="btnAudit" class="ghost" title="审计：谁在什么时候调了什么（u）">审计</button>
     <button id="btnKey" class="ghost">API Key</button>
-    <button id="btnTheme" class="ghost icon" title="主题：暗 / 亮 / 跟随系统（再点一下切换）"><span id="themeIcon">◐</span></button>
+    <button id="btnNotices" class="ghost" title="到期和快到期会记在这里，没读就带数字">提醒</button>
+      <button id="btnTheme" class="ghost icon" title="主题：暗 / 亮 / 跟随系统（再点一下切换）"><span id="themeIcon">◐</span></button>
     <button id="btnNew" class="primary">+ 新建沙箱</button>
     </div>
   </header>
@@ -646,7 +647,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=267"></script>
+<script defer src="/static/app.js?v=268"></script>
 </body>
 </html>
 

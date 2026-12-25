@@ -35,6 +35,10 @@
     // summary is delivered when you come back.
     awayExpired: [],
     awaySoon: [],
+    // 1.9.87: a toast lives five seconds, the news does not. Expiry and
+    // heads-up both leave a line here (last 30, localStorage) so "which one
+    // died while I was at lunch" still has an answer after the toast is gone.
+    notices: [],
     soonSeeded: false,
     expiredSeeded: false,
     // 1.9.76: the names that were ticked and then stopped existing, waiting to be
@@ -995,6 +999,7 @@
       }));
       return;
     }
+    due.forEach((item) => recordNotice("soon", item.name || item.id));
     if (due.length === 1) {
       const item = due[0];
       const mins = Math.max(1, Math.round((new Date(item.expires_at).getTime() - now) / 60000));
@@ -1009,6 +1014,148 @@
     toast(names + more + " 快到期了（不到 2 分钟）", "warn");
   }
 
+  // 1.9.87: a short history of the two announcements above. It outlives the
+  // page (localStorage) and is capped, because nobody scrolls 400 of these.
+  const NOTICE_KEY = "sbx_notices";
+  const NOTICE_MAX = 30;
+
+  function loadNotices() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(NOTICE_KEY) || "[]");
+      if (!Array.isArray(raw)) return [];
+      return raw
+        .filter((n) => n && typeof n.n === "string" && (n.k === "expired" || n.k === "soon"))
+        .map((n) => ({ k: n.k, n: n.n, t: Number(n.t) || 0, r: !!n.r }))
+        .slice(0, NOTICE_MAX);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveNotices() {
+    try {
+      localStorage.setItem(NOTICE_KEY, JSON.stringify(state.notices));
+    } catch (e) {
+      /* a full quota is not worth a broken console */
+    }
+  }
+
+  // One line per sandbox per event: the same box expiring twice (renewed, then
+  // expiring again) is two facts, but the watchers already de-duplicate.
+  function recordNotice(kind, name) {
+    if (!name) return;
+    state.notices.unshift({ k: kind, n: name, t: Date.now(), r: false });
+    state.notices = state.notices.slice(0, NOTICE_MAX);
+    saveNotices();
+    paintNotices();
+  }
+
+  function unreadNotices() {
+    return state.notices.filter((n) => !n.r).length;
+  }
+
+  // The count rides on the button itself: a bell icon would need its own
+  // artwork, and this console does not ship icons.
+  function paintNotices() {
+    const btn = $("btnNotices");
+    if (!btn) return;
+    const n = unreadNotices();
+    btn.textContent = n ? "提醒 " + (n > 9 ? "9+" : n) : "提醒";
+    btn.title = state.notices.length
+      ? "最近 " + state.notices.length + " 条到期提醒，未读 " + n + " 条"
+      : "到期和快到期会记在这里，没读就带数字";
+    btn.classList.toggle("hot", n > 0);
+  }
+
+  function noticesPanel() {
+    const opener = document.activeElement;
+    const ov = el("div", "overlay open dlg");
+    const box = el("div", "modal");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.setAttribute("aria-label", "到期提醒");
+    box.style.width = "min(520px, 100%)";
+    const head = el("div", "modal-head");
+    head.appendChild(el("h2", "", "到期提醒"));
+    const x = el("button", "close", "×");
+    head.appendChild(x);
+    const bodyBox = el("div", "modal-body");
+    const foot = el("div", "modal-foot");
+    const clear = el("button", "", "清空记录");
+    const done = el("button", "primary", "知道了");
+    foot.appendChild(clear);
+    foot.appendChild(done);
+    box.appendChild(head);
+    box.appendChild(bodyBox);
+    box.appendChild(foot);
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+
+    const close = () => {
+      ov.remove();
+      document.removeEventListener("keydown", onKey);
+      // Reading the list is what clears the count -- not opening it, and not
+      // clicking 知道了, because Escape and a backdrop click are just as final.
+      markRead();
+      if (opener && opener.focus) opener.focus();
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") close();
+    };
+
+    const paint = () => {
+      bodyBox.textContent = "";
+      if (!state.notices.length) {
+        bodyBox.appendChild(emptyBox("还没有提醒", "有沙箱到期、或快到期时，会记在这里"));
+        return;
+      }
+      const list = el("div", "noticelist");
+      state.notices.forEach((n) => {
+        const row = el("button", "notice" + (n.r ? "" : " unread"));
+        row.type = "button";
+        row.appendChild(el("span", "nk" + (n.k === "expired" ? " dead" : ""),
+          n.k === "expired" ? "到期" : "快到期"));
+        row.appendChild(el("span", "nm", n.n));
+        row.appendChild(el("span", "nt", agoLabel(Math.max(0, Math.floor((Date.now() - n.t) / 1000)))));
+        row.title = "跳到 " + n.n;
+        row.onclick = () => {
+          close();
+          const hit = (state.list || []).find((s) => (s.name || s.id) === n.n);
+          if (hit) revealCard(hit);
+          else toast(n.n + " 已经不在列表里了", "warn");
+        };
+        list.appendChild(row);
+      });
+      bodyBox.appendChild(list);
+    };
+
+    x.onclick = close;
+    done.onclick = close;
+    ov.onclick = (e) => {
+      if (e.target === ov) close();
+    };
+    document.addEventListener("keydown", onKey);
+    clear.onclick = async () => {
+      if (!state.notices.length) return;
+      const yes = await askConfirm("清空这 " + state.notices.length + " 条提醒？沙箱本身不受影响。", "清空");
+      if (!yes) return;
+      state.notices = [];
+      saveNotices();
+      paintNotices();
+      paint();
+      toast("提醒记录已清空", "ok");
+    };
+    paint();
+    done.focus();
+  }
+
+  function markRead() {
+    if (!unreadNotices()) return;
+    state.notices = state.notices.map((n) => (n.r ? n : { k: n.k, n: n.n, t: n.t, r: true }));
+    saveNotices();
+    paintNotices();
+  }
+
   // 1.9.86: what the hidden tab kept, said once when you come back. Anything
   // that expired during the gap is reported as expired (it is), anything still
   // in the window says how long is left *now*, not how long it had then -- a
@@ -1019,6 +1166,7 @@
     state.awayExpired = [];
     state.awaySoon = [];
     if (!expired.length && !soon.length) return;
+    expired.forEach((name) => recordNotice("expired", name));
     if (expired.length) {
       const names = expired.slice(0, 3).join("、");
       const more = expired.length > 3 ? " 等 " + expired.length + " 台" : "";
@@ -1033,6 +1181,7 @@
         return { name: s.name, mins: Math.max(0, Math.round((at - now) / 60000)) };
       })
       .filter((s) => s.mins > 0);
+    left.forEach((s) => recordNotice("soon", s.name));
     if (!left.length) return;
     const parts = left.slice(0, 3).map((s) => s.name + " 剩 " + s.mins + " 分钟").join("、");
     const more = left.length > 3 ? " 等 " + left.length + " 台" : "";
@@ -1072,6 +1221,7 @@
       just.forEach((name) => state.awayExpired.push(name));
       return;
     }
+    just.forEach((name) => recordNotice("expired", name));
     const head = just.slice(0, 3).join("、");
     const more = just.length > 3 ? " 等 " + just.length + " 台" : "";
     toast(just.length === 1
@@ -5433,7 +5583,10 @@
     reloadAuditView();
   });
   $("auditWindow").addEventListener("change", reloadAuditView);
-  $("btnTheme").onclick = () => cycleTheme();
+  $("btnNotices").onclick = () => noticesPanel();
+state.notices = loadNotices();
+paintNotices();
+$("btnTheme").onclick = () => cycleTheme();
 
   /* ------------------------------------------------------------ shortcuts */
   function typingInField(target) {

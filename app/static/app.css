@@ -1274,3 +1274,51 @@
       display: inline-flex; align-items: center; justify-content: center;
     }
   }
+
+  /* 1.9.87: the 提醒 list. One row = one event: kind chip, name, when. Rows are
+     buttons so the whole row is the target -- a 10px "去看" link inside a row is
+     the kind of thing you miss with a thumb. */
+  button.ghost.hot { color: var(--cyan); border-color: rgba(34, 211, 238, 0.35); }
+  .noticelist {
+    display: flex; flex-direction: column; gap: 6px;
+    margin-top: 2px; max-height: min(54vh, 420px);
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  .notice {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    padding: 9px 11px; border-radius: 10px;
+    border: 1px solid var(--line); background: transparent; color: var(--text);
+    font: inherit; font-size: 13.5px; text-align: left; cursor: pointer;
+    transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+  }
+  .notice:hover { background: var(--inset-focus); border-color: var(--line-strong); }
+  .notice:active { transform: translateY(1px); }
+  .notice:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+  .notice .nk {
+    flex: none; font-size: 11.5px; letter-spacing: 0.02em;
+    padding: 2px 7px; border-radius: 999px;
+    color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.38);
+    background: rgba(251, 191, 36, 0.1);
+  }
+  .notice .nk.dead {
+    color: var(--red); border-color: rgba(248, 113, 113, 0.38);
+    background: rgba(248, 113, 113, 0.1);
+  }
+  .notice .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .notice .nt { margin-left: auto; flex: none; font-size: 12px; color: var(--dim); }
+  .notice.unread .nm { font-weight: 600; }
+
+  @media (max-width: 480px) {
+    .notice { padding: 8px 9px; font-size: 13px; gap: 8px; }
+    .notice .nt { font-size: 11.5px; }
+    .noticelist { max-height: min(46vh, 320px); }
+  }
+
+  /* 1.9.87: 提醒 is the fourteenth button in the bar, and one more was 25px
+     more than the 1440 container had -- the whole group dropped under the
+     title again (the exact thing 1.9.38 and the 14->10px change were for).
+     Six pixels across twelve gaps buys back 48px without touching a button,
+     and only where there is room to notice the difference. */
+  @media (min-width: 1024px) {
+    .tb-actions { gap: 6px; }
+  }
