@@ -910,6 +910,9 @@
 
   function tick() {
     document.querySelectorAll("[data-expires]").forEach((node) => {
+      // A palette row's text is its whole state; it has no bar and no 永久/clock
+      // split to fall through.
+      if (node.classList.contains("p-sub")) return paintLeft(node);
       if (!node.dataset.expires) {
         if (node.classList.contains("clock")) {
           node.textContent = "永久";
@@ -3797,15 +3800,27 @@
   }
 
   // 1.9.79: a sandbox row used to answer only *where* the card is. 「剩 1h 06m」
-  // beside the name answers whether walking over is worth it, and 「已过期」
+  // beside the name answers whether walking over is worth it, and 「已到期」
   // answers a question the flash ring cannot. Same words as the card's own
   // clock (fmtDuration / 永久), so the row and the card never disagree.
-  function leftText(item) {
-    if (!item.expires_at) return "永久";
-    const left = Math.floor((new Date(item.expires_at).getTime() - Date.now()) / 1000);
+  function leftText(expires) {
+    if (!expires) return "永久";
+    const left = Math.floor((new Date(expires).getTime() - Date.now()) / 1000);
     if (!Number.isFinite(left)) return "永久";
-    if (left <= 0) return "已过期";
+    if (left <= 0) return "已到期";
     return "剩 " + fmtDuration(left);
+  }
+
+  // 1.9.80: 1.9.79 shipped this text frozen at render time and called that a
+  // trade-off. It was not one: tick() already runs every second for the cards'
+  // clocks, so a row showing 「剩 59m」 while the card behind it counts down is
+  // two answers to one question. It also shipped a second word for the same
+  // state -- 已过期 in the row, 已到期 on the clock -- so the row now reads
+  // exactly what the clock reads. Writes only on a change: nine rows, no cost.
+  function paintLeft(node) {
+    const text = leftText(node.dataset.expires || "");
+    if (node.textContent !== text) node.textContent = text;
+    node.classList.toggle("expired", text === "已到期");
   }
 
   // 1.9.78: the palette could only find *commands*. `/` then typing a sandbox
@@ -3820,7 +3835,7 @@
       label: item.name || item.id,
       kind: "sbox",
       hint: item.id,
-      sub: leftText(item),
+      expires: item.expires_at || "",
       aliases: [item.id, item.note || ""].concat(Object.keys(item.labels || {})),
       item: item,
       run: () => revealCard(item),
@@ -3914,9 +3929,13 @@
       row.setAttribute("aria-selected", i === palette.index ? "true" : "false");
       row.appendChild(el("span", "p-kind", cmd.kind || "act"));
       row.appendChild(el("span", "p-label", cmd.label));
-      // 1.9.79: only sandbox rows carry `sub`; commands keep the row they had.
-      if (cmd.sub) {
-        row.appendChild(el("span", "p-sub" + (cmd.sub === "已过期" ? " expired" : ""), cmd.sub));
+      // 1.9.79/80: only sandbox rows carry a time; commands keep the row they
+      // had. `data-expires` is what puts it in tick()'s sweep.
+      if (cmd.kind === "sbox") {
+        const sub = el("span", "p-sub", "");
+        sub.dataset.expires = cmd.expires || "";
+        paintLeft(sub);
+        row.appendChild(sub);
       }
       if (cmd.hint) {
         const keys = el("span", "p-key");
