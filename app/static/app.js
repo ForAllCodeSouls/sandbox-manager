@@ -1228,6 +1228,10 @@
             : "共 " + total + " 条，合并成 " + groups.length + " 台；点一行跳到那台")));
       const list = el("div", "noticelist");
       groups.forEach((g) => {
+        // 1.9.92: the row is still the jump target; the renew button has to be
+        // its sibling, because a <button> inside a <button> is not a DOM shape
+        // browsers will keep.
+        const line = el("div", "nrow");
         const row = el("button", "notice" + (g.unread ? " unread" : ""));
         row.type = "button";
         row.appendChild(el("span", "nk" + (g.k === "expired" ? " dead" : ""),
@@ -1242,7 +1246,28 @@
           if (hit) revealCard(hit);
           else toast(g.name + " 已经不在列表里了", "warn");
         };
-        list.appendChild(row);
+        line.appendChild(row);
+        // A 快到期 row is the one place where "再续 1 小时" is the obvious next
+        // move, and going through the card to find the button was the only way
+        // to do it. Only offered while the sandbox is still on the board: an 到期
+        // row is a record of something already gone.
+        const live = g.k === "soon"
+          ? (state.list || []).find((s) => (s.name || s.id) === g.name) : null;
+        if (live) {
+          const rn = el("button", "nrenew", "续 1h");
+          rn.type = "button";
+          rn.title = "给 " + g.name + " 再续 1 小时";
+          rn.onclick = (e) => {
+            e.stopPropagation();
+            withBusy(rn, "续期中…", () => renewCore(live)).then((done) => {
+              if (!done) return;
+              rn.textContent = "已续 1h";
+              rn.disabled = true;
+            });
+          };
+          line.appendChild(rn);
+        }
+        list.appendChild(line);
       });
       bodyBox.appendChild(list);
     };
