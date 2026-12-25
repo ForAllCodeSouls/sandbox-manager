@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.75", 'version="1.9.75"' in MAIN and '"version": "1.9.75"' in MAIN)
+check("main.py reports 1.9.76", 'version="1.9.76"' in MAIN and '"version": "1.9.76"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.75"}, str(sorted(_versions)))
-check("index.html pins ?v=256 on both assets",
-      "app.css?v=256" in HTML and "app.js?v=256" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.76"}, str(sorted(_versions)))
+check("index.html pins ?v=257 on both assets",
+      "app.css?v=257" in HTML and "app.js?v=257" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -491,8 +491,9 @@ check("picking paints the squares from state, not the whole grid",
       and 'document.querySelectorAll("button.pick[data-pick]")' in JS)
 check("...through one painter, so twelve ticks and one tick agree",
       JS.count("paintPicks();") >= 3)
+# 1.9.76: still dropped, but no longer in silence -- see the pickedGone checks below.
 check("an id the poll no longer returns is dropped from the count",
-      "if (item) out.push(item);" in JS and "else delete state.picked[id];" in JS)
+      "if (item) { out.push(item); return; }" in JS and "delete state.picked[id];" in JS)
 check("each action only counts the sandboxes it can actually reach",
       'if (kind === "renew") return !!item.expires_at;' in JS
       and 'if (kind === "freeze") return item.status !== "paused";' in JS
@@ -687,7 +688,7 @@ check("a clean batch lets the selection go and says so",
 check("...a half-failed one keeps the rest ticked and says which",
       "（还勾着的就是这 " + '" + rest + "' in JS)
 check("the bar outlives the selection when something refused",
-      "bar.hidden = !n && !(state.bulkFail || []).length;" in JS)
+      "bar.hidden = !n && !ghost && !(state.bulkFail || []).length;" in JS)
 check("...but 「看名单」about nothing is not offered",
       '$("bulkPeek").hidden = !n;' in JS)
 check("...nor the three actions that can only scold an empty selection",
@@ -719,7 +720,7 @@ check("撤销逐台回写，回不去的点名",
       "async function runUndo()" in JS
       and '" 台没成：" + failed.join("、")' in JS)
 check("...撤回之后那几台重新被勾上，好让人看见",
-      "plan.rows.forEach((r) => { if (alive.has(r.id)) state.picked[r.id] = true; });" in JS)
+      "plan.rows.forEach((r) => { if (alive.has(r.id)) state.picked[r.id] = r.name || r.id; });" in JS)
 check("...and on a phone the button drops below the sentence, not beside it",
       "flex-wrap: wrap; row-gap: 8px;" in CSS.split("@media (max-width: 420px)")[1][:200])
 
@@ -739,7 +740,8 @@ check("...a report older than half an hour is dropped, not posed as news",
 check("...and rows that no longer look like rows are dropped, not rendered as undefined",
       '.filter((r) => r && typeof r.id === "string" && r.id)' in JS)
 check("only an empty tick turns that button into 清掉报告, and it says so out loud",
-      'clearBtn.textContent = n ? "取消选择" : "清掉报告";' in JS
+      'clearBtn.textContent = n ? "取消选择"' in JS
+      and ': (state.reports || []).length ? "清掉报告" : "知道了";' in JS
       and '"报告已收起，这份名单不留了", "ok");' in JS
       and '"收起一份，还剩 " + state.reports.length + " 份更早的"' in JS)
 check("on boot it comes back on the bar and says out loud how old it is",
@@ -780,12 +782,13 @@ check("the button sits in the report itself, next to 只勾回",
 # itself to 清掉报告, so the report leaves only when someone says so.
 check("取消选择 only un-picks; the report survives it",
       "if (!Object.keys(state.picked).length) {" in JS
-      and "state.picked = {};\n    paintPicks();\n    renderBulkBar();\n    renderPickShown();" in JS)
+      and "state.pickedGone = [];\n    paintPicks();\n    renderBulkBar();\n    renderPickShown();" in JS)
 check("...and it no longer secretly wipes the saved copy",
       "bulkClear()" in JS and "state.bulkFail = [];\n    state.bulkFailAt = 0;" not in JS)
 check("the same button becomes 清掉报告 once nothing is ticked",
       'const clearBtn = $("bulkClear");' in JS
-      and 'clearBtn.title = n ? "只放开勾选，上次没成的名单留着" : "不再看这份名单";' in JS)
+      and 'clearBtn.title = n ? "只放开勾选，上次没成的名单留着"' in JS
+      and ': (state.reports || []).length ? "不再看这份名单" : "收起「已经不在了」这句话";' in JS)
 
 # 1.9.66: one report slot was one too few. Retrying the two that refused worked;
 # then a third batch refused for its own reason and the two you never fixed were
@@ -1147,6 +1150,29 @@ check("...and knows all three kinds",
 check("verdict chips sit in their own box", 'el("div", "flags")' in JS)
 check("...and the name cannot be squeezed to nothing", "min-width: 12ch;" in CSS)
 check("...which lets the head wrap", re.search(r"\.card-head \{[^}]*flex-wrap: wrap", CSS) is not None)
+
+# 1.9.76: a ticked box can be deleted by someone else between two polls, and the
+# tick used to be dropped in silence -- the count fell by one and nothing said why.
+# The tick now carries the name it had, and a name is what the sentence needs.
+check("a tick remembers the name it was made with",
+      "if (on) state.picked[id] = item ? (item.name || id) : true;" in JS)
+check("...bulk ticks carry names too", "state.picked[id] = named.get(id) || true;" in JS)
+check("...and so does a rebuilt tick after a batch",
+      JS.count("state.picked[r.id] = r.name || r.id;") == 3)
+check("a vanished tick is collected, not just deleted",
+      "state.pickedGone.push(name);" in JS and "state.pickedGone = state.pickedGone.slice(-5);" in JS)
+check("...and the bar says the name out loud",
+      'gone.textContent = state.pickedGone.length' in JS and '" 已经不在了"' in JS)
+check("...with one line where the away count sits",
+      'id="bulkGone" class="bulk-away" hidden' in HTML)
+check("...and a toast that names the first one",
+      '" 已经不在了，从勾选里去掉"' in JS)
+check("the bar stays up to be read while it is empty",
+      "bar.hidden = !n && !ghost && !(state.bulkFail || []).length;" in JS)
+check("...and its one button reads as an acknowledgement then",
+      ': (state.reports || []).length ? "清掉报告" : "知道了";' in JS)
+check("...which puts the sentence away in one press",
+      "if (state.pickedGone.length) {" in JS and "state.pickedGone = [];" in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)

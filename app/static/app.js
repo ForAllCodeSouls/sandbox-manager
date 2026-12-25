@@ -19,7 +19,14 @@
     history: loadCmdHistory(),
     // 1.9.54: ids the operator ticked in the list, keyed by id so a poll that
     // rebuilds a card can paint the square back the way it was.
+    // 1.9.76: the value is the name as it read when you ticked it, not `true`.
+    // A ticked box can be deleted by someone else, and then the id is all that is
+    // left -- which is exactly when you need a name to say what went missing.
     picked: {},
+    // 1.9.76: the names that were ticked and then stopped existing, waiting to be
+    // mentioned once on the bar instead of subtracting one from the count in
+    // silence.
+    pickedGone: [],
     histIdx: -1,
     ssh: null,
     sshShell: "bash",
@@ -805,9 +812,12 @@
     const ids = shownIds();
     if (!ids.length) return;
     const all = ids.every((id) => !!state.picked[id]);
+    // 1.9.76: tick with the name, so a bulk tick that later goes missing can still
+    // be named instead of reported as a count.
+    const named = new Map(state.list.map((s) => [s.id, s.name || s.id]));
     ids.forEach((id) => {
       if (all) delete state.picked[id];
-      else state.picked[id] = true;
+      else state.picked[id] = named.get(id) || true;
     });
     paintPicks();
     renderBulkBar();
@@ -2103,7 +2113,10 @@
   }
 
   function pickSandbox(id, on) {
-    if (on) state.picked[id] = true;
+    // Keep the name with the tick: after the sandbox is gone the id is the only
+    // thing left, and an id is not a name you recognise in a sentence.
+    const item = on ? state.list.find((s) => s.id === id) : null;
+    if (on) state.picked[id] = item ? (item.name || id) : true;
     else delete state.picked[id];
     paintPicks();
     renderBulkBar();
@@ -2115,13 +2128,28 @@
   function pickedItems() {
     const live = new Map(state.list.map((s) => [s.id, s]));
     const out = [];
+    let lost = [];
     Object.keys(state.picked).forEach((id) => {
       const item = live.get(id);
       // An id that vanished between polls is not a sandbox any more: drop it
-      // instead of letting the bar count a ghost.
-      if (item) out.push(item);
-      else delete state.picked[id];
+      // instead of letting the bar count a ghost. 1.9.76: say so. A count that
+      // falls by one on its own reads like the panel lost something of yours.
+      if (item) { out.push(item); return; }
+      const label = state.picked[id];
+      lost.push(label && label !== true ? label : id);
+      delete state.picked[id];
     });
+    if (lost.length) {
+      lost = lost.filter((name, i) => lost.indexOf(name) === i).slice(0, 5);
+      lost.forEach((name) => {
+        if (state.pickedGone.indexOf(name) < 0) state.pickedGone.push(name);
+      });
+      state.pickedGone = state.pickedGone.slice(-5);
+      if ($("toasts")) {
+        toast(lost[0] + " 已经不在了，从勾选里去掉" +
+              (lost.length > 1 ? "（还有 " + (lost.length - 1) + " 台）" : ""), "warn");
+      }
+    }
     return out;
   }
 
@@ -2199,7 +2227,10 @@
     // 1.9.61: after a batch, the tick narrows to what still needs doing -- and if
     // nothing is tickable any more but something did refuse, the bar stays so the
     // report is still reachable. A hidden bar with a live failure list is a dead end.
-    bar.hidden = !n && !(state.bulkFail || []).length;
+    // 1.9.76: a bar whose tick emptied itself because a box got deleted still has
+    // something to say, so it stays until that sentence is read.
+    const ghost = state.pickedGone.length;
+    bar.hidden = !n && !ghost && !(state.bulkFail || []).length;
     $("bulkCount").textContent = n;
     // 「看名单」about nothing is noise; the failure button carries the bar when n is 0.
     $("bulkPeek").hidden = !n;
@@ -2210,6 +2241,18 @@
     const said = $("bulkAway");
     said.hidden = !away.length;
     said.textContent = away.length ? "· 其中 " + away.length + " 台被筛选藏住了" : "";
+    // 1.9.76: ids that stopped existing while ticked. Said next to the away line,
+    // because both answer the same question -- "the count changed, why?".
+    const gone = $("bulkGone");
+    if (gone) {
+      gone.hidden = !state.pickedGone.length;
+      gone.textContent = state.pickedGone.length
+        ? "· " + state.pickedGone.slice(0, 2).join("、") +
+          (state.pickedGone.length > 2 ? " 等 " + state.pickedGone.length + " 台" : "") +
+          " 已经不在了"
+        : "";
+      gone.title = state.pickedGone.join("、");
+    }
     const drop = $("bulkDropAway");
     drop.hidden = !away.length;
     drop.textContent = "放掉看不见的 " + away.length + " 台";
@@ -2218,8 +2261,10 @@
     // says what it actually does now. Two presses (取消选择 → 清掉报告) keep the two
     // errands apart without adding a fifth button to a bar that already has five.
     const clearBtn = $("bulkClear");
-    clearBtn.textContent = n ? "取消选择" : "清掉报告";
-    clearBtn.title = n ? "只放开勾选，上次没成的名单留着" : "不再看这份名单";
+    clearBtn.textContent = n ? "取消选择"
+      : (state.reports || []).length ? "清掉报告" : "知道了";
+    clearBtn.title = n ? "只放开勾选，上次没成的名单留着"
+      : (state.reports || []).length ? "不再看这份名单" : "收起「已经不在了」这句话";
     renderPickPill();
     [["bulkRenew", "renew", "续 1h"], ["bulkFreeze", "freeze", "冻结"], ["bulkThaw", "thaw", "解冻"]].forEach(
       ([id, kind, label]) => {
@@ -2245,6 +2290,14 @@
     // you keep while you go tick a different set. So: picks first, report only
     // when there is nothing left to un-pick (the button renames itself then).
     if (!Object.keys(state.picked).length) {
+      // 1.9.76: nothing ticked, no report -- the bar is only up to explain a name
+      // that went missing. One press reads it and puts the bar away.
+      if (state.pickedGone.length) {
+        state.pickedGone = [];
+        renderBulkBar();
+        renderPickPill();
+        return;
+      }
       if (!state.reports.length) return;
       // 1.9.66: one press takes down one entry, the newest. Press again for the one
       // before it -- the list walks back instead of vanishing in one go.
@@ -2260,6 +2313,7 @@
       return;
     }
     state.picked = {};
+    state.pickedGone = [];
     paintPicks();
     renderBulkBar();
     renderPickShown();
@@ -2353,8 +2407,9 @@
     await loadList(true);
     // Leave the boxes you just put back ticked: that is what you want to look at.
     state.picked = {};
+    state.pickedGone = [];
     const alive = new Set(state.list.map((s) => s.id));
-    plan.rows.forEach((r) => { if (alive.has(r.id)) state.picked[r.id] = true; });
+    plan.rows.forEach((r) => { if (alive.has(r.id)) state.picked[r.id] = r.name || r.id; });
     paintPicks();
     renderBulkBar();
     renderPickShown();
@@ -2371,7 +2426,8 @@
     const alive = new Set(state.list.map((s) => s.id));
     const keep = rows.filter((r) => alive.has(r.id));
     state.picked = {};
-    keep.forEach((r) => { state.picked[r.id] = true; });
+    state.pickedGone = [];
+    keep.forEach((r) => { state.picked[r.id] = r.name || r.id; });
     paintPicks();
     renderBulkBar();
     renderPickShown();
@@ -2591,7 +2647,8 @@
     const kept = rows.filter((r) => alive.has(r.id));
     const gone = rows.length - kept.length;
     state.picked = {};
-    kept.forEach((r) => { state.picked[r.id] = true; });
+    state.pickedGone = [];
+    kept.forEach((r) => { state.picked[r.id] = r.name || r.id; });
     paintPicks();
     renderBulkBar();
     renderPickShown();
