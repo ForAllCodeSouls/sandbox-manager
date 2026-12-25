@@ -810,6 +810,13 @@
     transition: transform .16s ease, border-color .16s ease, color .16s ease;
   }
   .pick-pill b { color: var(--cyan); font-variant-numeric: tabular-nums; }
+  /* 1.9.75: one name rides along so the pill answers "which one", not just "how
+     many". It is capped, because a tick that grows the pill would eventually eat
+     the page; the whole list is in the tooltip. */
+  .pick-pill .pick-names {
+    max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--muted);
+  }
   .pick-pill:hover { border-color: var(--cyan); transform: translateY(-1px); }
   .pick-pill:active { transform: translateY(0); }
   /* 1.9.59: same pill, one amber dot when the last batch left something undone.
@@ -819,7 +826,10 @@
     content: ""; width: 6px; height: 6px; margin-left: 1px;
     border-radius: 50%; background: var(--amber);
   }
-  @media (max-width: 420px) { .pick-pill { right: 12px; bottom: 70px; } }
+  @media (max-width: 420px) { .pick-pill { right: 12px; bottom: 70px; } 
+    /* one name's worth of room on the narrowest phone, so the pill does not
+       crowd the corner it sits in */
+    .pick-pill .pick-names { max-width: 9ch; } }
 
   /* One square at the head of a card. Same 22px everywhere so a column of
      cards lines up, and 28px of hit area on a phone via the pseudo-element. */

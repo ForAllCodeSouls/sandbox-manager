@@ -2159,15 +2159,27 @@
   function renderPickPill() {
     const pill = $("pickPill");
     if (!pill) return;
-    const n = pickedItems().length;
+    const items = pickedItems();
+    const n = items.length;
     pill.hidden = !n || barInView;
     if (n) pill.querySelector("b").textContent = n;
+    // 1.9.75: away from the bar a bare number answers "how many" and nothing else.
+    // The card you ticked was a *name*, so the pill carries one: 「已选 2 台 ·
+    // build-heavy 等」. The ellipsis is only for the second one and beyond; the
+    // full list lives in the tooltip, because a pill that grows with the tick is a
+    // pill that eventually covers the page.
+    const names = items.map((s) => s.name || s.id);
+    const tail = pill.querySelector(".pick-names");
+    if (tail) tail.textContent = n ? " · " + names[0] + (n > 1 ? " 等" : "") : "";
     // 1.9.59: a failure report is on the bar too, so the pill carries the same
     // news. One dot, amber, no words -- scrolling away should not feel like the
     // half-failed batch never happened.
     const bad = (state.bulkFail || []).length;
     pill.classList.toggle("has-fail", !!bad);
-    pill.title = bad ? bad + " 台上次没成，点回批量条看原因" : "回到批量条";
+    const list = n ? "已选 " + n + " 台：" + names.join("、") : "";
+    pill.title = (bad ? bad + " 台上次没成，" : "") +
+      (list ? list + " · " : "") + "点回批量条";
+    pill.setAttribute("aria-label", (list || "没有勾选") + "，回到批量条");
   }
 
   function pickPillGo() {
