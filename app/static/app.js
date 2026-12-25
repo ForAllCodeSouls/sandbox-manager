@@ -644,7 +644,20 @@
     }
     if (flags.childElementCount) head.appendChild(flags);
     card.appendChild(head);
-    card.appendChild(el("div", "sid", "id " + item.id));
+    // 1.9.77: the id is the one string on a card that gets typed into a CLI
+    // (`sandboxctl exec <id>`), and it was the only one that could not be taken
+    // away without a mouse drag over 11px of dim monospace. It is a button now:
+    // hover underlines it, click copies it, and copyAndSay() is still the one
+    // voice that says whether the clipboard took it (1.9.53).
+    const sid = el("button", "sid", "id " + item.id);
+    sid.type = "button";
+    sid.title = "点一下复制 id（命令行里要用的就是这串）";
+    sid.setAttribute("aria-label", "复制沙箱 id " + item.id);
+    sid.onclick = (e) => {
+      e.stopPropagation();
+      copyAndSay(item.id, "已复制 id " + item.id);
+    };
+    card.appendChild(sid);
 
     const chips = el("div", "chips");
     chips.appendChild(el("span", "chip", item.cpus + " vCPU"));

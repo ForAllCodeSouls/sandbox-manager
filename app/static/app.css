@@ -249,6 +249,23 @@
   html[data-theme="light"] .status.dead { color: #b42318; background: rgba(217,45,32,0.09); border-color: rgba(217,45,32,0.3); }
 
   .sid { font-family: var(--mono); color: var(--dim); font-size: 11.5px; margin-bottom: 14px; letter-spacing: .03em; }
+  /* 1.9.77: same line, now a button -- the generic button chrome (border,
+     glass background, 9px padding) is reset all the way back to plain text so
+     the card still reads as a list of lines; hover underline is the only tell. */
+  button.sid {
+    display: block; width: 100%; text-align: left; padding: 0; border: 0;
+    background: transparent; border-radius: 4px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  button.sid:hover {
+    background: transparent; color: var(--text);
+    text-decoration: underline; text-underline-offset: 2px;
+  }
+  button.sid:active { transform: none; }
+  button.sid:focus-visible {
+    outline: 2px solid var(--cyan); outline-offset: 2px;
+    text-decoration: underline;
+  }
 
   .chips { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }
   .chip {
