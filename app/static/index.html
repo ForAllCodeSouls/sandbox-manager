@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=237" />
+<link rel="stylesheet" href="/static/app.css?v=238" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -67,12 +67,15 @@
 
     <section id="bulkBar" class="bulkbar" hidden aria-live="polite">
       <span class="bulk-count">已选 <b id="bulkCount">0</b> 台</span>
+      <button id="bulkPeek" class="ghost tiny">看名单</button>
+      <span id="bulkAway" class="bulk-away" hidden></span>
       <button id="bulkRenew">续 1h</button>
       <button id="bulkFreeze">冻结</button>
       <button id="bulkThaw">解冻</button>
       <button id="bulkLabel">标签</button>
       <button id="bulkNote">备注</button>
       <button id="bulkKill" class="danger">销毁</button>
+      <button id="bulkDropAway" class="ghost" hidden>放掉看不见的</button>
       <button id="bulkClear" class="ghost">取消选择</button>
     </section>
 
@@ -625,7 +628,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=237"></script>
+<script defer src="/static/app.js?v=238"></script>
 </body>
 </html>
 
