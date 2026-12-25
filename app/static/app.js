@@ -408,7 +408,7 @@
     const onKey = (e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(); }
     };
-    copy.onclick = () => { copyText(text); toast("已复制全文", "ok"); };
+    copy.onclick = () => copyAndSay(text, "已复制全文");
     x.onclick = done;
     shut.onclick = done;
     ov.addEventListener("click", (e) => { if (e.target === ov) done(); });
@@ -1791,10 +1791,8 @@
   function copyBtn(text, what, cls, label) {
     const btn = el("button", "tiny" + (cls ? " " + cls : ""), label || "复制");
     btn.title = "复制" + what;
-    btn.onclick = async () => {
-      await copyText(text);
-      toast("已复制" + what, "ok");
-    };
+    // 1.9.53: a refused clipboard now says so instead of claiming success.
+    btn.onclick = () => copyAndSay(text, "已复制" + what);
     return btn;
   }
 
@@ -2640,19 +2638,45 @@
     }
   }
 
+  // 1.9.53: this used to return nothing, so every caller said 已复制 whether or
+  // not the clipboard took it. On a plain-http LAN address the Clipboard API is
+  // refused outright, and the console then told the operator to go ahead and
+  // paste -- with an empty clipboard. Now it answers, and `copyAndSay()` is the
+  // only thing that speaks.
   async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text);
+      return true;
     } catch (e) {
+      // The old fallback: a hidden textarea, selected and copied by command.
+      // `execCommand` reports its verdict, which is the only signal left here.
       const area = document.createElement("textarea");
       area.value = text;
       area.style.position = "fixed";
       area.style.opacity = "0";
       document.body.appendChild(area);
       area.select();
-      document.execCommand("copy");
+      let took = false;
+      try {
+        took = document.execCommand("copy") !== false;
+      } catch (e2) {
+        took = false;
+      }
       area.remove();
+      return took;
     }
+  }
+
+  // One place decides what a copy says. `said` is the success sentence, because
+  // each caller knows what it just handed over ("已复制 42 行"); the failure
+  // sentence is the same everywhere and says what to do instead.
+  async function copyAndSay(text, said) {
+    if (await copyText(text)) {
+      toast(said, "ok");
+      return true;
+    }
+    toast("复制没成功，请手动选中再复制", "err");
+    return false;
   }
 
   /* ------------------------------------------------------------ theme */
@@ -3509,8 +3533,7 @@
         const when = whenCellTag(el("td", "num"), row.ts, "点击复制请求号");
         when.style.cursor = "copy";
         when.onclick = () => {
-          copyText(row.req || String(row.id));
-          toast("已复制请求号 " + (row.req || row.id), "ok");
+          copyAndSay(row.req || String(row.id), "已复制请求号 " + (row.req || row.id));
         };
         tr.appendChild(when);
         // 1.9.42: "who called this" is the question an audit trail is read to
@@ -4115,20 +4138,17 @@
   $("btnCopyKey").onclick = async () => {
     const key = $("keyBody").value;
     if (!key) { toast("没有私钥", "err"); return; }
-    await copyText(key);
-    toast("私钥已复制", "ok");
+    await copyAndSay(key, "私钥已复制");
   };
   $("btnCopyCmd").onclick = async () => {
     const cmd = $("keyCmd").value;
     if (!cmd) { toast("没有连接命令", "err"); return; }
-    await copyText(cmd);
-    toast("命令已复制", "ok");
+    await copyAndSay(cmd, "命令已复制");
   };
   $("btnCopyScript").onclick = async () => {
     const script = $("keyScript").value;
     if (!script.trim()) { toast("没有脚本", "err"); return; }
-    await copyText(script);
-    toast("脚本已复制，粘贴到终端回车即可", "ok");
+    await copyAndSay(script, "脚本已复制，粘贴到终端回车即可");
   };
   $("btnShellBash").onclick = () => { state.sshShell = "bash"; renderSshScript(); };
   $("btnShellSingle").onclick = () => { state.sshShell = "bash1"; renderSshScript(); };
@@ -4191,8 +4211,7 @@
   $("btnLogCopy").onclick = async () => {
     const text = $("logOut").textContent || "";
     if (!text.trim()) { toast("还没有日志", "err"); return; }
-    await copyText(text);
-    toast("已复制 " + text.split("\n").length + " 行", "ok");
+    await copyAndSay(text, "已复制 " + text.split("\n").length + " 行");
   };
 
   $("termRun").onclick = () => {

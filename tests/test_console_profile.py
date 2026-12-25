@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.52", 'version="1.9.52"' in MAIN and '"version": "1.9.52"' in MAIN)
+check("main.py reports 1.9.53", 'version="1.9.53"' in MAIN and '"version": "1.9.53"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.52"}, str(sorted(_versions)))
-check("index.html pins ?v=233 on both assets",
-      "app.css?v=233" in HTML and "app.js?v=233" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.53"}, str(sorted(_versions)))
+check("index.html pins ?v=234 on both assets",
+      "app.css?v=234" in HTML and "app.js?v=234" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -426,7 +426,8 @@ check("reading links are a thumb-sized target on a phone",
 check("one copy button helper, used by both places",
       "function copyBtn(text, what, cls, label)" in JS and JS.count("copyBtn(") == 3)
 check("...that actually writes to the clipboard and says so",
-      "await copyText(text);" in JS and 'toast("已复制" + what, "ok")' in JS)
+      "copyAndSay(text, " in JS and 'toast("已复制" + what' not in JS
+      and "已复制" in JS)
 check("the freshly minted key can be copied without selecting it by hand",
       'copyBtn(res.key, "这串 key")' in JS
       and '$("newKeyBox").appendChild(el("code", "key-code", res.key))' in JS)
@@ -447,6 +448,21 @@ check("...and stands out only on hover, like every other value-length link",
       "button.tiny.link.key-prefix {" in CSS and "button.tiny.link.key-prefix:hover" in CSS)
 check("a row with no prefix says so instead of printing null",
       'preCell.textContent = "—";' in JS)
+# 1.9.53: `copyText()` returned nothing, so every caller toasted 已复制 whether the
+# clipboard took it or not -- on a plain-http LAN address the Clipboard API is
+# refused, and the console then told you to paste an empty clipboard.
+check("the copy helper reports whether it worked",
+      "async function copyText(text)" in JS
+      and JS.count("return true;") >= 1)
+check("...including the textarea fallback's own verdict",
+      'took = document.execCommand("copy") !== false;' in JS)
+check("...and removes the helper node even when the command throws",
+      "area.remove();" in JS and "} catch (e2) {" in JS)
+check("one place turns that verdict into words",
+      "async function copyAndSay(text, said)" in JS
+      and 'toast("复制没成功，请手动选中再复制", "err")' in JS)
+check("no caller talks to the clipboard behind its back",
+      JS.count("copyText(") == 2 and JS.count("copyAndSay(") >= 8)
 check("a long dialog title wraps instead of breaking mid-word",
       ".modal-head h2 { white-space: nowrap; }" in CSS)
 
