@@ -157,7 +157,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.9.69",
+    version="1.9.70",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -511,7 +511,7 @@ _ENDPOINT_HINTS = {
     "POST /api/sandboxes/{id}/files/rename": "rename or move {path} to {to}",
     "GET /api/audit/verify": "recompute the audit hash chain and check the anchor",
     "GET /api/audit/anchor": "the durable audit head and whether it still holds (no chain walk)",
-    "GET /api/usage": "calls, errors and latency per key (?since=&until=)",
+    "GET /api/usage": "calls, errors and latency per key (?since=&until=&key=&actor=)",
     "POST /api/sandboxes": "create a throw-away sandbox (returns ssh private key once)",
     "GET /api/templates": "image presets available to create",
     "GET /api/sandboxes": "list live sandboxes (?label=key=value, ?q=name/note)",
@@ -627,7 +627,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.9.69",
+        "version": "1.9.70",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -782,7 +782,8 @@ def api_audit(limit: int = Query(default=100, ge=1, le=500),
 
 @app.get("/api/usage", dependencies=[Depends(require_admin)])
 def api_usage(request: Request, response: Response, since: Optional[int] = None,
-              until: Optional[int] = None):
+              until: Optional[int] = None, key: Optional[str] = None,
+              actor: Optional[str] = None):
     """Per-key call counts, error counts and latency, straight off the audit table.
 
     `key_id` is what the numbers are grouped by, so revoking or renaming a key
@@ -792,7 +793,7 @@ def api_usage(request: Request, response: Response, since: Optional[int] = None,
     """
     if since is not None and until is not None and since > until:
         raise HTTPException(status_code=400, detail="since must be <= until")
-    payload = manager.store.usage_by_key(since=since, until=until)
+    payload = manager.store.usage_by_key(since=since, until=until, key=key, actor=actor)
     # Deliberately no ETag: this endpoint is audited like every other call, so
     # asking for it always appends a row and the numbers are never the same
     # twice. A validator here would cost a hash of the whole payload and never

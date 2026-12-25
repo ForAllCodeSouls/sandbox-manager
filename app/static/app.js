@@ -4284,11 +4284,12 @@
   // offer one button that turns all of them off.
   function auditInForce() {
     const names = [];
+    // 1.9.70: the key and the actor now narrow the totals too, so they are named in
+    // both modes -- while the three row-only conditions stay out of the usage pane,
+    // because a name in force that the request never sent is a lie a user acts on.
+    if (auditView.key) names.push("密钥 " + auditView.keyLabel);
+    else if (auditView.actor) names.push("操作人 " + auditView.actor);
     if (auditView.mode !== "usage") {
-      // A keyed filter already implies the label, so naming both would read as
-      // two conditions where there is one.
-      if (auditView.key) names.push("密钥 " + auditView.keyLabel);
-      else if (auditView.actor) names.push("操作人 " + auditView.actor);
       if (auditView.req) names.push("请求号 " + auditView.req);
       if (auditView.status) names.push("状态 " + auditView.status);
       if (auditView.method) names.push("方法 " + auditView.method);
@@ -4686,6 +4687,9 @@
       btn.classList.toggle("on", on);
       btn.setAttribute("aria-selected", on ? "true" : "false");
     });
+    // Reading the boxes on every switch is what keeps the two panes answering the
+    // same question: a window typed while in 明细 mode must survive the switch.
+    readAuditFilters();
     if (usage) loadUsage(); else loadAudit();
   }
 
@@ -4694,9 +4698,17 @@
     if (auditView.mode === "usage") loadUsage(); else loadAudit();
   }
 
+  // 1.9.70: "how much has *this* key been calling" is the question the keys panel
+  // sends you here for, and until now the only thing this pane could be narrowed
+  // by was the window -- the key itself had to be read off a table of every key in
+  // the box. The server now takes the same `key`/`actor` pair the trail does, so
+  // the numbers can answer for one caller. Status/method/req are deliberately not
+  // sent: those narrow rows, not totals, and a request id has no "total".
   function usageWindow() {
     const parts = [];
     if (auditView.since) parts.push("since=" + auditView.since);
+    if (auditView.key) parts.push("key=" + encodeURIComponent(auditView.key));
+    else if (auditView.actor) parts.push("actor=" + encodeURIComponent(auditView.actor));
     return parts.length ? "?" + parts.join("&") : "";
   }
 
