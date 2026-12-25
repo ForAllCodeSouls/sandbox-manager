@@ -192,12 +192,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.92", 'version="1.9.92"' in MAIN and '"version": "1.9.92"' in MAIN)
+check("main.py reports 1.9.93", 'version="1.9.93"' in MAIN and '"version": "1.9.93"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.92"}, str(sorted(_versions)))
-check("index.html pins ?v=273 on both assets",
-      "app.css?v=273" in HTML and "app.js?v=273" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.93"}, str(sorted(_versions)))
+check("index.html pins ?v=274 on both assets",
+      "app.css?v=274" in HTML and "app.js?v=274" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=269", "?v=268", "?v=267", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
@@ -1378,7 +1378,7 @@ check("reading the list is what clears the count",
 check("the list is grouped by name, newest event first",
       "function noticeGroups(kind)" in JS and "const seen = Object.create(null);" in JS)
 check("...the tally is the count, the chip the newest kind",
-      'if (g.count > 1) row.appendChild(el("span", "nx", "×" + g.count));' in JS
+      'el("button", "nexpand" + (open ? " on" : ""), "×" + g.count)' in JS
       and "// kind stays the newest one" in JS)
 check("...and any unread event keeps the whole group unread",
       "if (!n.r) g.unread = true;" in JS and "const fresh = { name: n.n, k: n.k, t: n.t, r: n.r, count: 1, unread: !n.r };" in JS)
@@ -1444,6 +1444,24 @@ check("...the click renews without also jumping",
 check("...and it settles on 已续 1h instead of inviting a second click",
       'rn.textContent = "已续 1h";' in JS and "rn.disabled = true;" in JS
       and ".nrenew:disabled {" in CSS)
+
+# 1.9.93: "×2" said how often, never when. It is now the switch that opens the
+# events behind the line, in the filter the list is showing.
+check("the tally is a switch, and it says whether it is open",
+      'ex.setAttribute("aria-expanded", open ? "true" : "false");' in JS
+      and "state.expandedNotices[g.name] = !open;" in JS)
+check("the history is the events of that name, filtered the same way",
+      "function noticeEvents(name, kind)" in JS
+      and 'noticeEvents(g.name, state.noticeFilter)' in JS)
+check("...and it hangs under the line it belongs to",
+      'const hist = el("div", "nhist");' in JS and "list.appendChild(hist);" in JS
+      and ".nhist {" in CSS and ".nhevent .nht {" in CSS)
+check("opening a history keeps the focus on the switch",
+      "let pendingFocus" in JS and "if (back) back.focus();" in JS
+      and "pendingFocus = g.name;" in JS)
+check("clearing the history clears the expansions with it",
+      'state.notices = [];' in JS
+      and JS.count("state.expandedNotices = Object.create(null);") == 2)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)

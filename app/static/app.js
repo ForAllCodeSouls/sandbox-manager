@@ -1102,6 +1102,13 @@
     return out;
   }
 
+  // 1.9.93: the events behind one grouped line, newest first -- what "×3" is
+  // counting, in the same filter the list is showing.
+  function noticeEvents(name, kind) {
+    return state.notices.filter((n) => n.n === name
+      && (!kind || kind === "all" || n.k === kind));
+  }
+
   const NOTICE_FILTER_KEY = "sbx_notice_filter";
   const NOTICE_FILTERS = [["all", "全部"], ["expired", "到期"], ["soon", "快到期"]];
 
@@ -1183,6 +1190,7 @@
       if (chips[slot]) chips[slot].focus();
     };
 
+    let pendingFocus = "";
     const paint = () => {
       bodyBox.textContent = "";
       if (!state.notices.length) {
@@ -1227,6 +1235,7 @@
             ? "共 " + total + " 条，点一行跳到那台"
             : "共 " + total + " 条，合并成 " + groups.length + " 台；点一行跳到那台")));
       const list = el("div", "noticelist");
+      const expanders = Object.create(null);
       groups.forEach((g) => {
         // 1.9.92: the row is still the jump target; the renew button has to be
         // its sibling, because a <button> inside a <button> is not a DOM shape
@@ -1237,7 +1246,6 @@
         row.appendChild(el("span", "nk" + (g.k === "expired" ? " dead" : ""),
           g.k === "expired" ? "到期" : "快到期"));
         row.appendChild(el("span", "nm", g.name));
-        if (g.count > 1) row.appendChild(el("span", "nx", "×" + g.count));
         row.appendChild(el("span", "nt", agoLabel(Math.max(0, Math.floor((Date.now() - g.t) / 1000)))));
         row.title = (g.count > 1 ? "最近 " + g.count + " 次 · " : "") + "跳到 " + g.name;
         row.onclick = () => {
@@ -1247,6 +1255,24 @@
           else toast(g.name + " 已经不在列表里了", "warn");
         };
         line.appendChild(row);
+        // 1.9.93: "×2" said how often, never when. It is now the switch that
+        // opens the events themselves -- and it sits beside the row for the same
+        // reason the renew button does: no <button> inside a <button>.
+        const open = !!state.expandedNotices[g.name];
+        if (g.count > 1) {
+          const ex = el("button", "nexpand" + (open ? " on" : ""), "×" + g.count);
+          ex.type = "button";
+          ex.setAttribute("aria-expanded", open ? "true" : "false");
+          ex.title = open ? "收起 " + g.name + " 的历史" : "看 " + g.name + " 这 " + g.count + " 次提醒";
+          ex.onclick = (e) => {
+            e.stopPropagation();
+            state.expandedNotices[g.name] = !open;
+            pendingFocus = g.name;
+            paint();
+          };
+          expanders[g.name] = ex;
+          line.appendChild(ex);
+        }
         // A 快到期 row is the one place where "再续 1 小时" is the obvious next
         // move, and going through the card to find the button was the only way
         // to do it. Only offered while the sandbox is still on the board: an 到期
@@ -1268,8 +1294,27 @@
           line.appendChild(rn);
         }
         list.appendChild(line);
+        if (open) {
+          const hist = el("div", "nhist");
+          noticeEvents(g.name, state.noticeFilter).forEach((n) => {
+            const ev = el("div", "nhevent");
+            ev.appendChild(el("span", "nk" + (n.k === "expired" ? " dead" : ""),
+              n.k === "expired" ? "到期" : "快到期"));
+            ev.appendChild(el("span", "nht",
+              agoLabel(Math.max(0, Math.floor((Date.now() - n.t) / 1000)))));
+            hist.appendChild(ev);
+          });
+          list.appendChild(hist);
+        }
       });
       bodyBox.appendChild(list);
+      // The toggle rebuilt itself out of paint(), so a keyboard user who opened
+      // a history would otherwise land back on <body>.
+      if (pendingFocus) {
+        const back = expanders[pendingFocus];
+        pendingFocus = "";
+        if (back) back.focus();
+      }
     };
 
     trapTab(box);
@@ -1284,6 +1329,7 @@
       const yes = await askConfirm("清空这 " + state.notices.length + " 条提醒？沙箱本身不受影响。", "清空");
       if (!yes) return;
       state.notices = [];
+      state.expandedNotices = Object.create(null);
       saveNotices();
       paintNotices();
       paint();
@@ -5729,6 +5775,9 @@
   $("auditWindow").addEventListener("change", reloadAuditView);
   $("btnNotices").onclick = () => noticesPanel();
 state.notices = loadNotices();
+// 1.9.93: which grouped lines are showing their events. Session-only, and
+// keyed by name so a reload simply starts collapsed.
+state.expandedNotices = Object.create(null);
 try {
   const nf = sessionStorage.getItem(NOTICE_FILTER_KEY);
   if (nf === "expired" || nf === "soon") state.noticeFilter = nf;
