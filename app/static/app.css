@@ -746,6 +746,29 @@
     text-underline-offset: 2px; cursor: pointer;
   }
   button.tiny.link:hover { color: var(--text); }
+  /* 1.9.52: the key prefix is a value you paste somewhere else, so it is quiet
+     until you hover it -- same dashed-under-a-mono-word idea as the audit
+     actor, at the size of a value rather than of a link. */
+  button.tiny.link.key-prefix {
+    color: var(--text); font-family: var(--mono); font-size: 12px;
+    text-decoration: none; border-bottom: 1px dashed var(--line-strong);
+  }
+  button.tiny.link.key-prefix:hover {
+    color: var(--cyan); border-bottom-color: currentColor;
+  }
+  /* The freshly minted key: the only rendering of it in the browser, so it has
+     to be selectable, readable at 320, and never pushed off the sheet. */
+  .key-code {
+    display: block; margin-top: 6px; padding: 10px; word-break: break-all;
+    border: 1px solid var(--line-strong); border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    font-family: var(--mono); font-size: 12.5px; line-height: 1.5;
+    color: var(--text); user-select: all;
+  }
+  .newkey-note {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+  }
 
   /* 1.9.40: the sandbox a job belongs to, under its kind. One line, ellipsised:
      a long name must not push the error column around. */
