@@ -1131,6 +1131,15 @@
     #shareTable button { padding: 3px 8px; font-size: 12px; }
   }
 
+  /* 1.9.72: the door in that sentence is a word inside a line of text, so its
+     hit area is grown with padding and taken back with a matching negative
+     margin -- the line keeps its height, the tap target does not shrink to the
+     18px of a bare inline link. */
+  #usageLine .usage-door {
+    display: inline-flex; align-items: center;
+    padding: 7px 3px; margin: -7px 0; font-size: 12.5px;
+  }
+
   /* 1.9.71: the sentence that says what the totals are counting is the one line
      in this pane worth reading first, so it gets the body colour and a little
      air instead of the dim hint grey it would inherit. */
