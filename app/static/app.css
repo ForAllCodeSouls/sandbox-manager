@@ -1305,6 +1305,10 @@
     background: rgba(248, 113, 113, 0.1);
   }
   .notice .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 1.9.88: the repeat count. Dimmer than the name and on its own line of the
+     row's axis, so "box-07 ×4" reads as a name plus a tally, not as a name. */
+  .notice .nx { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .notecount { margin: 0 0 8px; color: var(--dim); font-size: 12.5px; }
   .notice .nt { margin-left: auto; flex: none; font-size: 12px; color: var(--dim); }
   .notice.unread .nm { font-weight: 600; }
 

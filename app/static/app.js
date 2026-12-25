@@ -1067,6 +1067,29 @@
     btn.classList.toggle("hot", n > 0);
   }
 
+  // 1.9.88: one line per sandbox, not per event. A box that gets 续 1h and then
+  // runs out again produces two identical-looking lines, and after a week of
+  // that the list is a wall of the same name. Grouped, the count carries the
+  // repetition and the chip/time always describe the most recent event.
+  function noticeGroups() {
+    const seen = Object.create(null);
+    const out = [];
+    state.notices.forEach((n) => {
+      const g = seen[n.n];
+      if (g) {
+        g.count += 1;
+        if (!n.r) g.unread = true;
+        // kind stays the newest one: "快到期" after "到期" means you renewed it
+        // and it is about to expire again, which is the fact worth showing.
+        return;
+      }
+      const fresh = { name: n.n, k: n.k, t: n.t, r: n.r, count: 1, unread: !n.r };
+      seen[n.n] = fresh;
+      out.push(fresh);
+    });
+    return out;
+  }
+
   function noticesPanel() {
     const opener = document.activeElement;
     const ov = el("div", "overlay open dlg");
@@ -1109,20 +1132,27 @@
         bodyBox.appendChild(emptyBox("还没有提醒", "有沙箱到期、或快到期时，会记在这里"));
         return;
       }
+      const groups = noticeGroups();
+      const total = state.notices.length;
+      bodyBox.appendChild(el("p", "dlg-text notecount",
+        groups.length === total
+          ? "共 " + total + " 条，点一行跳到那台"
+          : "共 " + total + " 条，合并成 " + groups.length + " 台；点一行跳到那台"));
       const list = el("div", "noticelist");
-      state.notices.forEach((n) => {
-        const row = el("button", "notice" + (n.r ? "" : " unread"));
+      groups.forEach((g) => {
+        const row = el("button", "notice" + (g.unread ? " unread" : ""));
         row.type = "button";
-        row.appendChild(el("span", "nk" + (n.k === "expired" ? " dead" : ""),
-          n.k === "expired" ? "到期" : "快到期"));
-        row.appendChild(el("span", "nm", n.n));
-        row.appendChild(el("span", "nt", agoLabel(Math.max(0, Math.floor((Date.now() - n.t) / 1000)))));
-        row.title = "跳到 " + n.n;
+        row.appendChild(el("span", "nk" + (g.k === "expired" ? " dead" : ""),
+          g.k === "expired" ? "到期" : "快到期"));
+        row.appendChild(el("span", "nm", g.name));
+        if (g.count > 1) row.appendChild(el("span", "nx", "×" + g.count));
+        row.appendChild(el("span", "nt", agoLabel(Math.max(0, Math.floor((Date.now() - g.t) / 1000)))));
+        row.title = (g.count > 1 ? "最近 " + g.count + " 次 · " : "") + "跳到 " + g.name;
         row.onclick = () => {
           close();
-          const hit = (state.list || []).find((s) => (s.name || s.id) === n.n);
+          const hit = (state.list || []).find((s) => (s.name || s.id) === g.name);
           if (hit) revealCard(hit);
-          else toast(n.n + " 已经不在列表里了", "warn");
+          else toast(g.name + " 已经不在列表里了", "warn");
         };
         list.appendChild(row);
       });
