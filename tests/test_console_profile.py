@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.74", 'version="1.9.74"' in MAIN and '"version": "1.9.74"' in MAIN)
+check("main.py reports 1.9.75", 'version="1.9.75"' in MAIN and '"version": "1.9.75"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.74"}, str(sorted(_versions)))
-check("index.html pins ?v=255 on both assets",
-      "app.css?v=255" in HTML and "app.js?v=255" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.75"}, str(sorted(_versions)))
+check("index.html pins ?v=256 on both assets",
+      "app.css?v=256" in HTML and "app.js?v=256" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -598,7 +598,18 @@ check("「已选 N 台」can be read out as names, not hovered",
 # The pill reports the count and takes you back to that one bar -- it is not a
 # second toolbar (a second copy of 销毁 that far from the list would be worse).
 check("a floating pill admits a selection is still held off screen",
-      'id="pickPill"' in HTML and "已选 <b>0</b> 台 ↑" in HTML)
+      'id="pickPill"' in HTML and '已选 <b>0</b> 台<span class="pick-names"></span> ↑' in HTML)
+check("...and it carries the name, not just the number",
+      'tail.textContent = n ? " · " + names[0] + (n > 1 ? " 等" : "") : "";' in JS
+      and "const names = items.map((s) => s.name || s.id);" in JS)
+check("...with the whole list kept for the tooltip and the screen reader",
+      'const list = n ? "已选 " + n + " 台：" + names.join("、") : "";' in JS
+      and 'pill.setAttribute("aria-label", (list || "没有勾选") + "，回到批量条");' in JS)
+check("...capped, so a big tick cannot grow it across the page",
+      ".pick-pill .pick-names {" in CSS and "max-width: 16ch;" in CSS
+      and "text-overflow: ellipsis;" in CSS)
+check("...tighter still where the phone is narrowest",
+      ".pick-pill .pick-names { max-width: 9ch; }" in CSS)
 check("...driven by an IntersectionObserver, not a scroll handler",
       "new IntersectionObserver(" in JS and "io.observe($(\"bulkBar\"))" in JS
       and "addEventListener(\"scroll\", () => renderPickPill" not in JS)
