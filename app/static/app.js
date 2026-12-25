@@ -566,6 +566,13 @@
     return dialog({ title: "请确认", body, okText: okText || "继续", danger: true });
   }
 
+  // 1.9.94: same question, calm button. Renewing hands a sandbox more time --
+  // nothing is lost -- so a red button would cry wolf. Deleting and wiping
+  // still go through askConfirm.
+  function askDo(body, okText) {
+    return dialog({ title: "请确认", body, okText: okText || "继续", danger: false });
+  }
+
   function askText(body, value, allowEmpty) {
     return dialog({ title: "输入", body, value, okText: "确定", allowEmpty: !!allowEmpty });
   }
@@ -1054,12 +1061,24 @@
 
   // One line per sandbox per event: the same box expiring twice (renewed, then
   // expiring again) is two facts, but the watchers already de-duplicate.
-  function recordNotice(kind, name) {
+  // 1.9.94: `seen` records a fact you caused yourself -- renewing a box is not
+  // news to you, so it lands in the log without bumping the unread count.
+  function recordNotice(kind, name, seen) {
     if (!name) return;
-    state.notices.unshift({ k: kind, n: name, t: Date.now(), r: false });
+    state.notices.unshift({ k: kind, n: name, t: Date.now(), r: !!seen });
     state.notices = state.notices.slice(0, NOTICE_MAX);
     saveNotices();
     paintNotices();
+  }
+
+  // 1.9.94: three facts, three pills. "已续 1h" is here because a renewed line
+  // that still wears "快到期" is a lie the panel would keep telling all day.
+  const NOTICE_KIND_LABEL = { expired: "到期", soon: "快到期", renewed: "已续 1h" };
+  function noticeKindLabel(kind) {
+    return NOTICE_KIND_LABEL[kind] || "快到期";
+  }
+  function noticeKindClass(kind) {
+    return kind === "expired" ? " dead" : (kind === "renewed" ? " live" : "");
   }
 
   function unreadNotices() {
@@ -1109,6 +1128,20 @@
       && (!kind || kind === "all" || n.k === kind));
   }
 
+  // 1.9.94: once a 快到期 line has been renewed from this panel, that event is
+  // history -- the sandbox is not about to die any more, so offering "续 1h"
+  // again would be answering a question nobody asked. A fresh 快到期 event,
+  // newer than the renewal, brings the offer back by itself.
+  function renewTarget(name) {
+    const item = (state.list || []).find((s) => (s.name || s.id) === name);
+    if (!item) return null;
+    let newest = null;
+    state.notices.forEach((n) => {
+      if (n.n === name && (!newest || n.t > newest.t)) newest = n;
+    });
+    return newest && newest.k === "soon" ? item : null;
+  }
+
   const NOTICE_FILTER_KEY = "sbx_notice_filter";
   const NOTICE_FILTERS = [["all", "全部"], ["expired", "到期"], ["soon", "快到期"]];
 
@@ -1141,8 +1174,15 @@
     head.appendChild(x);
     const bodyBox = el("div", "modal-body");
     const foot = el("div", "modal-foot");
+    // 1.9.94: three boxes about to die is three clicks plus three confirms when
+    // done one by one. This runs the same errand across all of them, and it only
+    // appears when there is more than one to do.
+    const renewAll = el("button", "bulk-renew", "全部续 1h");
+    renewAll.type = "button";
+    renewAll.hidden = true;
     const clear = el("button", "", "清空记录");
     const done = el("button", "primary", "知道了");
+    foot.appendChild(renewAll);
     foot.appendChild(clear);
     foot.appendChild(done);
     box.appendChild(head);
@@ -1236,6 +1276,7 @@
             : "共 " + total + " 条，合并成 " + groups.length + " 台；点一行跳到那台")));
       const list = el("div", "noticelist");
       const expanders = Object.create(null);
+      const soon = [];
       groups.forEach((g) => {
         // 1.9.92: the row is still the jump target; the renew button has to be
         // its sibling, because a <button> inside a <button> is not a DOM shape
@@ -1243,8 +1284,7 @@
         const line = el("div", "nrow");
         const row = el("button", "notice" + (g.unread ? " unread" : ""));
         row.type = "button";
-        row.appendChild(el("span", "nk" + (g.k === "expired" ? " dead" : ""),
-          g.k === "expired" ? "到期" : "快到期"));
+        row.appendChild(el("span", "nk" + noticeKindClass(g.k), noticeKindLabel(g.k)));
         row.appendChild(el("span", "nm", g.name));
         row.appendChild(el("span", "nt", agoLabel(Math.max(0, Math.floor((Date.now() - g.t) / 1000)))));
         row.title = (g.count > 1 ? "最近 " + g.count + " 次 · " : "") + "跳到 " + g.name;
@@ -1277,9 +1317,9 @@
         // move, and going through the card to find the button was the only way
         // to do it. Only offered while the sandbox is still on the board: an 到期
         // row is a record of something already gone.
-        const live = g.k === "soon"
-          ? (state.list || []).find((s) => (s.name || s.id) === g.name) : null;
+        const live = g.k === "soon" ? renewTarget(g.name) : null;
         if (live) {
+          soon.push(live);
           const rn = el("button", "nrenew", "续 1h");
           rn.type = "button";
           rn.title = "给 " + g.name + " 再续 1 小时";
@@ -1287,6 +1327,7 @@
             e.stopPropagation();
             withBusy(rn, "续期中…", () => renewCore(live)).then((done) => {
               if (!done) return;
+              recordNotice("renewed", g.name, true);
               rn.textContent = "已续 1h";
               rn.disabled = true;
             });
@@ -1298,7 +1339,7 @@
           const hist = el("div", "nhist");
           noticeEvents(g.name, state.noticeFilter).forEach((n) => {
             const ev = el("div", "nhevent");
-            ev.appendChild(el("span", "nk" + (n.k === "expired" ? " dead" : ""),
+            ev.appendChild(el("span", "nk" + noticeKindClass(n.k),
               n.k === "expired" ? "到期" : "快到期"));
             ev.appendChild(el("span", "nht",
               agoLabel(Math.max(0, Math.floor((Date.now() - n.t) / 1000)))));
@@ -1308,6 +1349,8 @@
         }
       });
       bodyBox.appendChild(list);
+      renewAll.hidden = soon.length < 2;
+      renewAll.textContent = "全部续 1h（" + soon.length + "）";
       // The toggle rebuilt itself out of paint(), so a keyboard user who opened
       // a history would otherwise land back on <body>.
       if (pendingFocus) {
@@ -1324,6 +1367,38 @@
       if (e.target === ov) close();
     };
     document.addEventListener("keydown", onKey);
+    renewAll.onclick = async () => {
+      // Recomputed at click time: the 15s poll may have moved the board since
+      // the panel was painted.
+      const targets = noticeGroups("soon")
+        .map((g) => renewTarget(g.name))
+        .filter(Boolean);
+      if (targets.length < 2) { paint(); return; }
+      const who = targets.length <= 3
+        ? targets.map((t) => t.name || t.id).join("、")
+        : "这 " + targets.length + " 台";
+      if (!(await askDo("给 " + who + " 各续 1 小时？", "续 1h"))) return;
+      let ok = 0;
+      const bad = [];
+      // One request at a time: a renewal is a write, and a burst of them is the
+      // sort of thing that makes the daemon answer 409 for half the batch.
+      await withBusy(renewAll, "续期中…", async () => {
+        for (const item of targets) {
+          try {
+            await api("/api/sandboxes/" + item.id + "/renew",
+              { method: "POST", json: { ttl_seconds: 3600 } });
+            recordNotice("renewed", item.name || item.id, true);
+            ok += 1;
+          } catch (err) {
+            bad.push(item.name || item.id);
+          }
+        }
+      });
+      if (bad.length) toast("续了 " + ok + " 台，" + bad.length + " 台没成：" + bad.join("、"), "warn");
+      else toast("已给 " + ok + " 台各续 1 小时", "ok");
+      await loadList(true);
+      paint();
+    };
     clear.onclick = async () => {
       if (!state.notices.length) return;
       const yes = await askConfirm("清空这 " + state.notices.length + " 条提醒？沙箱本身不受影响。", "清空");
