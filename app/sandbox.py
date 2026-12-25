@@ -3167,6 +3167,42 @@ class SandboxManager:
             "keep": config.BACKUP_KEEP,
         }
 
+    def backup_daily(self) -> dict:
+        """At most one database backup per UTC day; a second call points at the first.
+
+        `backup_db` always writes a new file, so a retry loop or a second click
+        grows the rotation and quietly pushes yesterday out. This one is
+        idempotent inside a day and says so with `skipped`.
+        """
+        target_dir = Path(config.BACKUP_DIR)
+        day = time.strftime("%Y%m%d", time.gmtime())
+        if target_dir.is_dir():
+            for entry in sorted(target_dir.glob(f"sandbox-{day}T*.db")):
+                return {
+                    "skipped": True,
+                    "day": day,
+                    "name": entry.name,
+                    "path": str(entry),
+                    "bytes": entry.stat().st_size,
+                    "keep": config.BACKUP_KEEP,
+                }
+        made = self.backup_db()
+        made["skipped"] = False
+        made["day"] = day
+        made["name"] = Path(made["path"]).name
+        return made
+
+    def latest_backup(self) -> dict:
+        """The newest archive, chosen by the stamp in its name.
+
+        `backups()` already sorts by name (mtime lies after a copy); taking the
+        first entry keeps the same rule instead of inventing a second one.
+        """
+        items = self.backups()
+        if not items:
+            raise SandboxError("no backups yet; run one first", 404)
+        return items[0]
+
     def backup_bundle(self) -> dict:
         """DB snapshot plus recordings, audit trail, snapshots and TLS in one tar.
 

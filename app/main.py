@@ -87,6 +87,7 @@ from .models import (
     RestoreTrashRequest,
     SandboxPatch,
     SandboxPublic,
+    SnapshotNoteRequest,
     SessionRequest,
     SnapshotRequest,
     SshInfo,
@@ -94,7 +95,7 @@ from .models import (
     UpdateRequest,
 )
 from .sandbox import SandboxError, manager, scrub, ssh_command
-from .store import status_bounds
+from .store import EXPORT_TABLES, status_bounds
 
 logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL, logging.INFO),
@@ -159,7 +160,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Sandbox Manager",
     description="Issue throw-away, isolated development containers to any caller.",
-    version="1.11.0",
+    version="1.12.0",
     lifespan=lifespan,
     # No anonymous schema: the endpoint inventory is an attacker's map, and the
     # console does not need /docs. Admins can still fetch it from /api/openapi.json.
@@ -536,6 +537,7 @@ _ENDPOINT_HINTS = {
     "POST /api/sandboxes/{id}/clone": "fork a new sandbox from one of its snapshots",
     "GET /api/snapshots/{id}/download": "download the archive",
     "DELETE /api/snapshots/{id}": "delete a snapshot",
+    "PATCH /api/snapshots/{id}": "rename or annotate a snapshot (label + one-line note)",
     "GET /api/logs": "recent manager log lines (for copy/paste debugging)",
     "GET /api/audit": "recent API calls with actor and status",
     "GET /api/keys": "issued API keys (hashes never leave the box)",
@@ -565,7 +567,10 @@ _ENDPOINT_HINTS = {
     "POST /api/maintenance/snapshots/repair": "pull missing local snapshot archives back from s3",
     "POST /api/maintenance/snapshots/digest": "backfill sha256 for snapshots that have none",
     "POST /api/maintenance/backup": "VACUUM INTO a sqlite copy, old ones rotated",
+    "POST /api/maintenance/backup/daily": "one database copy per UTC day (second call is a no-op)",
     "GET /api/maintenance/backups": "list the sqlite copies and full bundles",
+    "GET /api/maintenance/backups/latest": "download the newest archive",
+    "GET /api/maintenance/export/{table}": "one table as csv (whitelist, secrets dropped)",
     "GET /api/maintenance/backups/{name}": "download an archive (X-SHA256 header)",
     "POST /api/maintenance/backups/{name}/verify": "re-hash an archive against its .sha256",
     "GET /api/audit/export": "audit trail as csv/json (?since=&until=&actor=)",
@@ -629,7 +634,7 @@ def api_info(request: Request) -> dict:
         tel = {"enabled": True, "redirect_port": config.PLAIN_PORT, "cert": tlsutil.certificate_info()}
     return {
         "name": "sandbox-manager",
-        "version": "1.11.0",
+        "version": "1.12.0",
         "node": config.NODE_NAME,
         "caller": {
             "label": who.label,
@@ -1463,6 +1468,27 @@ def delete_snapshot(snap_id: str) -> Response:
     manager.snapshot_delete(snap_id)
     return Response(status_code=204)
 
+@app.patch("/api/snapshots/{snap_id}", dependencies=[Depends(require_write)])
+def patch_snapshot(snap_id: str, req: SnapshotNoteRequest) -> dict:
+    """只改标签和备注。大小 / 摘要 / 路径是磁盘上的事实，不从这里改。
+
+    备注传空字符串表示擦掉；不传表示这条不要动——把「没提」和「要清空」分开，
+    否则前端只改标签的时候会顺手把备注抹了。
+    """
+    row = manager.store.get_snapshot(snap_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"snapshot {snap_id} not found")
+    label = row.get("label")
+    if req.label is not None:
+        label = req.label.strip() or None
+    note = row.get("note")
+    if req.note is not None:
+        note = req.note.strip() or None
+    if not manager.store.set_snapshot_note(snap_id, note, label):
+        raise HTTPException(status_code=404, detail=f"snapshot {snap_id} not found")
+    return {"id": snap_id, "label": label, "note": note}
+
+
 
 @app.get("/api/snapshots/{snap_id}/diff", dependencies=[Depends(require_read)])
 def snapshot_diff(snap_id: str, other: Optional[str] = None) -> dict:
@@ -1741,6 +1767,18 @@ def verify_backup(name: str) -> dict:
     return manager.verify_backup(name)
 
 
+@app.post("/api/maintenance/backup/daily", dependencies=[Depends(require_admin)])
+async def maintenance_backup_daily() -> dict:
+    """每天最多一份库拷贝：重复点不算失败，只是把早上那份告诉你。"""
+    return await asyncio.to_thread(manager.backup_daily)
+
+
+@app.get("/api/maintenance/backups/latest", dependencies=[Depends(require_admin)])
+def download_latest_backup() -> FileResponse:
+    """下载最近一份。必须声明在 /backups/{name} 前面，否则 "latest" 会被当成文件名。"""
+    return download_backup(manager.latest_backup()["name"])
+
+
 @app.get("/api/maintenance/backups/{name}", dependencies=[Depends(require_admin)])
 def download_backup(name: str) -> FileResponse:
     """Stream a backup archive with its .sha256 in X-SHA256 (disaster recovery)."""
@@ -1759,6 +1797,32 @@ def download_backup(name: str) -> FileResponse:
 def maintenance_backups() -> dict:
     items = manager.backups()
     return {"items": items, "count": len(items), "dir": config.BACKUP_DIR}
+
+
+@app.get("/api/maintenance/export/{table}", dependencies=[Depends(require_admin)])
+def maintenance_export(
+    table: str, limit: int = Query(default=20000, ge=1, le=200000)
+) -> Response:
+    """单表旁路导出成 CSV。白名单之外的表一律 404，不拼 SQL、不做猜测。"""
+    if table not in EXPORT_TABLES:
+        raise HTTPException(
+            status_code=404,
+            detail="not an exportable table; pick one of: " + ", ".join(EXPORT_TABLES),
+        )
+    columns, rows = manager.store.export_table(table, limit=limit)
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(columns)
+    writer.writerows(rows)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{table}-{stamp}.csv"',
+            "X-Rows": str(len(rows)),
+        },
+    )
 
 
 @app.post("/api/maintenance/prune", dependencies=[Depends(require_admin)])

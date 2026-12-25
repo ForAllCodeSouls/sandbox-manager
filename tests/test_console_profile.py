@@ -193,14 +193,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.11.0", 'version="1.11.0"' in MAIN and '"version": "1.11.0"' in MAIN)
+check("main.py reports 1.12.0", 'version="1.12.0"' in MAIN and '"version": "1.12.0"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.11.0"}, str(sorted(_versions)))
-check("index.html pins ?v=277 on both assets",
-      "app.css?v=277" in HTML and "app.js?v=277" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.12.0"}, str(sorted(_versions)))
+check("index.html pins ?v=278 on both assets",
+      "app.css?v=278" in HTML and "app.js?v=278" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=269", "?v=268", "?v=267", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=277", "?v=269", "?v=268", "?v=267", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -1583,6 +1583,64 @@ check("a row wraps on a phone instead of squeezing the name",
 check("a broken deleted_at never turns into a 20812-days-ago lie",
       "? agoLabel(Math.max(0, Math.floor(Date.now() / 1000) - rec.deleted_at)) + \"删除\"" in JS
       and '"删除时间未知"' in JS)
+
+
+# ---------------------------------------------------------------- 1.12.0
+# 三件小事，都是“东西已经在库里，只是取不出来”：快照备注、按日备份、
+# 单表 CSV。备注是多出来的一列，所以迁移路径也要在这儿钉住。
+MODELS_PY = (ROOT / "app" / "models.py").read_text(encoding="utf-8")
+check("a snapshot note has a request model of its own",
+      "class SnapshotNoteRequest(" in MODELS_PY
+      and "max_length=200" in MODELS_PY)
+check("the snapshot row grew a note column, and an old db gains it on open",
+      "note        TEXT" in STORE or "note TEXT" in STORE
+      and "ALTER TABLE snapshots ADD COLUMN note" in STORE)
+check("a note writes only the two label columns",
+      "def set_snapshot_note(" in STORE
+      and '"UPDATE snapshots SET " + ", ".join(sets)' in STORE)
+check("the note route is a PATCH, so a 404 can still mean 404",
+      '@app.patch("/api/snapshots/{snap_id}", dependencies=[Depends(require_write)])' in MAIN)
+check("one copy a day, and a second click is a no-op rather than an error",
+      '@app.post("/api/maintenance/backup/daily"' in MAIN
+      and "def backup_daily(self) -> dict:" in SANDBOX_PY
+      and '\"skipped\": True' in SANDBOX_PY)
+check("downloading the newest one does not require knowing its name",
+      '@app.get("/api/maintenance/backups/latest"' in MAIN
+      and "def latest_backup(self) -> dict:" in SANDBOX_PY)
+check("the latest route is declared before the {name} one, or 'latest' becomes a file",
+      MAIN.index('@app.get("/api/maintenance/backups/latest"')
+      < MAIN.index('@app.get("/api/maintenance/backups/{name}",'))
+check("no backup at all says so in words, not with a 500",
+      "no backups yet; run one first" in SANDBOX_PY)
+check("the export is a whitelist, not a table name from the URL",
+      'EXPORT_TABLES = ("sandboxes", "snapshots", "trash", "jobs", "api_keys", "shares", "audit")' in STORE
+      and "if table not in EXPORT_TABLES:" in STORE
+      and "raise KeyError(table)" in STORE)
+check("secret-looking columns are dropped by name before anything leaves the box",
+      '("hash", "secret", "token")' in STORE
+      and 'if not any(bad in name.lower() for bad in ("hash", "secret", "token"))' in STORE)
+check("the export is csv with a row count header",
+      'media_type="text/csv; charset=utf-8"' in MAIN
+      and '"X-Rows": str(len(rows))' in MAIN)
+check("the console can write a note from the snapshot row",
+      'askText("给这份快照写一句备注' in JS
+      and '"/api/snapshots/" + encodeURIComponent(row.id),' in JS
+      and '{ method: "PATCH", json: { note: text } }' in JS)
+check("a note that is already there is readable without opening the snapshot",
+      'if (row.note) {' in JS and 'el("span", "snap-note", row.note)' in JS
+      and ".snap-note {" in CSS)
+check("the three new buttons exist and are wired",
+      'id="btnBackupDaily"' in HTML and 'id="btnBackupLatest"' in HTML
+      and 'id="btnExportAudit"' in HTML
+      and '$("btnBackupDaily").onclick' in JS
+      and '$("btnBackupLatest").onclick' in JS
+      and '$("btnExportAudit").onclick' in JS)
+check("downloading goes through the one raw-response helper",
+      "async function downloadArchive(" in JS and "{ raw: true, admin: !SHARE_MODE }" in JS)
+check("each backup row can be downloaded on its own",
+      'downloadArchive("/api/maintenance/backups/" + encodeURIComponent(row.name), row.name)' in JS)
+check("a skipped daily backup is a warning, not a green lie",
+      'toast(row.skipped ? "今天那份已经在，就用它" : "已按日备份", row.skipped ? "warn" : "ok")' in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)

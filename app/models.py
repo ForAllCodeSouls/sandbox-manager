@@ -70,6 +70,13 @@ class RestoreRequest(BaseModel):
     snapshot_id: str = Field(min_length=6, max_length=32)
 
 
+class SnapshotNoteRequest(BaseModel):
+    """1.12.0：给一份快照起个名字、写一句备注。只动这两列，别的都别碰。"""
+
+    label: Optional[str] = Field(None, max_length=40)
+    note: Optional[str] = Field(None, max_length=200)
+
+
 class CloneRequest(BaseModel):
     """Fork a sandbox out of one of its own snapshots."""
 

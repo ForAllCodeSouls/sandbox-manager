@@ -123,6 +123,12 @@ jobs:
       - name: Recycle bin (parked rows, cap, restore marks the line used)
         run: python3 tests/test_trash.py
 
+      # 1.12.0: the note column is a schema change on an existing table, and the
+      # one-table export takes a table name from the URL. Both are proved here,
+      # with no docker and no symlink privilege.
+      - name: Snapshot notes + one-table export (whitelist, secrets dropped)
+        run: python3 tests/test_export.py
+
       - name: Proxy budget (the throttle table is capped)
         run: python3 tests/test_proxy_budget.py
 

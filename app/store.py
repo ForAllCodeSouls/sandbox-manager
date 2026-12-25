@@ -73,6 +73,9 @@ def status_bounds(value: str) -> tuple[int, int]:
     raise ValueError(f"status must be a 3 digit code or a class like 4xx, got {value!r}")
 
 
+# 1.12.0：单表旁路导出的白名单。表名会从 URL 进来，所以这里是唯一的口子。
+EXPORT_TABLES = ("sandboxes", "snapshots", "trash", "jobs", "api_keys", "shares", "audit")
+
 _SCHEMA = """CREATE TABLE IF NOT EXISTS sandboxes (
     id              TEXT PRIMARY KEY,
     name            TEXT NOT NULL,
@@ -151,6 +154,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     id         TEXT PRIMARY KEY,
     sandbox_id TEXT NOT NULL,
     label      TEXT,
+    note       TEXT,                       -- 1.12.0：一句人话，"上周那版"靠它才找得回来
     created_at INTEGER NOT NULL,
     size_bytes INTEGER NOT NULL,
     path       TEXT NOT NULL,              -- local archive under the data dir
@@ -276,6 +280,9 @@ class Store:
             if column not in columns:
                 self._conn.execute(f"ALTER TABLE sandboxes ADD COLUMN {column} " +
                                    ("INTEGER" if column.endswith("_at") else "TEXT"))
+        snap_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(snapshots)")}
+        if "note" not in snap_columns:
+            self._conn.execute("ALTER TABLE snapshots ADD COLUMN note TEXT")
         audit_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(audit)")}
         if "req" not in audit_columns:
             self._conn.execute("ALTER TABLE audit ADD COLUMN req TEXT")
@@ -1489,10 +1496,56 @@ class Store:
             self._conn.commit()
             return cur.rowcount > 0
 
+    # 1.12.0 追回：这一版插 set_snapshot_note 时把整段吞掉过一次，
+    # snapshot_delete 直接 AttributeError 500——e2e 才发现，本地单测照不到。
     def drop_snapshot(self, snap_id: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM snapshots WHERE id = ?", (snap_id,))
             self._conn.commit()
+
+    def set_snapshot_note(
+        self, snap_id: str, note: Optional[str], label: Optional[str] = None
+    ) -> bool:
+        """Rewrite a snapshot's note (and optionally its label); False when the row is gone.
+
+        Only these two columns are writable: size, digest and path are facts about
+        the archive on disk, and letting a caller edit them would turn a label box
+        into a way to make a broken snapshot look intact.
+        """
+        sets = ["note = ?"]
+        args: list = [note]
+        if label is not None:
+            sets.append("label = ?")
+            args.append(label)
+        args.append(snap_id)
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE snapshots SET " + ", ".join(sets) + " WHERE id = ?", tuple(args)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def export_table(self, table: str, limit: int = 20000) -> tuple[list[str], list[list]]:
+        """One table as (columns, rows) for the旁路导出 route.
+
+        The whitelist is the point: the route takes a table name from the URL, so
+        anything not listed here never reaches SQL. Secret-looking columns are
+        dropped by name -- an export is a file people mail around, and a hashed
+        API key in it is still worth something to whoever reads it.
+        """
+        if table not in EXPORT_TABLES:
+            raise KeyError(table)
+        with self._lock:
+            cur = self._conn.execute("SELECT * FROM " + table + " LIMIT ?", (int(limit),))
+            columns = [d[0] for d in cur.description or ()]
+            rows = [list(r) for r in cur.fetchall()]
+        keep = [
+            i for i, name in enumerate(columns)
+            if not any(bad in name.lower() for bad in ("hash", "secret", "token"))
+        ]
+        columns = [columns[i] for i in keep]
+        rows = [[row[i] for i in keep] for row in rows]
+        return columns, rows
 
     def __iter__(self) -> Iterator[dict]:
         return iter(self.list())

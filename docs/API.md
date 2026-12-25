@@ -281,6 +281,7 @@ curl -s -X DELETE "$API/api/sandboxes/$SID/files?path=/workspace/ui-renamed" \
 | GET | `/api/snapshots/{id}/download` | admin | 下载 tar.gz |
 | GET | `/api/snapshots/{id}/diff` | read | 与当前线上或另一份快照对比（`?other=`） |
 | DELETE | `/api/snapshots/{id}` | admin | 删档 |
+| PATCH | `/api/snapshots/{id}` | write | 只改 `label` / `note` 两列；字段缺省=不动，空串=清空 |
 
 配了 `SANDBOX_S3_BUCKET` 时，快照除了落在 `/data/snapshots`，还会上传到 `s3://bucket/prefix/<沙箱>/<文件>`；`DELETE` 会连远端对象一起删。
 
@@ -463,7 +464,10 @@ curl -s -X DELETE $API/api/sandboxes/$SID/share -H "Authorization: Bearer $KEY"
 | GET | `/api/maintenance/docker` | read | 自研 unix-socket 客户端的一次自检（1.8.6 起也是唯一实现，镜像里没有 docker 包）：`client`、`socket`、`ok`、`ping`、`version` / `api_version`，以及 `containers` / `images` / `volumes` 计数；连不上时 `ok:false` + `reason`，仍然是 200 |
 | POST | `/api/maintenance/backup` | admin | `VACUUM INTO` 一份库；`?full=true` 打完整包（库+录制+快照+审计+TLS） |
 | GET | `/api/maintenance/backups` | admin | 备份列表 |
+| POST | `/api/maintenance/backup/daily` | admin | 一天一份库拷贝：当天已有就回 `skipped: true` 指向那份，不再多写文件 |
+| GET | `/api/maintenance/backups/latest` | admin | 下载最近一份归档，省得先翻列表（声明在 `{name}` 之前） |
 | GET | `/api/maintenance/backups/{name}` | admin | 下载备份，响应头带 `X-SHA256` |
+| GET | `/api/maintenance/export/{table}` | admin | 单表 CSV 旁路导出；表名走白名单，含 `hash`/`secret`/`token` 的列一律不出去，`?limit=` 1–200000 默认 20000，响应头带 `X-Rows` |
 | POST | `/api/maintenance/backups/{name}/verify` | admin | 重新算哈希和 `.sha256` 比对 |
 | POST | `/api/maintenance/reconcile` | admin | 数据库和 docker 对账（只读）；`?repair=true` 才真的删 |
 | GET | `/api/maintenance/drift` | read | 上次巡检的读数；`?fresh=true` 立刻扫一遍 |
