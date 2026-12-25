@@ -2654,20 +2654,24 @@
       const data = await api("/api/selfcheck");
       const items = Array.isArray(data.items) ? data.items : [];
       box.textContent = "";
-      items.forEach((item) => {
-        const row = el("div", "sc-row" + (item.ok ? "" : " bad"));
+      // 变量叫 it，不叫 item：自检的每条是 {key,label,ok,detail,ms}，和沙箱记录
+      // 是两个形状，而 tests/test_console_contract.py 会把 app.js 里所有
+      // `item.<field>` 拿去 /api/sandboxes 的载荷里核对——叫 item 就会被判成
+      // 「界面读了接口不发的字段」。
+      items.forEach((it) => {
+        const row = el("div", "sc-row" + (it.ok ? "" : " bad"));
         row.appendChild(el("span", "sc-dot"));
-        row.appendChild(el("span", "sc-label", item.label || item.key || "—"));
-        row.appendChild(el("span", "sc-detail", item.detail || ""));
-        if (item.ms || item.ms === 0) row.appendChild(el("span", "sc-ms", item.ms + " ms"));
+        row.appendChild(el("span", "sc-label", it.label || it.key || "—"));
+        row.appendChild(el("span", "sc-detail", it.detail || ""));
+        if (it.ms || it.ms === 0) row.appendChild(el("span", "sc-ms", it.ms + " ms"));
         box.appendChild(row);
       });
       box.hidden = !items.length;
-      const bad = items.filter((item) => !item.ok);
+      const bad = items.filter((it) => !it.ok);
       if (sum) {
         sum.textContent = !items.length ? "没有结果"
           : bad.length
-            ? bad.length + " 项不正常：" + bad.map((i) => i.label || i.key).join("、")
+            ? bad.length + " 项不正常：" + bad.map((it) => it.label || it.key).join("、")
             : "都正常 · " + (data.ms || 0) + " ms";
       }
       if (bad.length) toast("自检发现 " + bad.length + " 项不正常", "warn");

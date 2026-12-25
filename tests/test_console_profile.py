@@ -1522,8 +1522,13 @@ check("...that reports a broken thing by name instead of raising",
       and '"ok": False, "detail": f"quick_check 失败：{exc}"' in STORE)
 check("...and the panel says which item is unhappy, one row each",
       'row.appendChild(el("span", "sc-label"' in JS
-      and 'item.ok ? "" : " bad"' in JS
+      and 'it.ok ? "" : " bad"' in JS
       and '" 项不正常：" + bad.map' in JS)
+# 1.10.0: 自检行不能用 `item.` 前缀——tests/test_console_contract.py 会把 app.js 里
+# 所有 `item.<field>` 拿去 /api/sandboxes 载荷核对，自检那条是另一个形状，
+# CI 上会判成「界面读了接口不发的字段」（本轮就是在 Linux 上被抓到的）。
+check("...and the self-check rows do not borrow the `item.` name",
+      'item.detail' not in JS and 'item.ok' not in JS)
 check("destroy now wants the name typed, not a red button clicked",
       'if (typed.trim() !== item.name) {' in JS
       and 'toast("名字不对，没有销毁", "warn")' in JS
