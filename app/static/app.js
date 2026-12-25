@@ -35,6 +35,9 @@
     // 1.9.63: when that batch ran, so a report that outlived the page can say
     // how old it is instead of posing as this minute's news.
     bulkFailAt: 0,
+    // 1.9.66: the last few failed batches, newest first. The three fields above are
+    // always this list's head (see syncHead), so nothing else had to learn a list.
+    reports: [],
     // 1.9.62: the last reversible batch, kept so its toast can offer 撤销 until
     // the next batch replaces it.
     lastUndo: null
@@ -2189,15 +2192,18 @@
     // you keep while you go tick a different set. So: picks first, report only
     // when there is nothing left to un-pick (the button renames itself then).
     if (!Object.keys(state.picked).length) {
-      if (!(state.bulkFail || []).length) return;
-      state.bulkFail = [];
-      state.bulkFailVerb = "";
-      state.bulkFailAt = 0;
-      clearBulkReport();
+      if (!state.reports.length) return;
+      // 1.9.66: one press takes down one entry, the newest. Press again for the one
+      // before it -- the list walks back instead of vanishing in one go.
+      state.reports.shift();
+      syncHead();
+      saveBulkReport();
       renderBulkFail();
       renderBulkBar();
       renderPickPill();
-      toast("报告已收起，这份名单不留了", "ok");
+      toast(state.reports.length
+        ? "收起一份，还剩 " + state.reports.length + " 份更早的"
+        : "报告已收起，这份名单不留了", "ok");
       return;
     }
     state.picked = {};
@@ -2257,10 +2263,11 @@
   // a batch is not offered one: undoing the half that worked while the other half
   // refused leaves a state nobody can describe in a sentence.
   async function bulkWrap(out, verb, undoOf) {
-    state.bulkFail = out.failed.slice();
-    state.bulkFailVerb = verb;
-    state.bulkFailAt = out.failed.length ? Date.now() : 0;
-    saveBulkReport();
+    // 1.9.66: a failed batch is added to the shelf; a clean one only takes down the
+    // entry it actually repaired. state.bulkFailVerb belongs to the shelf's head,
+    // not to the batch that just ran, so it is never set by hand here.
+    if (out.failed.length) pushReport(verb, out.failed);
+    else settledHead(out.ok);
     renderBulkFail();
     await loadList(true);
     const kept = settlePicks();
@@ -2339,8 +2346,14 @@
   // record of which ones and why -- exactly when you need it most. sessionStorage,
   // same reasoning as the filter, plus a shelf life: a report from this morning is
   // not a task, it is archaeology.
+  // 1.9.66: one slot was still one too few. You retried the two that refused and
+  // they went through; then a third batch refused for its own reason, and the two
+  // you never fixed were gone -- not repaired, just un-remembered. The last few
+  // batches are now kept as a list, newest first, and state.bulkFail* is always its
+  // head, so every caller that only ever knew about "the last batch" is unchanged.
   const REPORT_KEY = "sbx_bulk_report";
   const REPORT_TTL = 30 * 60 * 1000;
+  const REPORT_KEEP = 5;
 
   function reportAge(at) {
     const ms = Date.now() - (Number(at) || 0);
@@ -2350,14 +2363,40 @@
     return "更早";
   }
 
+  function syncHead() {
+    const head = state.reports[0] || null;
+    state.bulkFail = head ? head.rows.slice() : [];
+    state.bulkFailVerb = head ? head.verb : "";
+    state.bulkFailAt = head ? head.at : 0;
+  }
+
+  function pushReport(verb, rows) {
+    state.reports.unshift({ verb: verb, at: Date.now(), rows: rows.slice() });
+    state.reports = state.reports.slice(0, REPORT_KEEP);
+    syncHead();
+    saveBulkReport();
+  }
+
+  // 「上次没成的那几台这次全过了」-- that entry has done its job and leaves the shelf.
+  // Anything short of all of them does not: the rest are still unrepaired, and a
+  // report that deletes itself while still true is worse than a stale one.
+  function settledHead(ok) {
+    const head = state.reports[0];
+    if (!head) return false;
+    const ids = head.rows.map((r) => r.id);
+    const fixed = new Set(ok.map((s) => s.id));
+    if (!ids.every((id) => fixed.has(id))) return false;
+    state.reports.shift();
+    syncHead();
+    saveBulkReport();
+    return true;
+  }
+
   function saveBulkReport() {
     try {
-      const rows = state.bulkFail || [];
-      if (!rows.length) { sessionStorage.removeItem(REPORT_KEY); return; }
-      sessionStorage.setItem(
-        REPORT_KEY,
-        JSON.stringify({ verb: state.bulkFailVerb, at: state.bulkFailAt || Date.now(), rows: rows })
-      );
+      const keep = state.reports.filter((r) => r && r.rows && r.rows.length);
+      if (!keep.length) { sessionStorage.removeItem(REPORT_KEY); return; }
+      sessionStorage.setItem(REPORT_KEY, JSON.stringify({ reports: keep }));
     } catch (e) { /* private mode or full: the report just does not outlive the page */ }
   }
 
@@ -2367,20 +2406,29 @@
 
   function readBulkReport() {
     let raw = "";
-    try { raw = sessionStorage.getItem(REPORT_KEY) || ""; } catch (e) { return null; }
-    if (!raw) return null;
+    try { raw = sessionStorage.getItem(REPORT_KEY) || ""; } catch (e) { return []; }
+    if (!raw) return [];
     let data = null;
-    try { data = JSON.parse(raw); } catch (e) { return null; }
-    if (!data || !Array.isArray(data.rows) || !data.rows.length) return null;
-    const at = Number(data.at) || 0;
-    if (!at || Date.now() - at > REPORT_TTL) { clearBulkReport(); return null; }
-    // Anything that no longer looks like a row is dropped rather than rendered
-    // as "undefined（undefined）" -- an old page's leftovers must not break this one.
-    const rows = data.rows
-      .filter((r) => r && typeof r.id === "string" && r.id)
-      .map((r) => ({ id: r.id, name: String(r.name || r.id), err: String(r.err || "") }));
-    if (!rows.length) { clearBulkReport(); return null; }
-    return { verb: String(data.verb || "上次的操作"), at: at, rows: rows };
+    try { data = JSON.parse(raw); } catch (e) { return []; }
+    // 1.9.63 wrote one report, 1.9.66 writes a short list: a tab upgraded in the
+    // middle of an errand must not lose the message it was holding.
+    const list = data && Array.isArray(data.reports) ? data.reports
+      : (data && Array.isArray(data.rows) ? [data] : []);
+    const now = Date.now();
+    const out = [];
+    list.forEach((rep) => {
+      if (!rep || !Array.isArray(rep.rows) || !rep.rows.length) return;
+      const at = Number(rep.at) || 0;
+      if (!at || now - at > REPORT_TTL) return;
+      // Anything that no longer looks like a row is dropped rather than rendered
+      // as "undefined（undefined）" -- an old page's leftovers must not break this one.
+      const rows = rep.rows
+        .filter((r) => r && typeof r.id === "string" && r.id)
+        .map((r) => ({ id: r.id, name: String(r.name || r.id), err: String(r.err || "") }));
+      if (rows.length) out.push({ verb: String(rep.verb || "上次的操作"), at: at, rows: rows });
+    });
+    if (!out.length) { clearBulkReport(); return []; }
+    return out.slice(0, REPORT_KEEP);
   }
 
   // The button only exists while there is something to show, and it says how
@@ -2399,15 +2447,27 @@
   // yourself" -- which wants a file, not a paste. One builder feeds the dialog,
   // 复制全文 and the download, so the three can never disagree.
   function bulkFailText() {
-    const rows = state.bulkFail || [];
-    const head =
-      "Sandbox Console · 批量「" + state.bulkFailVerb + "」失败记录\n" +
-      "失败：" + rows.length + " 台" +
-      (state.bulkFailAt
-        ? "　跑完于 " + fullStamp(state.bulkFailAt / 1000) + "（" + reportAge(state.bulkFailAt) + "）"
-        : "") + "\n";
-    const body = rows.map((r) => r.name + "（" + r.id + "）\n    " + r.err).join("\n\n");
-    return head + "\n" + body +
+    const head = state.reports[0];
+    if (!head) return "";
+    const line = (r) => r.name + "（" + r.id + "）\n    " + r.err;
+    const when = (rep) => (rep.at
+      ? "　跑完于 " + fullStamp(rep.at / 1000) + "（" + reportAge(rep.at) + "）"
+      : "");
+    let out =
+      "Sandbox Console · 批量「" + head.verb + "」失败记录\n" +
+      "失败：" + head.rows.length + " 台" + when(head) + "\n\n" +
+      head.rows.map(line).join("\n\n");
+    // 1.9.66: the older batches ride along, because the file often goes to someone
+    // who is about to fix all of it, not just this evening's two.
+    const older = state.reports.slice(1);
+    if (older.length) {
+      out += "\n\n——\n更早的批次（还没清掉）：";
+      older.forEach((rep) => {
+        out += "\n\n[" + rep.verb + "]" + when(rep).replace(/^　/, " ") + "\n" +
+          rep.rows.map(line).join("\n\n");
+      });
+    }
+    return out +
       "\n\n——\n成功的不在这个名单里。重试之前先看是不是同一个原因：同一台已经被别人删了、" +
       "到期了，或者容器正忙着别的任务。\n";
   }
@@ -2445,8 +2505,7 @@
 
   function bulkFailShow() {
     const rows = state.bulkFail || [];
-    if (!rows.length) return;
-    // 1.9.60: reading the report almost always ends in "so try those again".
+    if (!rows.length) return;    // 1.9.60: reading the report almost always ends in "so try those again".
     // That move lives in the report itself, so you never re-tick ten squares by
     // hand to retry the two that refused.
     const alive = new Set(state.list.map((s) => s.id));
@@ -2463,7 +2522,8 @@
       run: (close) => { downloadText(reportName(state.bulkFailAt), bulkFailText()); close(); }
     });
     askRead(
-      "上次「" + state.bulkFailVerb + "」有 " + rows.length + " 台没成",
+      "上次「" + state.bulkFailVerb + "」有 " + rows.length + " 台没成" +
+        (state.reports.length > 1 ? "（另 " + (state.reports.length - 1) + " 份更早的）" : ""),
       bulkFailText(),
       actions
     );
@@ -4968,15 +5028,16 @@
   // loud, with its age, because a silent button that says "看没成的 2 台" on a page
   // you just opened reads as two failures you have somehow already caused.
   function restoreBulkReport() {
-    const rep = readBulkReport();
-    if (!rep) return;
-    state.bulkFail = rep.rows;
-    state.bulkFailVerb = rep.verb;
-    state.bulkFailAt = rep.at;
+    state.reports = readBulkReport();
+    if (!state.reports.length) return;
+    syncHead();
     renderBulkFail();
     renderBulkBar();
+    const head = state.reports[0];
+    const more = state.reports.length - 1;
     toast(
-      "上次「" + rep.verb + "」有 " + rep.rows.length + " 台没成（" + reportAge(rep.at) + "），点批量条能看",
+      "上次「" + head.verb + "」有 " + head.rows.length + " 台没成（" + reportAge(head.at) + "）" +
+        (more ? "，另有 " + more + " 份更早的" : "") + "，点批量条能看",
       "warn"
     );
   }

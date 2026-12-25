@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.65", 'version="1.9.65"' in MAIN and '"version": "1.9.65"' in MAIN)
+check("main.py reports 1.9.66", 'version="1.9.66"' in MAIN and '"version": "1.9.66"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.65"}, str(sorted(_versions)))
-check("index.html pins ?v=246 on both assets",
-      "app.css?v=246" in HTML and "app.js?v=246" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.66"}, str(sorted(_versions)))
+check("index.html pins ?v=247 on both assets",
+      "app.css?v=247" in HTML and "app.js?v=247" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -511,8 +511,8 @@ check("a half-failed batch says how many failed, not a wall of names",
       '" 台没成" + tail, "warn");' in JS and "failed.join(" not in JS.split("function bulkSay")[1][:600])
 check("clearing the selection unpresses every square on screen",
       "function bulkClear()" in JS
-      and "state.picked = {};" in JS.split("function bulkClear()")[1][:820]
-      and "paintPicks();" in JS.split("function bulkClear()")[1][:820])
+      and "state.picked = {};" in JS.split("function bulkClear()")[1][:1400]
+      and "paintPicks();" in JS.split("function bulkClear()")[1][:1400])
 check("the bar wraps instead of overflowing on a phone",
       ".bulkbar {" in CSS and "flex-wrap: wrap" in CSS.split(".bulkbar {")[1].split("}")[0])
 
@@ -537,7 +537,7 @@ check("one loop and one sentence serve every bulk action",
       and "function bulkSay(done, failed, verb, kept, undo)" in JS)
 check("...so a half-failed label pass keeps the box that refused, by name",
       "failed.push({ name: item.name || item.id, id: item.id, err: err.message });" in JS
-      and "state.bulkFail = out.failed.slice();" in JS)
+      and "if (out.failed.length) pushReport(verb, out.failed);" in JS)
 check("...and the loop is still one request at a time",
       "for (const item of items) {" in JS.split("async function bulkEach")[1][:600])
 
@@ -625,12 +625,13 @@ check("the bar grows a button only while some boxes are still undone",
 check("...and the button carries the number, so a half-failed batch never reads clean",
       '"看没成的 " + rows.length + " 台"' in JS)
 check("...opening one copyable block: name, id, then the reason under it",
-      "function bulkFailShow()" in JS
-      and '.map((r) => r.name + "（" + r.id + "）\\n    " + r.err)' in JS
-      and "askRead(" in JS.split("function bulkFailShow()")[1][:1200])
-check("...and clearing the selection clears the report with it",
-      "state.bulkFail = [];" in JS.split("function bulkClear()")[1][:820]
-      and "renderBulkFail();" in JS.split("function bulkClear()")[1][:820])
+      "function bulkFailText()" in JS
+      and 'r.name + "（" + r.id + "）\\n    " + r.err' in JS
+      and "askRead(" in JS.split("function bulkFailShow()")[1][:1400])
+check("...and only an empty tick asks before dropping one report",
+      "if (!state.reports.length) return;" in JS.split("function bulkClear()")[1][:1400]
+      and "state.reports.shift();" in JS.split("function bulkClear()")[1][:1400]
+      and "renderBulkFail();" in JS.split("function bulkClear()")[1][:1400])
 check("the floating pill carries the same news as one amber dot",
       "pill.classList.toggle(\"has-fail\", !!bad);" in JS
       and ".pick-pill.has-fail::after" in CSS)
@@ -718,24 +719,25 @@ check("the failure list of a batch survives a reload",
       'const REPORT_KEY = "sbx_bulk_report";' in JS
       and "function saveBulkReport()" in JS
       and "function readBulkReport()" in JS)
-check("...written the moment the batch ends, and erased when it comes back clean",
-      "const rows = state.bulkFail || [];\n      if (!rows.length) { sessionStorage.removeItem(REPORT_KEY); return; }" in JS
-      and "state.bulkFailAt = out.failed.length ? Date.now() : 0;\n    saveBulkReport();" in JS)
+check("...written the moment a batch refuses, and taken down when its boxes all pass",
+      "if (out.failed.length) pushReport(verb, out.failed);" in JS
+      and "else settledHead(out.ok);" in JS)
 check("...a report older than half an hour is dropped, not posed as news",
       "const REPORT_TTL = 30 * 60 * 1000;" in JS
-      and "if (!at || Date.now() - at > REPORT_TTL) { clearBulkReport(); return null; }" in JS)
+      and "if (!at || now - at > REPORT_TTL) return;" in JS)
 check("...and rows that no longer look like rows are dropped, not rendered as undefined",
       '.filter((r) => r && typeof r.id === "string" && r.id)' in JS)
 check("only an empty tick turns that button into 清掉报告, and it says so out loud",
       'clearBtn.textContent = n ? "取消选择" : "清掉报告";' in JS
-      and 'toast("报告已收起，这份名单不留了", "ok");' in JS
-      and "state.bulkFailAt = 0;\n      clearBulkReport();" in JS)
+      and '"报告已收起，这份名单不留了", "ok");' in JS
+      and '"收起一份，还剩 " + state.reports.length + " 份更早的"' in JS)
 check("on boot it comes back on the bar and says out loud how old it is",
       "function restoreBulkReport()" in JS
-      and '"），点批量条能看",' in JS.replace("\n", "")
+      and '"，点批量条能看",' in JS
+      and '"，另有 " + more + " 份更早的"' in JS
       and "restoreBulkReport();\n\n  if (SHARE_MODE) {" in JS)
 check("the report itself wears its age, so 只勾回 is not mistaken for a live task",
-      '"　跑完于 " + fullStamp(state.bulkFailAt / 1000) + "（" + reportAge(state.bulkFailAt) + "）"' in JS)
+      '"　跑完于 " + fullStamp(rep.at / 1000) + "（" + reportAge(rep.at) + "）"' in JS)
 
 # 1.9.64: the report could only leave the page through the clipboard, but the
 # sentence it usually travels with ("this one refuses, look for yourself") wants a
@@ -743,10 +745,10 @@ check("the report itself wears its age, so 只勾回 is not mistaken for a live 
 # cannot drift apart, and the file is named after the batch it describes.
 check("one builder draws the report for the dialog, the clipboard and the file",
       "function bulkFailText()" in JS
-      and "askRead(\n      \"上次「\" + state.bulkFailVerb + \"」有 \" + rows.length + \" 台没成\",\n      bulkFailText()," in JS)
+      and "bulkFailText()," in JS.split("function bulkFailShow()")[1][:1400])
 check("...and it opens with what this file is, not just the names",
-      '"Sandbox Console · 批量「" + state.bulkFailVerb + "」失败记录\\n"' in JS
-      and '"失败：" + rows.length + " 台"' in JS)
+      '"Sandbox Console · 批量「" + head.verb + "」失败记录\\n"' in JS
+      and '"失败：" + head.rows.length + " 台"' in JS)
 check("the file is named after its own batch",
       '"sandbox-report-" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) +' in JS
       and '"-" + p(d.getHours()) + p(d.getMinutes()) + ".txt"' in JS)
@@ -769,10 +771,37 @@ check("取消选择 only un-picks; the report survives it",
       "if (!Object.keys(state.picked).length) {" in JS
       and "state.picked = {};\n    paintPicks();\n    renderBulkBar();\n    renderPickShown();" in JS)
 check("...and it no longer secretly wipes the saved copy",
-      "      clearBulkReport();" in JS and "state.bulkFail = [];\n    state.bulkFailAt = 0;" not in JS)
+      "bulkClear()" in JS and "state.bulkFail = [];\n    state.bulkFailAt = 0;" not in JS)
 check("the same button becomes 清掉报告 once nothing is ticked",
       'const clearBtn = $("bulkClear");' in JS
       and 'clearBtn.title = n ? "只放开勾选，上次没成的名单留着" : "不再看这份名单";' in JS)
+
+# 1.9.66: one report slot was one too few. Retrying the two that refused worked;
+# then a third batch refused for its own reason and the two you never fixed were
+# gone -- not repaired, just un-remembered. The last few batches now sit on a shelf,
+# newest first, and the old single-report fields are always its head, so nothing
+# else in the file had to learn about a list.
+check("the last few failed batches are kept, newest first, and capped",
+      "const REPORT_KEEP = 5;" in JS
+      and "state.reports.unshift({ verb: verb, at: Date.now(), rows: rows.slice() });" in JS
+      and "state.reports = state.reports.slice(0, REPORT_KEEP);" in JS)
+check("...while the three old fields are always the shelf's head",
+      "function syncHead()" in JS
+      and "state.bulkFail = head ? head.rows.slice() : [];" in JS
+      and "state.bulkFailVerb = head ? head.verb : \"\";" in JS)
+check("a clean batch only takes down the entry it actually repaired",
+      "function settledHead(ok)" in JS
+      and "if (!ids.every((id) => fixed.has(id))) return false;" in JS
+      and "else settledHead(out.ok);" in JS)
+check("the shelf is saved as a list, and a 1.9.63-shaped value still loads",
+      "JSON.stringify({ reports: keep })" in JS
+      and "Array.isArray(data.reports) ? data.reports" in JS)
+check("the dialog and the file both carry the older batches",
+      "更早的批次（还没清掉）" in JS
+      and '（另 " + (state.reports.length - 1) + " 份更早的）' in JS)
+check("clearing walks back one entry at a time instead of wiping the shelf",
+      "state.reports.shift();\n      syncHead();" in JS
+      and '"收起一份，还剩 " + state.reports.length + " 份更早的"' in JS)
 
 check("the stats row is one compact line on a phone",
       ".hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;" in CSS
