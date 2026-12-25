@@ -3868,12 +3868,52 @@
       if (!node) return;
     }
     const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    node.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+    scrollUnderHeader(node, calm);
+    flashCard(node);
+    // 1.9.81: the ring used to start with the scroll and live 1.2s flat. A long
+    // list scrolls for longer than that, so you arrived at a card that looked
+    // like every other card. Ring now, and ring again when the scroll stops.
+    if (!calm) {
+      let done = false;
+      const settle = () => {
+        if (done) return;
+        done = true;
+        flashCard(node);
+      };
+      if ("onscrollend" in window) {
+        window.addEventListener("scrollend", settle, { once: true });
+      }
+      // Fallback, twice over: scrollend is recent, and a card that is already in
+      // view never scrolls, so nothing would fire at all.
+      setTimeout(settle, 900);
+    }
+  }
+
+  // `block: "center"` centres in the *viewport*, and the topbar is sticky: on a
+  // 320px phone it is four toolbar rows tall, so "centred" put the card's name
+  // behind the header -- you were walked to a card you could not identify.
+  // Centre inside the strip the header leaves; when the strip is shorter than
+  // the card, put the card's top just under the header instead.
+  function scrollUnderHeader(node, calm) {
+    const bar = document.querySelector(".topbar");
+    const pad = (bar ? bar.getBoundingClientRect().height : 0) + 14;
+    const rect = node.getBoundingClientRect();
+    const room = Math.max(0, window.innerHeight - pad);
+    const offset = Math.max(0, (room - rect.height) / 2);
+    const top = Math.max(0, window.scrollY + rect.top - pad - offset);
+    window.scrollTo({ top: top, behavior: calm ? "auto" : "smooth" });
+  }
+
+  // One ring at a time, so a second reveal cannot leave the first card lit.
+  let flashOff = null;
+  function flashCard(node) {
     node.classList.remove("flash");
-    // Re-adding in a new task restarts the state even on a card that is already
-    // flashing; a nested rAF would also work but is harder to read.
-    setTimeout(() => node.classList.add("flash"), 0);
-    setTimeout(() => node.classList.remove("flash"), 1200);
+    // Flush the removal before re-adding: restarting on the card that is
+    // already lit is otherwise a no-op, and the second ring never appears.
+    void node.offsetWidth;
+    node.classList.add("flash");
+    clearTimeout(flashOff);
+    flashOff = setTimeout(() => node.classList.remove("flash"), 1500);
   }
 
   function scoreCommand(query, cmd) {
