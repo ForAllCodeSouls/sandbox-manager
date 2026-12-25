@@ -756,6 +756,14 @@
     min-height: 26px; padding: 2px 8px; font-size: 12px; color: var(--muted);
   }
   .bulkbar button#bulkPeek:hover, .bulkbar button#bulkDropAway:hover { color: var(--text); }
+  /* 1.9.59: after a batch where part of it refused, this is the only way back to
+     why. Amber rather than red: nothing is broken right now, something needs a
+     look. Sits right after the count so it is read before the action buttons. */
+  .bulkbar button#bulkFail {
+    min-height: 26px; padding: 2px 8px; font-size: 12px; color: var(--amber);
+    border-color: color-mix(in srgb, var(--amber) 34%, transparent);
+  }
+  .bulkbar button#bulkFail:hover { color: var(--amber); border-color: var(--amber); }
   .bulkbar button.danger:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
   .bulkbar button#bulkClear { color: var(--muted); }
   .bulkbar button#bulkClear:hover { color: var(--text); }
@@ -777,6 +785,13 @@
   .pick-pill b { color: var(--cyan); font-variant-numeric: tabular-nums; }
   .pick-pill:hover { border-color: var(--cyan); transform: translateY(-1px); }
   .pick-pill:active { transform: translateY(0); }
+  /* 1.9.59: same pill, one amber dot when the last batch left something undone.
+     A dot and not a number: the count belongs to the bar, this only says "look". */
+  .pick-pill.has-fail { border-color: color-mix(in srgb, var(--amber) 45%, transparent); }
+  .pick-pill.has-fail::after {
+    content: ""; width: 6px; height: 6px; margin-left: 1px;
+    border-radius: 50%; background: var(--amber);
+  }
   @media (max-width: 420px) { .pick-pill { right: 12px; bottom: 70px; } }
 
   /* One square at the head of a card. Same 22px everywhere so a column of

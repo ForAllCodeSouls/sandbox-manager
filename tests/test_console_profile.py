@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.58", 'version="1.9.58"' in MAIN and '"version": "1.9.58"' in MAIN)
+check("main.py reports 1.9.59", 'version="1.9.59"' in MAIN and '"version": "1.9.59"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.58"}, str(sorted(_versions)))
-check("index.html pins ?v=239 on both assets",
-      "app.css?v=239" in HTML and "app.js?v=239" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.59"}, str(sorted(_versions)))
+check("index.html pins ?v=240 on both assets",
+      "app.css?v=240" in HTML and "app.js?v=240" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -507,12 +507,12 @@ check("bulk destroy names the boxes before it deletes anything",
       and 'items.slice(0, 5)' in JS)
 check("the batch runs one request at a time, not twelve at once",
       "for (const item of items) {" in JS and "delete state.picked[item.id];" in JS)
-check("a half-failed batch says which ones failed and why",
-      '" 台没成："' in JS and 'toast(failed.join("、"), "err");' in JS)
+check("a half-failed batch says how many failed, not a wall of names",
+      '" 台没成", "warn");' in JS and "failed.join(" not in JS)
 check("clearing the selection unpresses every square on screen",
       "function bulkClear()" in JS
-      and "state.picked = {};" in JS.split("function bulkClear()")[1][:200]
-      and "paintPicks();" in JS.split("function bulkClear()")[1][:200])
+      and "state.picked = {};" in JS.split("function bulkClear()")[1][:420]
+      and "paintPicks();" in JS.split("function bulkClear()")[1][:420])
 check("the bar wraps instead of overflowing on a phone",
       ".bulkbar {" in CSS and "flex-wrap: wrap" in CSS.split(".bulkbar {")[1].split("}")[0])
 
@@ -535,8 +535,9 @@ check("...and does not ask when none of them had a note",
 check("one loop and one sentence serve every bulk action",
       "async function bulkEach(items, btn, label, fn)" in JS
       and "function bulkSay(done, failed, verb)" in JS)
-check("...so a half-failed label pass names the box that refused",
-      'failed.join("、")' in JS and '" 台没成："' in JS)
+check("...so a half-failed label pass keeps the box that refused, by name",
+      "failed.push({ name: item.name || item.id, id: item.id, err: err.message });" in JS
+      and "state.bulkFail = failed.slice();" in JS)
 check("...and the loop is still one request at a time",
       "for (const item of items) {" in JS.split("async function bulkEach")[1][:600])
 
@@ -612,6 +613,27 @@ check("...respecting reduced motion",
 check("...and it sits under dialogs and above content, never over a toast",
       ".pick-pill {" in CSS and "position: fixed" in CSS.split(".pick-pill {")[1].split("}")[0]
       and "z-index: 90" in CSS.split(".pick-pill {")[1].split("}")[0])
+
+# 1.9.59: a batch of ten that half-fails used to dump every name into one toast
+# that vanished in two seconds. Now the toast says the count, the bar keeps a
+# button saying how many are pending, and the reason for each is a copyable list.
+check("a failed row keeps name, id and reason apart instead of gluing them",
+      "failed.push({ name: item.name || item.id, id: item.id, err: err.message });" in JS)
+check("the bar grows a button only while some boxes are still undone",
+      'id="bulkFail"' in HTML and "btn.hidden = !rows.length;" in JS
+      and "function renderBulkFail()" in JS)
+check("...and the button carries the number, so a half-failed batch never reads clean",
+      '"看没成的 " + rows.length + " 台"' in JS)
+check("...opening one copyable block: name, id, then the reason under it",
+      "function bulkFailShow()" in JS
+      and '.map((r) => r.name + "（" + r.id + "）\\n    " + r.err)' in JS
+      and "askRead(" in JS.split("function bulkFailShow()")[1][:600])
+check("...and clearing the selection clears the report with it",
+      "state.bulkFail = [];" in JS.split("function bulkClear()")[1][:400]
+      and "renderBulkFail();" in JS.split("function bulkClear()")[1][:400])
+check("the floating pill carries the same news as one amber dot",
+      "pill.classList.toggle(\"has-fail\", !!bad);" in JS
+      and ".pick-pill.has-fail::after" in CSS)
 
 check("the stats row is one compact line on a phone",
       ".hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;" in CSS
