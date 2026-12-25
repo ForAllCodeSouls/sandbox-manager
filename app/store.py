@@ -1162,7 +1162,9 @@ class Store:
         return int(row["n"]) if row is not None else 0
 
     def usage_by_key(self, since: Optional[int] = None,
-                     until: Optional[int] = None) -> dict:
+                     until: Optional[int] = None,
+                     key: Optional[str] = None,
+                     actor: Optional[str] = None) -> dict:
         """Calls, errors and latency per key over the retained audit window.
 
         Attribution is `key_id` (the uuid in `api_keys`), which survives a
@@ -1174,6 +1176,13 @@ class Store:
 
         Everything is one GROUP BY per question: the audit table is capped by
         `AUDIT_LIMIT`, so this stays a small scan even on a busy box.
+
+        1.9.70: the window was the only thing this question could be narrowed by,
+        so "how much has *this* key been calling" -- the exact question the key
+        panel sends you here to answer -- could only be read by eye off a table of
+        every key. `key` and `actor` are the same two conditions the trail already
+        takes (and the same pair 1.9.50 made distinguishable), applied to both
+        GROUP BYs so the bars and the table never disagree about the filter.
         """
         self.flush_audit()
         where = ""
@@ -1184,6 +1193,18 @@ class Store:
         if until is not None:
             where += " AND ts <= ?"
             args.append(int(until))
+        # A pinned key answers for the label already (1.9.50), so the two are
+        # exclusive here exactly as they are in `_audit_filter`.
+        # The item building below reuses the name `key` for the key row it found,
+        # so the question itself is remembered here, before that loop runs.
+        want_key = str(key) if key else None
+        want_actor = None if want_key else (str(actor) if actor else None)
+        if want_key:
+            where += " AND COALESCE(key_id, '') = ?"
+            args.append(want_key)
+        elif want_actor:
+            where += " AND actor = ?"
+            args.append(want_actor)
         with self._lock:
             groups = self._conn.execute(
                 "SELECT COALESCE(key_id, '') AS key_id, actor, COUNT(*) AS calls, "
@@ -1235,6 +1256,9 @@ class Store:
             },
             "since": int(since) if since is not None else None,
             "until": int(until) if until is not None else None,
+            # 1.9.70: say which question was answered, so a caller that sent both
+            # a key and a label can see the key won instead of guessing.
+            "filters": {"key": want_key, "actor": want_actor},
         }
 
     def audit_range(

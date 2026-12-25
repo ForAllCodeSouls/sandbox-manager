@@ -1131,6 +1131,16 @@
     #shareTable button { padding: 3px 8px; font-size: 12px; }
   }
 
+  /* 1.9.70: a narrowed totals table is usually one row, and on a phone the six
+     columns forced a sideways scroll that cut "失败" in half -- the one number
+     you opened the pane for. Drop the two widest columns instead: the scope is
+     already visible on the keys panel, and the slowest call is the least read. */
+  @media (max-width: 560px) {
+    .stat-table-wrap > #usageTable { min-width: 0; }
+    #usageTable tr > td:nth-child(2), #usageTable tr > td:nth-child(6) { display: none; }
+    #usageTable tr > td { padding: 7px 4px; }
+  }
+
   /* 1.9.56: on a phone the filter box takes the whole row, so the count and
      "勾选筛出的 N 台" get the line below instead of squeezing each other. */
   @media (max-width: 560px) {
