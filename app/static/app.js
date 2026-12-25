@@ -1144,8 +1144,35 @@
       markRead();
       if (opener && opener.focus) opener.focus();
     };
+    const chips = [];
+    // 1.9.90: the pills answer 1 / 2 / 3 and the rows answer ↑ / ↓, so the panel
+    // is drivable without a mouse. Enter on a row is the browser's own click --
+    // the row is a real <button> -- so it needs nothing here.
     const onKey = (e) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape") { close(); return; }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const rows = Array.prototype.slice.call(bodyBox.querySelectorAll("button.notice"));
+        if (!rows.length) return;
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        const at = rows.indexOf(document.activeElement);
+        const next = at < 0 ? (step > 0 ? 0 : rows.length - 1)
+          : (at + step + rows.length) % rows.length;
+        rows[next].focus();
+        return;
+      }
+      const slot = ["1", "2", "3"].indexOf(e.key);
+      if (slot < 0) return;
+      e.preventDefault();
+      const kind = NOTICE_FILTERS[slot][0];
+      if (kind !== state.noticeFilter) {
+        setNoticeFilter(kind);
+        paint();
+      }
+      // paint() rebuilds the bar, so the focus goes to the fresh chip: the
+      // keyboard user must not be dropped back on the page behind the dialog.
+      if (chips[slot]) chips[slot].focus();
     };
 
     const paint = () => {
@@ -1155,17 +1182,26 @@
         return;
       }
       const bar = el("div", "notefilter");
-      NOTICE_FILTERS.forEach(([kind, label]) => {
+      chips.length = 0;
+      NOTICE_FILTERS.forEach(([kind, label], i) => {
         const chip = el("button", "nchip" + (state.noticeFilter === kind ? " on" : ""), label);
         chip.type = "button";
+        chip.title = "按 " + (i + 1) + " 也行";
         chip.setAttribute("aria-pressed", state.noticeFilter === kind ? "true" : "false");
         chip.onclick = () => {
           if (state.noticeFilter === kind) return;
           setNoticeFilter(kind);
           paint();
         };
+        chips[i] = chip;
         bar.appendChild(chip);
       });
+      const keys = el("span", "notekeys");
+      keys.appendChild(el("b", "", "1 2 3"));
+      keys.appendChild(document.createTextNode(" 换筛选 · "));
+      keys.appendChild(el("b", "", "↑↓"));
+      keys.appendChild(document.createTextNode(" 选一行"));
+      bar.appendChild(keys);
       bodyBox.appendChild(bar);
 
       const filtered = state.noticeFilter !== "all";
@@ -5717,6 +5753,7 @@ $("btnTheme").onclick = () => cycleTheme();
       box.focus();
       box.select();
     } },
+    { key: "m", label: "到期提醒", admin: true, run: () => noticesPanel() },
     { key: "?", label: "这份帮助", run: () => open("ovHelp") },
     { key: "Escape", label: "关闭弹窗", esc: true },
   ];
