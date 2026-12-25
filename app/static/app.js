@@ -573,11 +573,7 @@
       const value = item.labels[key];
       const chip = el("span", "chip lab", value ? key + "=" + value : key);
       chip.title = "点击按这条标签筛选";
-      chip.onclick = () => {
-        state.filter = key + "=" + value;
-        $("filterInput").value = state.filter;
-        renderGrid();
-      };
+      chip.onclick = () => setFilter(key + "=" + value);
       chips.appendChild(chip);
     });
     const addLabel = el("span", "chip lab plus", "＋ 标签");
@@ -686,6 +682,62 @@
       k.toLowerCase().indexOf(query) >= 0 || String(labels[k]).toLowerCase().indexOf(query) >= 0);
   }
 
+  // 1.9.56: the filter is a question asked once and still expected to be
+  // answering when you come back from the terminal. sessionStorage, not
+  // localStorage: it belongs to this tab's errand, and a stale "owner=客户A"
+  // greeting you in a fresh tab reads as "my sandboxes are gone".
+  const FILTER_KEY = "sbx_filter";
+
+  function readFilter() {
+    try { return sessionStorage.getItem(FILTER_KEY) || ""; } catch (e) { return ""; }
+  }
+
+  function setFilter(text) {
+    state.filter = text || "";
+    if ($("filterInput").value !== state.filter) $("filterInput").value = state.filter;
+    try {
+      if (state.filter) sessionStorage.setItem(FILTER_KEY, state.filter);
+      else sessionStorage.removeItem(FILTER_KEY);
+    } catch (e) { /* private mode or storage full: the filter just is not sticky */ }
+    renderGrid();
+  }
+
+  // The ids the filter currently shows. One definition, used by both the chip
+  // counter in the filterbar and the "pick them all" button.
+  function shownIds() {
+    const query = (state.filter || "").trim().toLowerCase();
+    const list = query ? state.list.filter((item) => matchesFilter(item, query)) : state.list;
+    return list.map((item) => item.id);
+  }
+
+  // 1.9.56: filtering to `owner=客户A` and then ticking twelve cards by hand is
+  // the same errand 1.9.54 and 1.9.55 automated. This turns the filter into the
+  // selection, and offers the way back out of it in the same button.
+  function renderPickShown() {
+    const btn = $("btnPickShown");
+    if (!btn) return;
+    const ids = shownIds();
+    const query = (state.filter || "").trim();
+    const all = ids.length && ids.every((id) => !!state.picked[id]);
+    btn.hidden = !query || !ids.length;
+    btn.textContent = all ? "取消勾选这 " + ids.length + " 台" : "勾选筛出的 " + ids.length + " 台";
+    btn.title = all ? "它们已经全被勾上了，点一下全部放掉" : "把筛出来的这些一次勾上，再用左边的批量条操作";
+  }
+
+  function pickShown() {
+    const ids = shownIds();
+    if (!ids.length) return;
+    const all = ids.every((id) => !!state.picked[id]);
+    ids.forEach((id) => {
+      if (all) delete state.picked[id];
+      else state.picked[id] = true;
+    });
+    paintPicks();
+    renderBulkBar();
+    renderPickShown();
+    toast(all ? "已放掉这 " + ids.length + " 台" : "已勾上这 " + ids.length + " 台", "ok");
+  }
+
   function renderGrid() {
     const grid = $("grid");
     const previous = new Set(state.renderedIds || []);
@@ -699,6 +751,7 @@
     // that were destroyed (or that the poll no longer returns) before it can
     // claim a count.
     renderBulkBar();
+    renderPickShown();
     if (!state.list.length) {
       grid.innerHTML = "";
       state.cards = new Map();
@@ -736,9 +789,7 @@
       miss.style.cssText = "grid-column:1/-1;padding:16px 4px;display:flex;gap:10px;align-items:center";
       const clear = el("button", "tiny", "清除筛选");
       clear.onclick = () => {
-        state.filter = "";
-        $("filterInput").value = "";
-        renderGrid();
+        setFilter("");
         $("filterInput").focus();
       };
       miss.appendChild(clear);
@@ -845,10 +896,7 @@
       const info = await api("/api/sandboxes", { method: "POST", json: body });
       close("ovNew");
       // A filter that hides the thing you just created reads as a failed create.
-      if (state.filter) {
-        state.filter = "";
-        $("filterInput").value = "";
-      }
+      if (state.filter) setFilter("");
       toast("沙箱 " + info.name + " 已创建", "ok");
       await loadList(true);
       if (info.ssh && info.ssh.private_key) {
@@ -1965,25 +2013,28 @@
   // sandbox can take, and each button carries the count it would hit so the
   // operator never presses something that quietly does nothing on half of them.
 
+  // Repaint every square from state, without touching the grid. A full
+  // renderGrid() would fight the 15s poll for the user's scroll position, and it
+  // would not help anyway: an unchanged card is a reused node, so its square is
+  // never rebuilt (1.9.56 needed this when 勾选筛出的 ticks twelve at once).
+  function paintPicks() {
+    document.querySelectorAll("button.pick[data-pick]").forEach((btn) => {
+      const on = !!state.picked[btn.dataset.pick];
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.title = on ? "取消选中" : "选中，之后可以批量续期 / 冻结 / 销毁";
+    });
+  }
+
   function pickSandbox(id, on) {
     if (on) state.picked[id] = true;
     else delete state.picked[id];
-    // Repaint just the square that changed; a full renderGrid() would fight the
-    // 15s poll for the user's scroll position.
-    const btn = document.querySelector('button.pick[data-pick="' + cssEsc(id) + '"]');
-    if (btn) {
-      btn.setAttribute("aria-pressed", on ? "true" : "false");
-      btn.title = on ? "取消选中" : "选中，之后可以批量续期 / 冻结 / 销毁";
-    }
+    paintPicks();
     renderBulkBar();
+    renderPickShown();
   }
 
-  // The list hands out ids like sbx_9f3a; a selector needs them safe.
-  function cssEsc(value) {
-    if (window.CSS && CSS.escape) return CSS.escape(String(value));
-    return String(value).replace(/["\\]/g, "\\$&");
-  }
-
+  // 1.9.56: id lookups go through data-pick now, so no selector escaping is left
+  // to get wrong. (cssEsc() lived here for exactly one version.)
   function pickedItems() {
     const live = new Map(state.list.map((s) => [s.id, s]));
     const out = [];
@@ -2030,11 +2081,9 @@
 
   function bulkClear() {
     state.picked = {};
-    document.querySelectorAll('button.pick[aria-pressed="true"]').forEach((btn) => {
-      btn.setAttribute("aria-pressed", "false");
-      btn.title = "选中，之后可以批量续期 / 冻结 / 销毁";
-    });
+    paintPicks();
     renderBulkBar();
+    renderPickShown();
   }
 
   // 1.9.55: one sequential loop, one verdict sentence, shared by every bulk
@@ -4340,17 +4389,16 @@
   });
 
   $("filterInput").addEventListener("input", debounce((e) => {
-    state.filter = e.target.value || "";
-    renderGrid();
+    setFilter(e.target.value || "");
   }, 120));
   $("filterInput").addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     e.stopPropagation();
     e.target.value = "";
-    state.filter = "";
-    renderGrid();
+    setFilter("");
     e.target.blur();
   });
+  $("btnPickShown").onclick = () => pickShown();
 
   async function loadInfo() {
     try {
@@ -4545,6 +4593,15 @@
       open("ovKey");
       setConn(false, "需要 API Key");
     } else {
+      // 1.9.56: the filter typed before this reload is still the question being
+      // asked. Say so out loud -- a list that is short "for no reason" is the
+      // exact failure a remembered filter creates if it stays invisible.
+      const kept = readFilter();
+      if (kept) {
+        state.filter = kept;
+        $("filterInput").value = kept;
+        toast("已恢复上次筛选：" + kept + "（Esc 清空）", "ok");
+      }
       loadList();
       loadTemplates();
       loadInfo();

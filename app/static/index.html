@@ -11,7 +11,7 @@
 <script defer src="/static/vendor/xterm/xterm.js"></script>
 <script defer src="/static/vendor/xterm/addon-fit.js"></script>
 <meta name="theme-color" content="#080b10" />
-<link rel="stylesheet" href="/static/app.css?v=236" />
+<link rel="stylesheet" href="/static/app.css?v=237" />
 <script>
   // Runs before first paint: the theme must be on <html> already, otherwise the
   // page flashes dark and then repaints. Same key app.js writes.
@@ -62,6 +62,7 @@
       <input id="filterInput" type="search" autocomplete="off" spellcheck="false"
              placeholder="筛选 名称 / id / 备注 / 标签 · f 聚焦，Esc 清空" aria-label="筛选沙箱" />
       <span class="hint" id="filterCount"></span>
+      <button id="btnPickShown" class="tiny link" hidden>勾选筛出的</button>
     </section>
 
     <section id="bulkBar" class="bulkbar" hidden aria-live="polite">
@@ -624,7 +625,7 @@
   </div>
 </div>
 
-<script defer src="/static/app.js?v=236"></script>
+<script defer src="/static/app.js?v=237"></script>
 </body>
 </html>
 
