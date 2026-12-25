@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.59", 'version="1.9.59"' in MAIN and '"version": "1.9.59"' in MAIN)
+check("main.py reports 1.9.60", 'version="1.9.60"' in MAIN and '"version": "1.9.60"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.59"}, str(sorted(_versions)))
-check("index.html pins ?v=240 on both assets",
-      "app.css?v=240" in HTML and "app.js?v=240" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.60"}, str(sorted(_versions)))
+check("index.html pins ?v=241 on both assets",
+      "app.css?v=241" in HTML and "app.js?v=241" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -627,13 +627,35 @@ check("...and the button carries the number, so a half-failed batch never reads 
 check("...opening one copyable block: name, id, then the reason under it",
       "function bulkFailShow()" in JS
       and '.map((r) => r.name + "（" + r.id + "）\\n    " + r.err)' in JS
-      and "askRead(" in JS.split("function bulkFailShow()")[1][:600])
+      and "askRead(" in JS.split("function bulkFailShow()")[1][:1200])
 check("...and clearing the selection clears the report with it",
       "state.bulkFail = [];" in JS.split("function bulkClear()")[1][:400]
       and "renderBulkFail();" in JS.split("function bulkClear()")[1][:400])
 check("the floating pill carries the same news as one amber dot",
       "pill.classList.toggle(\"has-fail\", !!bad);" in JS
       and ".pick-pill.has-fail::after" in CSS)
+
+# 1.9.60: reading the report almost always ends in "so try those again". The
+# move lives in the report itself, as one more footer button on the same dialog
+# style -- no second kind of modal, and no re-ticking ten squares by hand.
+check("the read-only dialog can carry extra footer buttons",
+      "function askRead(title, text, actions)" in JS
+      and "(actions || []).forEach((a) => {" in JS
+      and "b.onclick = () => a.run(done);" in JS)
+check("...which every existing caller still gets without asking for them",
+      JS.count("askRead(") >= 4 and "actions || []" in JS)
+check("the failure report offers to tick exactly those boxes back",
+      "function repickFailed()" in JS and "run: (close) => { close(); repickFailed(); }" in JS)
+check("...counting only the ones still in the list, out loud",
+      "const alive = new Set(state.list.map((s) => s.id));" in JS
+      and '" 台已经不在列表里"' in JS)
+check("...and it replaces the selection instead of adding to it",
+      JS.split("function repickFailed()")[1][:400].count("state.picked = {};") == 1)
+check("...then repaints every square and the bar in one go",
+      all(k in JS.split("function repickFailed()")[1][:700] for k in
+          ("paintPicks();", "renderBulkBar();", "renderPickShown();", "renderPickPill();")))
+check("...and a three-button footer wraps instead of touching the edges",
+      "flex-wrap: wrap" in CSS.split(".modal-foot {")[1].split("}")[0])
 
 check("the stats row is one compact line on a phone",
       ".hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;" in CSS

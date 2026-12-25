@@ -382,7 +382,10 @@
   // often read on there is no hover at all, so the rest of a failed job's error
   // was simply unreachable. Reading gets its own overlay: the full text, copyable,
   // dismissable with Esc.
-  function askRead(title, text) {
+  // 1.9.60: a report you cannot act on is a dead end. The optional third
+  // argument adds extra footer buttons, each handed `close` -- so a report can
+  // offer the one move it implies without inventing a second dialog style.
+  function askRead(title, text, actions) {
     const opener = document.activeElement;
     const ov = el("div", "overlay open dlg");
     const box = el("div", "modal");
@@ -397,6 +400,11 @@
     const bodyBox = el("div", "modal-body");
     bodyBox.appendChild(el("pre", "readbox", text));
     const foot = el("div", "modal-foot");
+    (actions || []).forEach((a) => {
+      const b = el("button", "", a.label);
+      b.onclick = () => a.run(done);
+      foot.appendChild(b);
+    });
     const copy = el("button", "", "复制全文");
     const shut = el("button", "primary", "收起");
     foot.appendChild(copy);
@@ -2228,12 +2236,43 @@
     const body = rows
       .map((r) => r.name + "（" + r.id + "）\n    " + r.err)
       .join("\n\n");
+    // 1.9.60: reading the report almost always ends in "so try those again".
+    // That move lives in the report itself, so you never re-tick ten squares by
+    // hand to retry the two that refused.
+    const alive = new Set(state.list.map((s) => s.id));
+    const back = rows.filter((r) => alive.has(r.id)).length;
+    const actions = back
+      ? [{
+          label: back === rows.length ? "只勾回这 " + back + " 台" : "只勾回还在的 " + back + " 台",
+          run: (close) => { close(); repickFailed(); }
+        }]
+      : [];
     askRead(
       "上次「" + state.bulkFailVerb + "」有 " + rows.length + " 台没成",
       body +
         "\n\n——\n成功的不在这个名单里。重试之前先看是不是同一个原因：同一台已经被别人删了、" +
-        "到期了，或者容器正忙着别的任务。"
+        "到期了，或者容器正忙着别的任务。",
+      actions
     );
+  }
+
+  // Select exactly the ones that failed, so the next batch only faces them.
+  // A box that left the list in the meantime (deleted, expired, renamed away)
+  // cannot be ticked back -- say how many, instead of quietly dropping it.
+  function repickFailed() {
+    const rows = state.bulkFail || [];
+    const alive = new Set(state.list.map((s) => s.id));
+    const kept = rows.filter((r) => alive.has(r.id));
+    const gone = rows.length - kept.length;
+    state.picked = {};
+    kept.forEach((r) => { state.picked[r.id] = true; });
+    paintPicks();
+    renderBulkBar();
+    renderPickShown();
+    renderPickPill();
+    if (!kept.length) toast("这几台都已经不在列表里了", "warn");
+    else if (gone) toast("勾回 " + kept.length + " 台，另 " + gone + " 台已经不在列表里", "warn");
+    else toast("已勾回这 " + kept.length + " 台", "ok");
   }
 
   async function bulkRun(kind, btn) {

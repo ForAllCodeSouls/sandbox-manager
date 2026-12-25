@@ -333,7 +333,10 @@
   }
   .modal-body { padding: 18px; overflow: auto; }
   .dlg-text { margin: 0 0 4px; line-height: 1.65; white-space: pre-line; }
-  .modal-foot { padding: 14px 18px; border-top: 1px solid var(--line); display: flex; gap: 10px; justify-content: flex-end; align-items: center; }
+  /* 1.9.60: a footer can now hold three buttons (report action + copy + close).
+     On a 320 screen that is one pixel away from touching the edges, so it wraps
+     instead of squeezing -- same rule the bulk bar and filterbar already follow. */
+  .modal-foot { padding: 14px 18px; border-top: 1px solid var(--line); display: flex; gap: 10px; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
 
 /* sizing hint modal (1.9.0): label/value pairs, no chart, no extra request.
    Two columns stay on a 390px phone (labels are short; stacking them only made
