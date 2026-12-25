@@ -2158,6 +2158,12 @@
     drop.hidden = !away.length;
     drop.textContent = "放掉看不见的 " + away.length + " 台";
     drop.title = away.length ? away.map((s) => s.name).join("、") : "";
+    // 1.9.65: with nothing ticked there is nothing to cancel, so the third button
+    // says what it actually does now. Two presses (取消选择 → 清掉报告) keep the two
+    // errands apart without adding a fifth button to a bar that already has five.
+    const clearBtn = $("bulkClear");
+    clearBtn.textContent = n ? "取消选择" : "清掉报告";
+    clearBtn.title = n ? "只放开勾选，上次没成的名单留着" : "不再看这份名单";
     renderPickPill();
     [["bulkRenew", "renew", "续 1h"], ["bulkFreeze", "freeze", "冻结"], ["bulkThaw", "thaw", "解冻"]].forEach(
       ([id, kind, label]) => {
@@ -2177,14 +2183,24 @@
   }
 
   function bulkClear() {
+    // 1.9.65: this button used to do two unrelated things, and the second one ate
+    // the first one's evidence. 「取消选择」 means "I am done picking" -- it says
+    // nothing about wanting the failure list gone, and that list is exactly what
+    // you keep while you go tick a different set. So: picks first, report only
+    // when there is nothing left to un-pick (the button renames itself then).
+    if (!Object.keys(state.picked).length) {
+      if (!(state.bulkFail || []).length) return;
+      state.bulkFail = [];
+      state.bulkFailVerb = "";
+      state.bulkFailAt = 0;
+      clearBulkReport();
+      renderBulkFail();
+      renderBulkBar();
+      renderPickPill();
+      toast("报告已收起，这份名单不留了", "ok");
+      return;
+    }
     state.picked = {};
-    // 1.9.59: the "+ 看没成的" button rides on the selection bar, so clearing the
-    // selection clears the report with it. Nothing else can bring it back, which
-    // is intended: a stale failure list is worse than none.
-    state.bulkFail = [];
-    state.bulkFailAt = 0;
-    clearBulkReport();
-    renderBulkFail();
     paintPicks();
     renderBulkBar();
     renderPickShown();

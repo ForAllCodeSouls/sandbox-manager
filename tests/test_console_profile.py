@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.64", 'version="1.9.64"' in MAIN and '"version": "1.9.64"' in MAIN)
+check("main.py reports 1.9.65", 'version="1.9.65"' in MAIN and '"version": "1.9.65"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.64"}, str(sorted(_versions)))
-check("index.html pins ?v=245 on both assets",
-      "app.css?v=245" in HTML and "app.js?v=245" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.65"}, str(sorted(_versions)))
+check("index.html pins ?v=246 on both assets",
+      "app.css?v=246" in HTML and "app.js?v=246" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -511,8 +511,8 @@ check("a half-failed batch says how many failed, not a wall of names",
       '" 台没成" + tail, "warn");' in JS and "failed.join(" not in JS.split("function bulkSay")[1][:600])
 check("clearing the selection unpresses every square on screen",
       "function bulkClear()" in JS
-      and "state.picked = {};" in JS.split("function bulkClear()")[1][:420]
-      and "paintPicks();" in JS.split("function bulkClear()")[1][:420])
+      and "state.picked = {};" in JS.split("function bulkClear()")[1][:820]
+      and "paintPicks();" in JS.split("function bulkClear()")[1][:820])
 check("the bar wraps instead of overflowing on a phone",
       ".bulkbar {" in CSS and "flex-wrap: wrap" in CSS.split(".bulkbar {")[1].split("}")[0])
 
@@ -629,8 +629,8 @@ check("...opening one copyable block: name, id, then the reason under it",
       and '.map((r) => r.name + "（" + r.id + "）\\n    " + r.err)' in JS
       and "askRead(" in JS.split("function bulkFailShow()")[1][:1200])
 check("...and clearing the selection clears the report with it",
-      "state.bulkFail = [];" in JS.split("function bulkClear()")[1][:400]
-      and "renderBulkFail();" in JS.split("function bulkClear()")[1][:400])
+      "state.bulkFail = [];" in JS.split("function bulkClear()")[1][:820]
+      and "renderBulkFail();" in JS.split("function bulkClear()")[1][:820])
 check("the floating pill carries the same news as one amber dot",
       "pill.classList.toggle(\"has-fail\", !!bad);" in JS
       and ".pick-pill.has-fail::after" in CSS)
@@ -726,8 +726,10 @@ check("...a report older than half an hour is dropped, not posed as news",
       and "if (!at || Date.now() - at > REPORT_TTL) { clearBulkReport(); return null; }" in JS)
 check("...and rows that no longer look like rows are dropped, not rendered as undefined",
       '.filter((r) => r && typeof r.id === "string" && r.id)' in JS)
-check("clearing the selection clears the saved report too",
-      "state.bulkFailAt = 0;\n    clearBulkReport();" in JS)
+check("only an empty tick turns that button into 清掉报告, and it says so out loud",
+      'clearBtn.textContent = n ? "取消选择" : "清掉报告";' in JS
+      and 'toast("报告已收起，这份名单不留了", "ok");' in JS
+      and "state.bulkFailAt = 0;\n      clearBulkReport();" in JS)
 check("on boot it comes back on the bar and says out loud how old it is",
       "function restoreBulkReport()" in JS
       and '"），点批量条能看",' in JS.replace("\n", "")
@@ -758,6 +760,19 @@ check("a refused download falls back to the clipboard instead of dying",
       '"浏览器不让下载，先「复制全文」也一样"' in JS)
 check("the button sits in the report itself, next to 只勾回",
       'label: "存成 txt",' in JS)
+
+# 1.9.65: 取消选择 used to also throw the failure list away -- two unrelated
+# errands behind one button, where the second destroyed the first one's evidence.
+# Now it un-picks; when there is nothing left to un-pick the *same* button renames
+# itself to 清掉报告, so the report leaves only when someone says so.
+check("取消选择 only un-picks; the report survives it",
+      "if (!Object.keys(state.picked).length) {" in JS
+      and "state.picked = {};\n    paintPicks();\n    renderBulkBar();\n    renderPickShown();" in JS)
+check("...and it no longer secretly wipes the saved copy",
+      "      clearBulkReport();" in JS and "state.bulkFail = [];\n    state.bulkFailAt = 0;" not in JS)
+check("the same button becomes 清掉报告 once nothing is ticked",
+      'const clearBtn = $("bulkClear");' in JS
+      and 'clearBtn.title = n ? "只放开勾选，上次没成的名单留着" : "不再看这份名单";' in JS)
 
 check("the stats row is one compact line on a phone",
       ".hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;" in CSS
