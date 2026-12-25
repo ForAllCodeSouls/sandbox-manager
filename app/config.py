@@ -219,6 +219,12 @@ PORT_PROXY_TIMEOUT = _int("SANDBOX_PORT_PROXY_TIMEOUT", 30)
 
 # --- snapshots (policy) ------------------------------------------------------
 SNAPSHOT_ON_DELETE = _bool("SANDBOX_SNAPSHOT_ON_DELETE", False)
+# 1.11.0: the recycle bin. How many deleted sandboxes to remember; `0` turns
+# the bin off (deleting then forgets, exactly like before). A row is only
+# *restorable* when SNAPSHOT_ON_DELETE is on -- otherwise the bin knows the
+# shape but has no files to put back, and the console says so instead of
+# offering a button that cannot work.
+TRASH_MAX = _int("SANDBOX_TRASH_MAX", 50)
 
 # --- console session cookie --------------------------------------------------
 SESSION_SECRET_PATH = _str("SANDBOX_SESSION_SECRET_PATH", "/data/session.secret")

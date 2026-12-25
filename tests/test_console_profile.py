@@ -193,12 +193,12 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.10.0", 'version="1.10.0"' in MAIN and '"version": "1.10.0"' in MAIN)
+check("main.py reports 1.11.0", 'version="1.11.0"' in MAIN and '"version": "1.11.0"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.10.0"}, str(sorted(_versions)))
-check("index.html pins ?v=276 on both assets",
-      "app.css?v=276" in HTML and "app.js?v=276" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.11.0"}, str(sorted(_versions)))
+check("index.html pins ?v=277 on both assets",
+      "app.css?v=277" in HTML and "app.js?v=277" in HTML)
 check("no older ?v= is left behind",
       all(v not in HTML for v in ("?v=269", "?v=268", "?v=267", "?v=260", "?v=259", "?v=258", "?v=257", "?v=256", "?v=255", "?v=254", "?v=253", "?v=252", "?v=251", "?v=250", "?v=249", "?v=248", "?v=247", "?v=246", "?v=245", "?v=244", "?v=243", "?v=242", "?v=241", "?v=240", "?v=239", "?v=238", "?v=237", "?v=236", "?v=235", "?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
@@ -1424,7 +1424,7 @@ check("m opens the panel and the help sheet lists it",
 # 1.9.91: one Tab trap, three panels. It was copy-pasted inside dialog() only,
 # so askRead() and (after 1.9.90) the 提醒 panel let Tab walk out behind them.
 check("one shared Tab trap",
-      "function trapTab(box)" in JS and JS.count("trapTab(box);") == 3)
+      "function trapTab(box)" in JS and JS.count("trapTab(box);") == 4)
 check("...it wraps both ways and skips hidden or disabled controls",
       "if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }" in JS
       and "!node.disabled && node.offsetParent !== null" in JS)
@@ -1536,6 +1536,53 @@ check("destroy now wants the name typed, not a red button clicked",
 check("...and a single 销毁 no longer takes one click, only the bulk list does",
       'askConfirm("销毁 " + items.length' in JS
       and 'askConfirm("销毁 " + item.name' not in JS)
+
+# ---------------------------------------------------------------- 1.11.0
+# 回收站：删掉的东西能找回来。三条路由 + 存储层 + 一行一台的面板。
+SANDBOX_PY = (ROOT / "app" / "sandbox.py").read_text(encoding="utf-8")
+CONFIG_PY = (ROOT / "app" / "config.py").read_text(encoding="utf-8")
+check("the bin has three routes, one per verb an operator needs",
+      '@app.get("/api/trash"' in MAIN
+      and '@app.post("/api/trash/{tid}/restore"' in MAIN
+      and '@app.delete("/api/trash/{tid}"' in MAIN)
+check("the bin says up front whether restoring is even possible",
+      '"snapshot_on_delete": bool(config.SNAPSHOT_ON_DELETE)' in MAIN
+      and '"keep": int(config.TRASH_MAX)' in MAIN)
+check("a deleted sandbox parks its whole record, not a pointer to a gone row",
+      "CREATE TABLE IF NOT EXISTS trash (" in STORE
+      and "record      TEXT NOT NULL" in STORE
+      and "def add_trash(" in STORE)
+check("the bin hangs off the sandbox delete path",
+      "self.store.add_trash(sid, record, snap_id)" in SANDBOX_PY)
+check("an internal rollback does not fill the bin with shells",
+      "self.delete(sid, trash=False)" in SANDBOX_PY)
+check("restoring refuses, in words, when there is no snapshot to unpack",
+      "this sandbox was deleted without a snapshot" in SANDBOX_PY
+      and "its pre-delete snapshot is gone" in SANDBOX_PY)
+check("restoring builds a new sandbox and marks the line used",
+      "self.store.mark_trash_restored(trash_id, info.id)" in SANDBOX_PY)
+check("purging takes the snapshot with it unless told otherwise",
+      "def purge_trash(self, trash_id: str, drop_snapshot: bool = True)" in SANDBOX_PY)
+check("the bin has a size and can be turned off",
+      'TRASH_MAX = _int("SANDBOX_TRASH_MAX", 50)' in CONFIG_PY)
+check("the console has one way into the bin",
+      'id="btnTrash"' in HTML and 'if ($("btnTrash")) $("btnTrash").onclick' in JS)
+check("a row that cannot be restored says so instead of failing on click",
+      "if (!rec.restorable) {" in JS and "back.disabled = true;" in JS)
+check("wiping a line asks first",
+      "const yes = await askConfirm(" in JS
+      and '"/api/trash/" + encodeURIComponent(rec.id), { method: "DELETE" }' in JS
+      # 循环变量不能叫 item：test_console_contract 会把 app.js 里所有 item.<field>
+      # 拿去 /api/sandboxes 载荷核对，回收站的行不在那个载荷里。
+      and "item." not in JS[JS.index("function trashRow("):JS.index("async function trashPanel(")])
+check("an empty bin is a sentence, not a blank box",
+      'list.appendChild(emptyBox("回收站是空的"' in JS)
+check("a row wraps on a phone instead of squeezing the name",
+      ".trash-row {" in CSS and "flex-wrap: wrap;" in CSS)
+
+check("a broken deleted_at never turns into a 20812-days-ago lie",
+      "? agoLabel(Math.max(0, Math.floor(Date.now() / 1000) - rec.deleted_at)) + \"删除\"" in JS
+      and '"删除时间未知"' in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
 sys.exit(1 if FAILED else 0)
