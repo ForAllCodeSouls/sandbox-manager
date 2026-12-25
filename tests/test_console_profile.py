@@ -192,14 +192,14 @@ check("a phone keeps two columns; only a tiny screen stacks them",
 # --- version anchors ------------------------------------------------------
 # Bump these three numbers together or the console ships a cached bundle: the
 # version the API reports, and the ?v= cache-buster on both static assets.
-check("main.py reports 1.9.53", 'version="1.9.53"' in MAIN and '"version": "1.9.53"' in MAIN)
+check("main.py reports 1.9.54", 'version="1.9.54"' in MAIN and '"version": "1.9.54"' in MAIN)
 _versions = set(re.findall(r'version="([^"]+)"', MAIN)) | set(
     re.findall(r'"version":\s*"([^"]+)"', MAIN))
-check("no older version string is left in main.py", _versions <= {"1.9.53"}, str(sorted(_versions)))
-check("index.html pins ?v=234 on both assets",
-      "app.css?v=234" in HTML and "app.js?v=234" in HTML)
+check("no older version string is left in main.py", _versions <= {"1.9.54"}, str(sorted(_versions)))
+check("index.html pins ?v=235 on both assets",
+      "app.css?v=235" in HTML and "app.js?v=235" in HTML)
 check("no older ?v= is left behind",
-      all(v not in HTML for v in ("?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
+      all(v not in HTML for v in ("?v=234", "?v=233", "?v=232", "?v=231", "?v=230", "?v=229", "?v=228", "?v=227", "?v=226", "?v=225", "?v=220", "?v=219", "?v=218", "?v=217", "?v=216", "?v=215", "?v=214", "?v=213", "?v=212", "?v=211", "?v=209", "?v=208", "?v=207", "?v=206", "?v=205", "?v=204", "?v=203", "?v=202", "?v=201", "?v=200", "?v=199", "?v=197")))
 
 # 1.9.15: the anchor line under the audit verdict. Three seams: the div exists,
 # app.js fills it from the cheap endpoint, and every state the API can return has
@@ -282,13 +282,14 @@ check("a held button shows progress, not unavailability",
       'button[aria-busy="true"] { cursor: progress; }' in CSS)
 
 # 1.9.33: card actions follow the same rule, and the confirm sits inside it.
-_ACTIONS = JS[JS.index("function toggleFreeze"):JS.index("async function patchSandbox")]
+_BULK_AT = JS.index("/* ------------------------------------------------------------ bulk */")
+_ACTIONS = JS[JS.index("function toggleFreeze"):_BULK_AT]
 check("freeze / renew / destroy all hold their own button",
       _ACTIONS.count("return withBusy(btn, ") == 3 and
       '"解冻中…"' in _ACTIONS and '"续期中…"' in _ACTIONS and '"销毁中…"' in _ACTIONS)
 check("...and 销毁 cannot ask twice",
-      JS.count('askConfirm("销毁 "') == 1 and
-      JS.index("withBusy(btn, \"销毁中…\"") < JS.index('askConfirm("销毁 "'))
+      _ACTIONS.count('askConfirm("销毁 "') == 1 and
+      _ACTIONS.index("withBusy(btn, \"销毁中…\"") < _ACTIONS.index('askConfirm("销毁 "'))
 check("...with no leftover hand-rolled disable in those three",
       "btn.disabled" not in _ACTIONS and "btn.textContent" not in _ACTIONS)
 
@@ -465,6 +466,53 @@ check("no caller talks to the clipboard behind its back",
       JS.count("copyText(") == 2 and JS.count("copyAndSay(") >= 8)
 check("a long dialog title wraps instead of breaking mid-word",
       ".modal-head h2 { white-space: nowrap; }" in CSS)
+
+# 1.9.54: the card buttons each act on one sandbox, so "freeze the four boxes CI
+# left behind" was four clicks and four dialogs. A tick square per card plus one
+# bar under the filter is the smallest thing that answers "which ones, and do it
+# to all of them" -- as long as the bar never offers a step that would hit
+# nothing, and never deletes anything without naming it first.
+check("index.html carries the bulk bar with one button per action",
+      'id="bulkBar"' in HTML
+      and all(f'id="bulk{name}"' in HTML
+              for name in ("Renew", "Freeze", "Thaw", "Kill", "Clear", "Count")))
+check("the bar is hidden until something is picked", 'id="bulkBar" class="bulkbar" hidden' in HTML)
+check("every card grows a tick square that knows its sandbox",
+      'el("button", "pick", "")' in JS
+      and 'pick.dataset.pick = item.id;' in JS
+      and 'pick.setAttribute("aria-pressed", on ? "true" : "false");' in JS)
+check("...and the square is painted back from state after a poll rebuilds the card",
+      "picked: {}," in JS and "const on = !!state.picked[item.id];" in JS)
+check("a share link never shows the square at all",
+      "if (!SHARE_MODE) {" in JS.split('el("button", "pick", "")')[0][-400:])
+check("picking paints only that square, not the whole grid",
+      "function pickSandbox(id, on)" in JS
+      and 'document.querySelector(\'button.pick[data-pick="\' + cssEsc(id) + \'"]\')' in JS)
+check("an id the poll no longer returns is dropped from the count",
+      "if (item) out.push(item);" in JS and "else delete state.picked[id];" in JS)
+check("each action only counts the sandboxes it can actually reach",
+      'if (kind === "renew") return !!item.expires_at;' in JS
+      and 'if (kind === "freeze") return item.status !== "paused";' in JS
+      and 'if (kind === "thaw") return item.status === "paused";' in JS)
+check("...and the short count is written into the label",
+      'btn.textContent = n && hit !== n ? label + " " + hit : label;' in JS
+      and "btn.disabled = !hit;" in JS)
+check("...and a step that would hit nothing is hidden, not a greyed 0",
+      "btn.hidden = !hit;" in JS)
+check("bulk destroy names the boxes before it deletes anything",
+      "if (!(await askConfirm(" in JS and '"全部销毁"' in JS
+      and 'items.slice(0, 5)' in JS)
+check("the batch runs one request at a time, not twelve at once",
+      "for (const item of items) {" in JS and "delete state.picked[item.id];" in JS)
+check("a half-failed batch says which ones failed and why",
+      '" 台没成："' in JS and 'toast(failed.join("、"), "err");' in JS)
+check("clearing the selection unpresses every square on screen",
+      'document.querySelectorAll(\'button.pick[aria-pressed="true"]\')' in JS)
+check("the bar wraps instead of overflowing on a phone",
+      ".bulkbar {" in CSS and "flex-wrap: wrap" in CSS.split(".bulkbar {")[1].split("}")[0])
+check("the tick square has a 22px box and a wider hit area",
+      "button.pick {" in CSS and "button.pick::before" in CSS
+      and 'button.pick[aria-pressed="true"] {' in CSS)
 
 check("the stats row is one compact line on a phone",
       ".hero { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;" in CSS
