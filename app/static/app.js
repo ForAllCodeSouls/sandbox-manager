@@ -4417,7 +4417,48 @@
     return named && named.id ? { id: named.id, name: named.name || "" } : null;
   }
 
-  async function loadAudit() {
+  // 1.9.74: 「刷新」 fired one request per click, and whichever reply landed last
+  // won -- so a burst of clicks could leave the panel showing the answer to the
+  // question you asked *first*, and two overlapping reads could paint rows over
+  // each other. One pull at a time; a pull asked for while one is running is
+  // remembered and run once after it, so a burst costs two requests, not one per
+  // click, and nothing can land out of order.
+  const auditPull = { busy: false, again: false };
+
+  async function auditPullNow(fn) {
+    if (auditPull.busy) { auditPull.again = true; return; }
+    auditPull.busy = true;
+    const btn = $("btnAuditRefresh");
+    // Deliberately not disabled: a click while a pull is in flight is a real
+    // thing to ask for ("show me now"), and the gate remembers it. A greyed out
+    // button would swallow that click and leave the newer question unanswered.
+    const was = btn ? btn.textContent : "";
+    if (btn) {
+      btn.setAttribute("aria-busy", "true");
+      btn.classList.add("pulling");
+      btn.textContent = "正在刷新";
+    }
+    try {
+      return await fn();
+    } finally {
+      auditPull.busy = false;
+      if (btn) {
+        btn.removeAttribute("aria-busy");
+        btn.classList.remove("pulling");
+        btn.textContent = was || "刷新";
+      }
+      // The remembered pull goes through reloadAuditView() again, so it re-reads
+      // the boxes: what runs is the question as it stands *now*, not the one that
+      // was asked when the click happened.
+      if (auditPull.again) { auditPull.again = false; reloadAuditView(); }
+    }
+  }
+
+  async function loadAudit() { return auditPullNow(loadAuditRows); }
+
+  async function loadUsage() { return auditPullNow(loadUsageRows); }
+
+  async function loadAuditRows() {
     const table = $("auditTable");
     beginLoad(table, "正在读审计记录");
     try {
@@ -4434,7 +4475,7 @@
         // the rows under it. Land on the last page that still has something
         // instead of pretending the filter matches nothing.
         auditView.offset = Math.max(0, (Math.ceil(total / auditView.limit) - 1) * auditView.limit);
-        return loadAudit();
+        return loadAuditRows();
       }
       table.innerHTML = "";
       if (!rows.length) {
@@ -4853,7 +4894,7 @@
     return parts;
   }
 
-  async function loadUsage() {
+  async function loadUsageRows() {
     const table = $("usageTable");
     beginLoad(table, "正在读用量");
     try {
