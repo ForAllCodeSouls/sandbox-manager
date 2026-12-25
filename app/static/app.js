@@ -17,6 +17,9 @@
     timer: null,
     refresh: null,
     history: loadCmdHistory(),
+    // 1.9.54: ids the operator ticked in the list, keyed by id so a poll that
+    // rebuilds a card can paint the square back the way it was.
+    picked: {},
     histIdx: -1,
     ssh: null,
     sshShell: "bash",
@@ -503,6 +506,23 @@
   function cardFor(item, animate) {
     const card = el("article", "card" + (animate ? "" : " noanim"));
     const head = el("div", "card-head");
+    // 1.9.54: one square per card, no dropdown menu. Picking is the only way to
+    // act on more than one sandbox, and a menu would make it two clicks to reach
+    // a state ("which ones did I pick?") that must stay visible.
+    if (!SHARE_MODE) {
+      const pick = el("button", "pick", "");
+      pick.type = "button";
+      pick.setAttribute("aria-label", "选中这台沙箱");
+      pick.dataset.pick = item.id;
+      const on = !!state.picked[item.id];
+      pick.setAttribute("aria-pressed", on ? "true" : "false");
+      pick.title = on ? "取消选中" : "选中，之后可以批量续期 / 冻结 / 销毁";
+      pick.onclick = (e) => {
+        e.stopPropagation();
+        pickSandbox(item.id, !state.picked[item.id]);
+      };
+      head.appendChild(pick);
+    }
     const title = el("h3", "editable", item.name);
     title.title = "点击改名";
     title.onclick = () => renameSandbox(item);
@@ -675,6 +695,10 @@
       : state.list;
     $("filters").hidden = !state.list.length;
     $("filterCount").textContent = query ? visible.length + " / " + state.list.length + " 个匹配" : "";
+    // The bulk bar is a property of the list, not of the cards: it must drop ids
+    // that were destroyed (or that the poll no longer returns) before it can
+    // claim a count.
+    renderBulkBar();
     if (!state.list.length) {
       grid.innerHTML = "";
       state.cards = new Map();
@@ -1932,6 +1956,137 @@
         await loadList(true);
       } catch (err) { toast(err.message, "err"); }
     });
+  }
+
+  /* ------------------------------------------------------------ bulk */
+  // 1.9.54. The card buttons all act on one sandbox, so "freeze the four boxes
+  // the CI left running" was four clicks and four confirms. Picking is a plain
+  // set of ids; the bar only ever offers an action that at least one picked
+  // sandbox can take, and each button carries the count it would hit so the
+  // operator never presses something that quietly does nothing on half of them.
+
+  function pickSandbox(id, on) {
+    if (on) state.picked[id] = true;
+    else delete state.picked[id];
+    // Repaint just the square that changed; a full renderGrid() would fight the
+    // 15s poll for the user's scroll position.
+    const btn = document.querySelector('button.pick[data-pick="' + cssEsc(id) + '"]');
+    if (btn) {
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.title = on ? "取消选中" : "选中，之后可以批量续期 / 冻结 / 销毁";
+    }
+    renderBulkBar();
+  }
+
+  // The list hands out ids like sbx_9f3a; a selector needs them safe.
+  function cssEsc(value) {
+    if (window.CSS && CSS.escape) return CSS.escape(String(value));
+    return String(value).replace(/["\\]/g, "\\$&");
+  }
+
+  function pickedItems() {
+    const live = new Map(state.list.map((s) => [s.id, s]));
+    const out = [];
+    Object.keys(state.picked).forEach((id) => {
+      const item = live.get(id);
+      // An id that vanished between polls is not a sandbox any more: drop it
+      // instead of letting the bar count a ghost.
+      if (item) out.push(item);
+      else delete state.picked[id];
+    });
+    return out;
+  }
+
+  function bulkApplies(kind, item) {
+    if (kind === "renew") return !!item.expires_at;
+    if (kind === "freeze") return item.status !== "paused";
+    if (kind === "thaw") return item.status === "paused";
+    return true;
+  }
+
+  function renderBulkBar() {
+    const bar = $("bulkBar");
+    if (!bar) return;
+    const items = pickedItems();
+    const n = items.length;
+    bar.hidden = !n;
+    $("bulkCount").textContent = n;
+    [["bulkRenew", "renew", "续 1h"], ["bulkFreeze", "freeze", "冻结"], ["bulkThaw", "thaw", "解冻"]].forEach(
+      ([id, kind, label]) => {
+        const btn = $(id);
+        const hit = items.filter((s) => bulkApplies(kind, s)).length;
+        // The count goes into the label, so "冻结 2" already says that two of the
+        // three picked boxes are frozen and will be skipped.
+        btn.textContent = n && hit !== n ? label + " " + hit : label;
+        // A step that would hit nothing is not offered at all: a greyed 「冻结 0」
+        // is a button that exists only to explain itself (1.9.54 probe caught it
+        // on the one surviving permanent box).
+        btn.hidden = !hit;
+        btn.disabled = !hit;
+        btn.title = hit ? "" : "选中的沙箱都不适用这一步";
+      }
+    );
+  }
+
+  function bulkClear() {
+    state.picked = {};
+    document.querySelectorAll('button.pick[aria-pressed="true"]').forEach((btn) => {
+      btn.setAttribute("aria-pressed", "false");
+      btn.title = "选中，之后可以批量续期 / 冻结 / 销毁";
+    });
+    renderBulkBar();
+  }
+
+  async function bulkRun(kind, btn) {
+    let items = pickedItems().filter((s) => bulkApplies(kind, s));
+    if (!items.length) {
+      toast("先勾几台能这么做的沙箱", "warn");
+      return;
+    }
+    const verb = { renew: "续期", freeze: "冻结", thaw: "解冻", kill: "销毁" }[kind];
+    if (kind === "kill") {
+      const names = items.slice(0, 5).map((s) => s.name || s.id).join("、");
+      const more = items.length > 5 ? " 等 " + items.length + " 台" : "";
+      if (!(await askConfirm("销毁 " + items.length + " 台沙箱（" + names + more + "）？容器和两个卷都会删除，无法恢复。", "全部销毁"))) return;
+    }
+    const failed = [];
+    let done = 0;
+    await withBusy(btn, verb + "中…", async () => {
+      // One at a time on purpose: the manager talks to a single docker socket,
+      // and a dozen parallel DELETEs is how you make it look hung.
+      for (const item of items) {
+        try {
+          if (kind === "kill") {
+            await api("/api/sandboxes/" + encodeURIComponent(item.id), { method: "DELETE" });
+            delete state.picked[item.id];
+          } else if (kind === "renew") {
+            await api("/api/sandboxes/" + encodeURIComponent(item.id) + "/renew", {
+              method: "POST", json: { ttl_seconds: 3600 }
+            });
+          } else {
+            const path = kind === "freeze" ? "freeze" : "thaw";
+            await api("/api/sandboxes/" + encodeURIComponent(item.id) + "/" + path, { method: "POST", json: {} });
+          }
+          done += 1;
+        } catch (err) {
+          failed.push((item.name || item.id) + "（" + err.message + "）");
+        }
+      }
+    });
+    if (!failed.length) toast(done + " 台已" + verb, "ok");
+    else if (done) toast(done + " 台已" + verb + "，" + failed.length + " 台没成：" + failed.join("、"), "warn");
+    else toast(failed.join("、"), "err");
+    await loadList(true);
+    renderBulkBar();
+  }
+
+  function wireBulk() {
+    if (SHARE_MODE) return;
+    $("bulkRenew").onclick = () => bulkRun("renew", $("bulkRenew"));
+    $("bulkFreeze").onclick = () => bulkRun("freeze", $("bulkFreeze"));
+    $("bulkThaw").onclick = () => bulkRun("thaw", $("bulkThaw"));
+    $("bulkKill").onclick = () => bulkRun("kill", $("bulkKill"));
+    $("bulkClear").onclick = () => bulkClear();
   }
 
   /* ------------------------------------------------------------ bookkeeping */
@@ -4166,6 +4321,7 @@
     await loadTemplates();
     if (state.apiKey) toast("已保存 API Key", "ok");  };
   $("btnNew").onclick = () => open("ovNew");
+  wireBulk();
   // Same dialog from the empty state: the first thing a new install shows
   // should be a button, not only a sentence telling you where the button is.
   $("btnFirstSandbox").onclick = () => open("ovNew");

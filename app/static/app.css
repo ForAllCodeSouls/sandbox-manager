@@ -729,6 +729,41 @@
   .filterbar input:focus { outline: none; border-color: var(--cyan); }
   .filterbar .hint { font-size: 11.5px; }
 
+  /* ------------------------------------------------------------- bulk bar */
+  /* 1.9.54: appears the moment something is ticked and sits right under the
+     filter, so the count and the buttons are never far from the cards. Wraps
+     instead of scrolling on a phone; the count never shrinks to nothing. */
+  .bulkbar {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+    margin: 10px 0 2px; padding: 9px 12px;
+    border: 1px solid var(--line-strong); border-radius: 12px;
+    background: var(--glass);
+  }
+  .bulkbar .bulk-count { font-size: 12.5px; color: var(--muted); margin-right: 2px; }
+  .bulkbar .bulk-count b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .bulkbar button { min-height: 30px; padding: 4px 12px; font-size: 12.5px; }
+  .bulkbar button.danger:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
+  .bulkbar button#bulkClear { color: var(--muted); }
+  .bulkbar button#bulkClear:hover { color: var(--text); }
+
+  /* One square at the head of a card. Same 22px everywhere so a column of
+     cards lines up, and 28px of hit area on a phone via the pseudo-element. */
+  button.pick {
+    flex: none; width: 22px; height: 22px; padding: 0; min-height: 22px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line-strong); border-radius: 7px;
+    background: transparent; color: transparent; position: relative;
+    font-size: 12px; line-height: 1; transition: background .16s ease, border-color .16s ease, color .16s ease;
+  }
+  button.pick::after { content: "✓"; }
+  button.pick:hover { border-color: var(--cyan); }
+  button.pick[aria-pressed="true"] {
+    background: rgba(34, 211, 238, .16); border-color: var(--cyan); color: var(--cyan);
+  }
+  button.pick::before {
+    content: ""; position: absolute; inset: -5px; border-radius: 10px;
+  }
+
   /* ---------------------------------------------------------- read overlay */
   /* 1.9.37: the full text of something a cell had to cut. Monospace and
      pre-wrap so a stack trace or a long path keeps its own line breaks. */
