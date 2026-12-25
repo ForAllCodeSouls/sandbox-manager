@@ -2055,6 +2055,17 @@
     return true;
   }
 
+  // 1.9.57: using the filter as a picker (1.9.56) has one sharp edge -- the
+  // picks outlive the filter. Narrow the filter afterwards and the bar still
+  // says 「已选 3 台」 while one of them is nowhere on screen, and 销毁 would
+  // take something you can no longer see. So the bar counts them out loud and
+  // offers to drop just those; the actions keep acting on all picks (that is
+  // the point of sticking), but never silently.
+  function pickedAway(items) {
+    const shown = new Set(shownIds());
+    return items.filter((s) => !shown.has(s.id));
+  }
+
   function renderBulkBar() {
     const bar = $("bulkBar");
     if (!bar) return;
@@ -2062,6 +2073,14 @@
     const n = items.length;
     bar.hidden = !n;
     $("bulkCount").textContent = n;
+    const away = pickedAway(items);
+    const said = $("bulkAway");
+    said.hidden = !away.length;
+    said.textContent = away.length ? "· 其中 " + away.length + " 台被筛选藏住了" : "";
+    const drop = $("bulkDropAway");
+    drop.hidden = !away.length;
+    drop.textContent = "放掉看不见的 " + away.length + " 台";
+    drop.title = away.length ? away.map((s) => s.name).join("、") : "";
     [["bulkRenew", "renew", "续 1h"], ["bulkFreeze", "freeze", "冻结"], ["bulkThaw", "thaw", "解冻"]].forEach(
       ([id, kind, label]) => {
         const btn = $(id);
@@ -2084,6 +2103,26 @@
     paintPicks();
     renderBulkBar();
     renderPickShown();
+  }
+
+  function bulkDropAway() {
+    const away = pickedAway(pickedItems());
+    away.forEach((s) => delete state.picked[s.id]);
+    paintPicks();
+    renderBulkBar();
+    renderPickShown();
+    if (away.length) toast("已放掉看不见的 " + away.length + " 台", "ok");
+  }
+
+  // 「已选 3 台」省略了是哪三台。名字是批量销毁时唯一能把人叫住的东西，所以
+  // 它得能一键看全，而不是靠 hover 猜（手机上更没 hover）。
+  function bulkPeek() {
+    const items = pickedItems();
+    if (!items.length) return toast("还没选任何一台", "warn");
+    askRead(
+      "已选中的 " + items.length + " 台",
+      items.map((s) => s.name + "  " + s.id + "  " + (s.status || "-")).join("\n")
+    );
   }
 
   // 1.9.55: one sequential loop, one verdict sentence, shared by every bulk
@@ -2124,7 +2163,16 @@
     if (kind === "kill") {
       const names = items.slice(0, 5).map((s) => s.name || s.id).join("、");
       const more = items.length > 5 ? " 等 " + items.length + " 台" : "";
-      if (!(await askConfirm("销毁 " + items.length + " 台沙箱（" + names + more + "）？容器和两个卷都会删除，无法恢复。", "全部销毁"))) return;
+      // 1.9.57: the one confirm that means "gone forever" is also the one that
+      // must say when part of the list is off screen.
+      const away = pickedAway(items);
+      const offscreen = away.length
+        ? "其中 " + away.length + " 台当前筛选看不到（" +
+          away.slice(0, 3).map((s) => s.name || s.id).join("、") +
+          (away.length > 3 ? " 等" : "") + "）。"
+        : "";
+      if (!(await askConfirm("销毁 " + items.length + " 台沙箱（" + names + more + "）？" + offscreen +
+                             "容器和两个卷都会删除，无法恢复。", "全部销毁"))) return;
     }
     const out = await bulkEach(items, btn, verb + "中…", async (item) => {
       const base = "/api/sandboxes/" + encodeURIComponent(item.id);
@@ -2207,6 +2255,8 @@
     $("bulkLabel").onclick = () => bulkLabels($("bulkLabel"));
     $("bulkNote").onclick = () => bulkNote($("bulkNote"));
     $("bulkKill").onclick = () => bulkRun("kill", $("bulkKill"));
+    $("bulkPeek").onclick = () => bulkPeek();
+    $("bulkDropAway").onclick = () => bulkDropAway();
     $("bulkClear").onclick = () => bulkClear();
   }
 
