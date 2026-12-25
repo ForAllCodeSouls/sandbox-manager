@@ -2641,25 +2641,25 @@
   // 没留的话按钮是灰的并写明原因，而不是点下去才报错。
   let trashOpen = false;
 
-  function trashRow(item, reload) {
+  function trashRow(rec, reload) {
     const row = el("div", "trash-row");
     const main = el("div", "trash-main");
-    main.appendChild(el("span", "trash-name", item.name || item.sandbox_id));
+    main.appendChild(el("span", "trash-name", rec.name || rec.sandbox_id));
     const meta = el("span", "trash-meta");
     // 时间戳坏了就别算出「20812 天前」这种鬼话，直说不知道。
-    const stamp = Number(item.deleted_at) > 0
-      ? agoLabel(Math.max(0, Math.floor(Date.now() / 1000) - item.deleted_at)) + "删除"
+    const stamp = Number(rec.deleted_at) > 0
+      ? agoLabel(Math.max(0, Math.floor(Date.now() / 1000) - rec.deleted_at)) + "删除"
       : "删除时间未知";
-    meta.textContent = stamp + " · " + (item.template || "自定义镜像");
+    meta.textContent = stamp + " · " + (rec.template || "自定义镜像");
     main.appendChild(meta);
     row.appendChild(main);
 
     const acts = el("div", "trash-acts");
     const back = el("button", "sc-btn", "恢复");
     back.type = "button";
-    if (!item.restorable) {
+    if (!rec.restorable) {
       back.disabled = true;
-      back.title = item.snapshot_id
+      back.title = rec.snapshot_id
         ? "它的删除前快照已经不在了（保留期过了）"
         : "删除时没有留快照：打开 SANDBOX_SNAPSHOT_ON_DELETE 之后删的才能还原";
     }
@@ -2668,7 +2668,7 @@
       const was = back.textContent;
       back.textContent = "恢复中…";
       try {
-        const made = await api("/api/trash/" + encodeURIComponent(item.id) + "/restore", {
+        const made = await api("/api/trash/" + encodeURIComponent(rec.id) + "/restore", {
           method: "POST",
           body: JSON.stringify({}),
         });
@@ -2688,14 +2688,14 @@
     gone.type = "button";
     gone.onclick = async () => {
       const yes = await askConfirm(
-        "彻底删除「" + (item.name || item.sandbox_id)
+        "彻底删除「" + (rec.name || rec.sandbox_id)
           + "」？这条记录和它的删除前快照都会删掉，之后无法恢复。",
         "彻底删除",
       );
       if (!yes) return;
       gone.disabled = true;
       try {
-        const out = await api("/api/trash/" + encodeURIComponent(item.id), { method: "DELETE" });
+        const out = await api("/api/trash/" + encodeURIComponent(rec.id), { method: "DELETE" });
         toast(out.snapshots_deleted ? "已删除（连同 1 份快照）" : "已删除", "ok");
         reload();
       } catch (err) {

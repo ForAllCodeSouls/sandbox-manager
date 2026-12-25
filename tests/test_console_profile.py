@@ -1568,17 +1568,20 @@ check("the bin has a size and can be turned off",
 check("the console has one way into the bin",
       'id="btnTrash"' in HTML and 'if ($("btnTrash")) $("btnTrash").onclick' in JS)
 check("a row that cannot be restored says so instead of failing on click",
-      "if (!item.restorable) {" in JS and "back.disabled = true;" in JS)
+      "if (!rec.restorable) {" in JS and "back.disabled = true;" in JS)
 check("wiping a line asks first",
       "const yes = await askConfirm(" in JS
-      and '"/api/trash/" + encodeURIComponent(item.id), { method: "DELETE" }' in JS)
+      and '"/api/trash/" + encodeURIComponent(rec.id), { method: "DELETE" }' in JS
+      # 循环变量不能叫 item：test_console_contract 会把 app.js 里所有 item.<field>
+      # 拿去 /api/sandboxes 载荷核对，回收站的行不在那个载荷里。
+      and "item." not in JS[JS.index("function trashRow("):JS.index("async function trashPanel(")])
 check("an empty bin is a sentence, not a blank box",
       'list.appendChild(emptyBox("回收站是空的"' in JS)
 check("a row wraps on a phone instead of squeezing the name",
       ".trash-row {" in CSS and "flex-wrap: wrap;" in CSS)
 
 check("a broken deleted_at never turns into a 20812-days-ago lie",
-      "? agoLabel(Math.max(0, Math.floor(Date.now() / 1000) - item.deleted_at)) + \"删除\"" in JS
+      "? agoLabel(Math.max(0, Math.floor(Date.now() / 1000) - rec.deleted_at)) + \"删除\"" in JS
       and '"删除时间未知"' in JS)
 
 print(f"{CHECKS} checks passed" if not FAILED else f"{FAILED} of {CHECKS} failed")
